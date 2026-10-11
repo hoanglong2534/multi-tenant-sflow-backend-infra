@@ -2,18 +2,15 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: myingress-test
-  annotations:
-    traefik.ingress.kubernetes.io/router.entrypoints: web
-
 spec:
   rules:
-    - host: sflow-test.com
+    - host: sflow.io.vn
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name:  nginx-deployment-service
+                name: nginx-deployment-service
                 port:
                   number: 80

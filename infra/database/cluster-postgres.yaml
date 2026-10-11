@@ -1,0 +1,25 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: cluster-postgres
+  namespace: sflow-postgres-namespace
+spec:
+  instances: 2
+
+  primaryUpdateStrategy: unsupervised
+
+  storage:
+    size: 10Gi
+
+  bootstrap:
+    initdb:
+      database: sflow
+      owner: sflow_system_admin
+
+  resources:
+    requests:
+      memory: "500Mi"
+      cpu: "200m"
+    limits:
+      memory: "900Mi"
+      cpu: "600m"

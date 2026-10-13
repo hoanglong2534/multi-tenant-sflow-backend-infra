@@ -1,356 +1,441 @@
-    # TÀI LIỆU KIẾN TRÚC VÀ ĐẶC TẢ TRIỂN KHAI HẠ TẦNG
-## K3s · CloudNativePG · Cloudflare Tunnel · Observability Stack
+# TÀI LIỆU KIẾN TRÚC VÀ ĐẶC TẢ TRIỂN KHAI HẠ TẦNG
 
 **SFLOW — Nền tảng SaaS Multi-tenant tích hợp RAG cho số hóa quy trình nghiệp vụ doanh nghiệp**
 
 | | |
 |---|---|
-| **Tên tài liệu** | Tài liệu Kiến trúc và Đặc tả Triển khai Hạ tầng (Infrastructure Specification) — INF-MTA-01 |
-| **Phiên bản** | v1.0 |
-| **Ngày lập** | 10/10/2026 |
+| **Tên tài liệu** | Tài liệu Kiến trúc và Đặc tả Triển khai Hạ tầng — INF-MTA-01 |
+| **Phiên bản** | v2.0 |
+| **Ngày cập nhật** | 13/10/2026 |
+| **Trạng thái** | ✅ Phase 1 (Hạ tầng) — HOÀN THÀNH & XÁC MINH |
+
+> **Lưu ý phiên bản.** v2.0 cập nhật toàn bộ so với v1.0 để phản ánh trạng thái thực tế đã triển khai và xác minh trên cụm K3s. Mọi namespace, tên service và số liệu RAM đều lấy trực tiếp từ `kubectl top` và `kubectl get` trên máy thực.
 
 ---
 
 ## MỤC LỤC
 
-1. [Bối cảnh và Quyết định phân công](#1-bối-cảnh-và-quyết-định-phân-công)
+1. [Phân công vai trò](#1-phân-công-vai-trò)
 2. [Nguyên lý kiến trúc hạ tầng cốt lõi](#2-nguyên-lý-kiến-trúc-hạ-tầng-cốt-lõi)
-3. [Bảng định lượng tài nguyên (RAM / CPU Sizing)](#3-bảng-định-lượng-tài-nguyên-ram--cpu-sizing)
-4. [Sơ đồ kiến trúc tổng thể (Architecture Topology)](#4-sơ-đồ-kiến-trúc-tổng-thể-architecture-topology)
-5. [Thiết kế chi tiết các khối hạ tầng](#5-thiết-kế-chi-tiết-các-khối-hạ-tầng)
-   - 5.1. Mạng & Định tuyến ngoài (Cloudflare Tunnel + Traefik Ingress)
-   - 5.2. Cụm cơ sở dữ liệu có độ sẵn sàng cao (CloudNativePG HA + pgvector)
-   - 5.3. Bộ đệm & Chống lạm dụng (Redis Cluster/Standalone)
-   - 5.4. Backend Spring Boot (2 Replicas Cân bằng tải)
-   - 5.5. Frontend React SPA (Nginx)
-6. [Hệ thống Giám sát và Cảnh báo (Observability & Alerting)](#6-hệ-thống-giám-sát-và-cảnh-báo-observability--alerting)
-   - 6.1. Thu thập Log & Truy vết phân tán (Loki + TraceID + TenantID)
-   - 6.2. Chỉ số hiệu năng (Prometheus + Metrics Server)
-   - 6.3. Bảng điều khiển (Grafana Dashboards)
-   - 6.4. Cơ chế Cảnh báo phân cấp (Alertmanager: Telegram & Email)
-7. [Cơ chế xử lý Vượt hạn mức gói (Quota Enforcement)](#7-cơ-chế-xử-lý-vượt-hạn-mức-gói-quota-enforcement)
+3. [Trạng thái triển khai thực tế](#3-trạng-thái-triển-khai-thực-tế)
+4. [Bảng định lượng tài nguyên thực tế](#4-bảng-định-lượng-tài-nguyên-thực-tế)
+5. [Sơ đồ kiến trúc tổng thể](#5-sơ-đồ-kiến-trúc-tổng-thể)
+6. [Thiết kế chi tiết các khối hạ tầng](#6-thiết-kế-chi-tiết-các-khối-hạ-tầng)
+7. [Kiến trúc Backend Microservices (Phase 2)](#7-kiến-trúc-backend-microservices-phase-2)
 8. [Cấu trúc thư mục hạ tầng (GitOps Layout)](#8-cấu-trúc-thư-mục-hạ-tầng-gitops-layout)
-9. [Lộ trình triển khai Hạ tầng trước (Infra-First Roadmap)](#9-lộ-trình-triển-khai-hạ-tầng-trước-infra-first-roadmap)
+9. [Lộ trình triển khai](#9-lộ-trình-triển-khai)
 
 ---
 
-# 1. BỐI CẢNH VÀ QUYẾT ĐỊNH PHÂN CÔNG
+# 1. PHÂN CÔNG VAI TRÒ
 
-### 1.1. Phân công vai trò (Nhóm 2 người)
-* **Thành viên 1 (Chủ trì Hạ tầng & Backend):**
-  * Thiết lập và vận hành toàn bộ cụm K3s, mạng Cloudflare, cụm CSDL CloudNativePG, Redis và bộ công cụ giám sát.
-  * Xây dựng mã nguồn Backend (Spring Boot 3, REST API, phân quyền động, cơ chế định tuyến đa người thuê, quản lý hạn mức, background jobs).
-* **Thành viên 2 (Chủ trì Giao diện & Trợ lý ảo RAG):**
-  * Xây dựng giao diện người dùng (React, TypeScript, Ant Design, Form Builder kéo thả, sơ đồ luồng quy trình).
-  * Phát triển pipeline RAG (xử lý tài liệu doanh nghiệp, tính toán embedding vector lưu vào `pgvector`, gọi mô hình Google Gemini).
+### 1.1. Phân công (Nhóm 2 người)
 
-### 1.2. Quyết định tổ chức mã nguồn: Monorepo (1 Repo duy nhất)
-* Giữ toàn bộ mã nguồn (`docs/`, `deploy/`, `sflow-backend/`, `sflow-frontend/`) trong cùng một kho Git.
-* Đảm bảo tính nhất quán giữa tài liệu đặc tả API và mã nguồn hai đầu, tránh xung đột phiên bản và phục vụ nộp lưu chiểu đồ án thuận tiện.
+| Thành viên | Trách nhiệm |
+|---|---|
+| **Thành viên 1** (Chủ trì Hạ tầng & Backend) | Thiết lập và vận hành toàn bộ cụm K3s, Cloudflare Tunnel, CloudNativePG HA, Redis, Redpanda. Xây dựng 6 microservice Spring Boot 3 (Java 21). |
+| **Thành viên 2** (Chủ trì Giao diện & RAG AI) | Xây dựng giao diện React SPA. Phát triển pipeline RAG: xử lý tài liệu, tính toán embedding vector → `pgvector`, gọi mô hình Google Gemini. |
+
+### 1.2. Tổ chức mã nguồn: Dual-repo
+
+| Repository | Nội dung |
+|---|---|
+| `SaaS-Multi-tenant-SFLOW` | Tài liệu thiết kế hệ thống (`docs/`) — nguồn sự thật chung cho cả 2 thành viên |
+| `multi-tenant-sflow-backend-infra` | Toàn bộ mã nguồn backend và manifest hạ tầng K8s |
 
 ---
 
 # 2. NGUYÊN LÝ KIẾN TRÚC HẠ TẦNG CỐT LÕI
 
-### 2.1. Bản địa hóa Kubernetes bằng K3s trên máy cục bộ
-* Thay vì chạy Docker Compose đơn giản, hệ thống sử dụng **K3s (Lightweight Kubernetes)** chạy cục bộ trên môi trường Linux/WSL2.
-* Cho phép mô phỏng chính xác môi trường Production: cân bằng tải Service, tự động phục hồi Pod (Self-healing), giám sát tài nguyên qua Metrics Server và triển khai dịch vụ bằng K8s Manifests.
+### 2.1. K3s — Kubernetes nhẹ trên máy cá nhân
 
-### 2.2. Đưa dịch vụ ra Internet bằng Cloudflare Tunnel
-* Không sử dụng mở cổng Router (Port Forwarding) hoặc IP tĩnh.
-* Sử dụng một tiến trình `cloudflared` kết nối ra Cloudflare Edge qua giao thức HTTPS. Vượt qua mọi lớp tường lửa và CGNAT, cung cấp chứng chỉ SSL/TLS tự động và cho phép Webhook thanh toán (VNPay IPN) gọi ngược về máy kiểm thử.
+Thay vì Docker Compose, hệ thống dùng **K3s (Lightweight Kubernetes)** chạy cục bộ trên Linux, giúp mô phỏng chính xác môi trường Production: cân bằng tải Service, self-healing Pod, giám sát tài nguyên.
 
-### 2.3. Loại bỏ mô hình Silo Container (Không tạo Pod riêng cho từng Tenant)
-* **Lý do kỹ thuật:** Nếu mỗi tenant tạo riêng 2 Pod Backend và 2 Pod Database thì 3 tenant mẫu sẽ tiêu tốn > 8 GB RAM, làm cạn kiệt tài nguyên máy cá nhân. Đồng thời việc tự động sinh Pod K8s lúc runtime đòi hỏi phải lập trình K8s Operator phức tạp.
-* **Quyết định:** Sử dụng **1 cụm Backend chung (2 Replicas)** và **1 cụm Database chung (CloudNativePG HA)**. Sự cô lập giữa các Tenant được đảm bảo tuyệt đối ở tầng CSDL thông qua kiến trúc **Schema-per-tenant** (hoặc Database-per-tenant) và `TenantFilter` ở tầng ứng dụng.
+**Giải pháp chống chập mạng:** Tạo dummy interface `sflow` (`10.200.0.1/24`) cố định, khai báo trong `/etc/rancher/k3s/config.yaml`:
+```yaml
+node-ip: "10.200.0.1"
+flannel-iface: "sflow"
+```
+→ Cụm K3s không bị mất kết nối khi Wi-Fi thay đổi hoặc máy sleep/wake.
 
-### 2.4. Độ sẵn sàng cao (HA) bằng CloudNativePG thay vì MySQL thủ công
-* Kubernetes không thể cấu hình Stateful Database (MySQL/PostgreSQL) với `replicas: 2` theo cách thông thường do nguy cơ xung đột dữ liệu (data corruption).
-* **CloudNativePG Operator** thiết lập cụm PostgreSQL gồm **1 Pod Primary (Đọc/Ghi)** và **1 Pod Standby (Chỉ Đọc / Dự phòng)** sử dụng cơ chế Streaming Replication. Khi Primary gặp sự cố, Standby tự động được thăng cấp lên Primary trong vài giây (Zero-downtime Failover).
-* Tích hợp sẵn extension **`pgvector`**, cho phép lưu trữ véc-tơ phục vụ RAG AI ngay trong PostgreSQL mà không cần triển khai thêm cụm Qdrant/Milvus riêng biệt.
+### 2.2. Cloudflare Tunnel — Không cần Port Forwarding hay IP tĩnh
 
----
+- Một Pod `cloudflared` duy nhất (namespace `default`) duy trì kết nối outbound tới Cloudflare Edge.
+- Domain `sflow.io.vn` được Cloudflare định tuyến vào cụm qua tunnel này.
+- Cung cấp SSL/TLS tự động và cho phép Webhook (VNPay IPN) gọi ngược về máy dev.
 
-# 3. BẢNG ĐỊNH LƯỢNG TÀI NGUYÊN (RAM / CPU SIZING)
+### 2.3. Multi-tenancy: Shared Cluster — Schema-per-Tenant
 
-Hệ thống được tối ưu hóa để vận hành trơn tru trên máy cá nhân có **16 GB RAM** (tiêu tốn thực tế ~ 5 GB RAM cho toàn bộ cụm K3s).
+- **Không tạo Pod riêng cho từng tenant** (tránh bùng nổ tài nguyên).
+- 1 cụm Backend chung (6 microservices), 1 cụm Database chung (CloudNativePG HA).
+- Cô lập tenant ở tầng CSDL bằng **Schema-per-tenant** và `TenantFilter` ở tầng ứng dụng trích xuất `tenant` từ JWT claim.
 
-| Namespace | Pod / Dịch vụ | Replicas | CPU Request | CPU Limit | RAM Request | RAM Limit | Vai trò |
-|---|---|:---:|:---:|:---:|:---:|:---:|---|
-| `kube-system` | **K3s Core Services** | 1 | 0.20 | 0.80 | 450 MiB | 900 MiB | Traefik Ingress, CoreDNS, Local-path provisioner |
-| `network` | **cloudflared** | 1 | 0.05 | 0.20 | 50 MiB | 100 MiB | Duy trì kết nối Cloudflare Tunnel |
-| `cnpg-system` | **cnpg-controller-manager** | 1 | 0.05 | 0.20 | 80 MiB | 150 MiB | Operator điều phối cụm PostgreSQL |
-| `storage` | **pg-cluster (Postgres + pgvector)** | **2** | 0.40 | 1.20 | 1000 MiB | 1800 MiB | 1 Primary (500MB) + 1 Standby (500MB) |
-| `shared-infra` | **redis-master** | 1 | 0.05 | 0.20 | 100 MiB | 200 MiB | Cache quyền, Rate Limit, Session token |
-| `sflow-app` | **sflow-backend (Spring Boot 3)** | **2** | 0.50 | 2.00 | 1024 MiB | 2048 MiB | 2 Replicas chia tải (mỗi pod ~512MB RAM) |
-| `sflow-app` | **sflow-frontend (React + Nginx)** | 1 | 0.05 | 0.20 | 50 MiB | 100 MiB | Phục vụ tệp tĩnh giao diện |
-| `monitoring` | **prometheus-server** | 1 | 0.10 | 0.50 | 250 MiB | 500 MiB | Thu thập chỉ số hiệu năng K8s & JVM |
-| `monitoring` | **loki** | 1 | 0.10 | 0.30 | 150 MiB | 300 MiB | Thu thập và nén nhật ký (Log engine) |
-| `monitoring` | **promtail** | 1 | 0.05 | 0.10 | 50 MiB | 100 MiB | Đọc log pod và đẩy vào Loki |
-| `monitoring` | **grafana** | 1 | 0.05 | 0.20 | 120 MiB | 250 MiB | Trực quan hóa Dashboard & Alerts |
-| `monitoring` | **alertmanager** | 1 | 0.02 | 0.10 | 40 MiB | 80 MiB | Bắn cảnh báo Telegram & Email |
-| **TỔNG CỘNG** | **TOÀN BỘ CỤM K3S** | **14 Pods** | **~1.6 Core** | **~6.0 Core** | **~3.4 GiB** | **~6.5 GiB** | **Hoạt động ổn định trên máy 16GB RAM** |
+### 2.4. CloudNativePG — HA Database bằng Operator
+
+- K8s không thể quản lý stateful DB với `replicas: 2` thông thường (nguy cơ data corruption).
+- **CloudNativePG Operator** thiết lập: 1 Pod Primary (Đọc/Ghi) + 1 Pod Replica (Chỉ đọc/Dự phòng) với Streaming Replication.
+- Failover tự động trong vài giây khi Primary gặp sự cố.
+- Tích hợp sẵn extension **`pgvector`** phục vụ RAG AI — không cần triển khai thêm Qdrant/Milvus.
+
+### 2.5. Redpanda — Kafka API tương thích, không cần JVM
+
+- Dùng **Redpanda** (C++ binary, không phải Java) thay cho Apache Kafka — tiết kiệm ~400 MB RAM.
+- Tương thích 100% Kafka API: mọi Kafka consumer/producer của Spring Boot hoạt động bình thường.
+- Dùng cho: sự kiện nghiệp vụ bất đồng bộ giữa các microservice (gửi đơn, thông báo, audit log).
 
 ---
 
-# 4. SƠ ĐỒ KIẾN TRÚC TỔNG THỂ (ARCHITECTURE TOPOLOGY)
+# 3. TRẠNG THÁI TRIỂN KHAI THỰC TẾ
+
+### ✅ Phase 1: Hạ tầng — HOÀN THÀNH (tính đến 13/10/2026)
+
+| Thành phần | Trạng thái | Xác minh |
+|---|:---:|---|
+| K3s cluster + Node IP cố định `10.200.0.1` | ✅ Running | `kubectl get node` |
+| Traefik Ingress Controller | ✅ Running | `kube-system` namespace |
+| Cloudflare Tunnel → `sflow.io.vn` | ✅ Running | Truy cập từ Internet thành công |
+| CloudNativePG Operator | ✅ Running | `cnpg-system` namespace |
+| PostgreSQL 18 HA (Primary + Replica) + pgvector v0.8.6 | ✅ Running | Replication lag: 0s |
+| Redis 7 | ✅ Running | `sflow-shared-infra` namespace |
+| Redpanda (Kafka API) | ✅ Running | `sflow-shared-infra` namespace, leader bootstrap |
+| Metrics Server | ✅ Running | `kubectl top pods -A` hoạt động |
+
+### 🚧 Phase 2: Backend Microservices — ĐANG TRIỂN KHAI
+
+| Thành phần | Trạng thái |
+|---|---|
+| Monorepo layout (`libs/common`, `services/`) | ✅ Khởi tạo xong |
+| `libs/common` (ApiResponse, GlobalExceptionHandler) | ✅ Viết xong |
+| `services/auth-service` | 🚧 Đang code |
+| `services/org-service` | 🔲 Chưa bắt đầu |
+| `services/form-service` | 🔲 Chưa bắt đầu |
+| `services/workflow-service` | 🔲 Chưa bắt đầu |
+| `services/ticket-service` | 🔲 Chưa bắt đầu |
+| `services/rag-service` | 🔲 Chưa bắt đầu |
+| Monitoring Stack (Prometheus, Loki, Grafana) | 🔲 Kế hoạch Phase 3 |
+
+---
+
+# 4. BẢNG ĐỊNH LƯỢNG TÀI NGUYÊN THỰC TẾ
+
+**Máy chủ dev:** Laptop 16 GB RAM, CPU 8 nhân.
+
+**Số liệu thực đo** (lấy từ `kubectl top pods -A` ngày 13/10/2026):
+
+| Namespace | Pod / Dịch vụ | RAM Thực đo | RAM Limit | Ghi chú |
+|---|---|:---:|:---:|---|
+| `kube-system` | Traefik Ingress | ~25 MiB | 150 MiB | Điểm vào traffic |
+| `kube-system` | CoreDNS | ~21 MiB | 100 MiB | DNS nội bộ cluster |
+| `kube-system` | Metrics Server | ~34 MiB | 100 MiB | Cung cấp `kubectl top` |
+| `kube-system` | local-path-provisioner | ~11 MiB | 50 MiB | StorageClass PVC |
+| `kube-system` | svclb-traefik | ~0 MiB | 20 MiB | DaemonSet LB |
+| `cnpg-system` | cnpg-controller-manager | ~34 MiB | 150 MiB | Operator điều phối CloudNativePG |
+| `default` | cloudflared | ~20 MiB | 100 MiB | Duy trì Cloudflare Tunnel |
+| `sflow-postgres-namespace` | cluster-postgres-1 (Primary) | ~77 MiB | 900 MiB | PostgreSQL 18 + pgvector — Đọc/Ghi |
+| `sflow-postgres-namespace` | cluster-postgres-2 (Replica) | ~78 MiB | 900 MiB | PostgreSQL 18 + pgvector — Standby |
+| `sflow-shared-infra` | redis | ~3 MiB | 200 MiB | Cache + Rate Limit |
+| `sflow-shared-infra` | redpanda | ~129 MiB | 512 MiB | Kafka API message broker |
+| **TỔNG CỘNG** | **Toàn bộ cụm K3s** | **~432 MiB** | — | **Chỉ 2.7% RAM máy 16GB!** |
+
+> **Kế hoạch tài nguyên cho Phase 2:** Mỗi microservice Spring Boot được giới hạn `limits: memory: 250Mi`. 6 service đồng thời = 1.5 GB. Tổng cụm sau Phase 2 ≈ 2 GB RAM — an toàn và dư dả trên máy 16 GB.
+
+---
+
+# 5. SƠ ĐỒ KIẾN TRÚC TỔNG THỂ
 
 ```mermaid
 flowchart TB
-    Client([Người dùng / Webhook VNPay]) -->|HTTPS: *.sflow.vn| CF[Cloudflare Edge Network]
-    
-    subgraph Host["MÁY LOCAL (Linux / WSL2) — Local K3s Cluster"]
+    Client(["Người dùng / Webhook VNPay"])
+    Client -->|"HTTPS: sflow.io.vn"| CF["Cloudflare Edge\n(SSL Termination + DDoS Protection)"]
+
+    subgraph Host["MÁY DEV (Ubuntu Linux) — K3s Single-Node Cluster"]
         direction TB
 
-        subgraph NS_Net["Namespace: network"]
-            CFTunnel["cloudflared Pod<br/>(Outbound Tunnel Client)"]
+        subgraph NS_Default["Namespace: default"]
+            CFTunnel["Pod: cloudflared\n(Outbound Tunnel)"]
         end
-        CF -.->|Encrypted Tunnel| CFTunnel
-        CFTunnel -->|HTTP:80| Ingress["Traefik Ingress Controller<br/>(kube-system)"]
 
-        subgraph NS_App["Namespace: sflow-app"]
+        CF --->|"Encrypted Tunnel"| CFTunnel
+        CFTunnel -->|"HTTP → 10.200.0.1:80"| Ingress
+
+        subgraph NS_KubeSystem["Namespace: kube-system"]
+            Ingress["Traefik Ingress Controller\n(LoadBalancer: 10.200.0.1)"]
+        end
+
+        subgraph NS_Services["Namespace: sflow-app  ── Phase 2, chưa deploy"]
+            direction LR
+            AuthSvc["auth-service :8081"]
+            OrgSvc["org-service :8082"]
+            FormSvc["form-service :8083"]
+            WorkflowSvc["workflow-service :8084"]
+            TicketSvc["ticket-service :8085"]
+            RagSvc["rag-service :8086"]
+        end
+
+        Ingress -->|"/api/v1/auth/**"| AuthSvc
+        Ingress -->|"/api/v1/orgs/**"| OrgSvc
+        Ingress -->|"/api/v1/forms/**"| FormSvc
+        Ingress -->|"/api/v1/workflows/**"| WorkflowSvc
+        Ingress -->|"/api/v1/tickets/**"| TicketSvc
+        Ingress -->|"/api/v1/assistant/**"| RagSvc
+
+        subgraph NS_Infra["Namespace: sflow-shared-infra"]
+            Redis[("redis\n:6379\n~3 MiB")]
+            Redpanda[("redpanda\nKafka API :9092\n~129 MiB")]
+        end
+
+        subgraph NS_DB["Namespace: sflow-postgres-namespace"]
             direction TB
-            FE["Pod: sflow-frontend (Nginx)<br/>Giao diện React SPA"]
-            
-            Svc_BE["Service: backend-svc (ClusterIP)"]
-            BE1["Pod: backend-1 (Spring Boot 3)"]
-            BE2["Pod: backend-2 (Spring Boot 3)"]
-            Svc_BE --> BE1
-            Svc_BE --> BE2
+            SvcRW["cluster-postgres-rw :5432"]
+            SvcRO["cluster-postgres-ro :5432"]
+            PG1[("cluster-postgres-1\nPrimary\nPostgreSQL 18 + pgvector\n~77 MiB")]
+            PG2[("cluster-postgres-2\nReplica\nPostgreSQL 18 + pgvector\n~78 MiB")]
+            PG1 ==Streaming Replication, lag 0s==> PG2
+            SvcRW --> PG1
+            SvcRO --> PG2
         end
 
-        Ingress -->|Host: app.sflow.vn / Tệp tĩnh| FE
-        Ingress -->|Path: /api/** trên mọi subdomain| Svc_BE
-
-        subgraph NS_Infra["Namespace: shared-infra"]
-            Redis[("Pod: redis-master<br/>Cache & Rate Limit")]
-        end
-
-        subgraph NS_Storage["Namespace: storage"]
-            direction TB
-            Svc_RW["Service: pg-cluster-rw"]
-            Svc_RO["Service: pg-cluster-ro"]
-
-            PG1[("Pod: pg-cluster-1 (Primary)<br/>PostgreSQL 16 + pgvector")]
-            PG2[("Pod: pg-cluster-2 (Standby)<br/>PostgreSQL 16 + pgvector")]
-
-            PG1 == Streaming Replication ==> PG2
-            Svc_RW --> PG1
-            Svc_RO --> PG2
-        end
-
-        BE1 & BE2 --> Redis
-        BE1 & BE2 -->|Đọc / Ghi chính| Svc_RW
-        BE1 & BE2 -.->|Đọc báo cáo nặng| Svc_RO
-
-        subgraph NS_Mon["Namespace: monitoring (Observability Stack)"]
-            Promtail["promtail (Log collector)"] --> Loki["loki (Log store)"]
-            Prometheus["prometheus (Metrics store)"]
-            Grafana["grafana (Dashboard & Alert UI)"]
-            AlertMgr["alertmanager"]
-
-            Loki --> Grafana
-            Prometheus --> Grafana
-            Prometheus --> AlertMgr
-        end
-
-        BE1 & BE2 -.->|MDC Json Logs| Promtail
-        BE1 & BE2 -.->|/actuator/prometheus| Prometheus
-        PG1 -.->|Metrics Exporter| Prometheus
-
-        AlertMgr -->|Sự cố hạ tầng / Pod chết| Tele["Telegram Bot (System Admin)"]
-        AlertMgr -->|Cảnh báo quá hạn mức gói| Mail["Gmail SMTP (Tenant Admin)"]
+        AuthSvc & OrgSvc & FormSvc & WorkflowSvc & TicketSvc & RagSvc -->|"Đọc/Ghi"| SvcRW
+        RagSvc -.->|"Vector query (ivfflat/hnsw)"| SvcRW
+        AuthSvc & OrgSvc -->|"Cache + Rate Limit"| Redis
+        TicketSvc & FormSvc -->|"Async events"| Redpanda
     end
 ```
 
 ---
 
-# 5. THIẾT KẾ CHI TIẾT CÁC KHỐI HẠ TẦNG
+# 6. THIẾT KẾ CHI TIẾT CÁC KHỐI HẠ TẦNG
 
-### 5.1. Mạng & Định tuyến ngoài (Cloudflare Tunnel + Traefik Ingress)
-* **Cấu hình Wildcard Domain:** Trên Cloudflare DNS, trỏ `*.sflow.vn` (hoặc tên miền định danh) về ID của Tunnel.
-* **Traefik Ingress Routing Rules:**
-  * Routing theo Host & Path:
-    * `app.sflow.vn` (không có tiền tố `/api`) $\rightarrow$ phân luồng tới `sflow-frontend:80`.
-    * `*.sflow.vn/api/**` $\rightarrow$ phân luồng tới `backend-svc:8080`.
-  * Middleware cấu hình giữ nguyên các headers: `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`.
+### 6.1. Mạng & Định tuyến (Cloudflare Tunnel + Traefik)
 
-### 5.2. Cụm cơ sở dữ liệu có độ sẵn sàng cao (CloudNativePG HA + pgvector)
-* **Manifest Định nghĩa Cụm (Cluster CRD):**
-  * `instances: 2` (1 Primary, 1 Standby).
-  * Storage: `local-path` StorageClass với dung lượng `10Gi` cho mỗi instance.
-  * Tự động bật extension `pgvector` ngay khi khởi tạo CSDL:
-    ```sql
-    CREATE EXTENSION IF NOT EXISTS vector;
-    ```
-* **Cơ chế Multi-Tenancy (Schema-per-tenant):**
-  * Master Schema: Quản lý danh sách tenant, tài khoản hệ thống, hợp đồng và cấu hình hạn mức.
-  * Tenant Schema: Khi tenant mới được kích hoạt, Backend thực thi `CREATE SCHEMA tenant_<tenant_code>;` và kích hoạt kịch bản Flyway migration.
-  * Khi xử lý yêu cầu, `TenantFilter` trích xuất định danh tenant và cấu hình:
-    ```sql
-    SET search_path TO tenant_<tenant_code>, public;
-    ```
+**Vấn đề:** Máy dev không có IP tĩnh, ISP dùng CGNAT.
 
-### 5.3. Bộ đệm & Chống lạm dụng (Redis)
-* Triển khai Redis 7 dưới dạng K8s Deployment độc lập trong namespace `shared-infra`.
-* Chức năng:
-  * Cache token xác thực và danh sách 38 quyền động của người dùng (TTL: 60s, bị thu hồi tức thì khi phân quyền thay đổi).
-  * Bộ đếm Rate Limiting dựa trên địa chỉ IP và mã Tenant để ngăn chặn tấn công DoS/Brute Force.
-  * Cache trạng thái hợp đồng tenant (`ACTIVE`, `READ_ONLY`).
+**Giải pháp:**
+- Pod `cloudflared` trong `default` namespace duy trì kết nối outbound tới Cloudflare Edge.
+- Cloudflare nhận traffic → chuyển qua tunnel về `10.200.0.1:80` (Traefik trên dummy interface `sflow`).
 
-### 5.4. Backend Spring Boot (2 Replicas Cân bằng tải)
-* Đóng gói mã nguồn với Eclipse Temurin 17 JRE.
-* Thiết lập JVM tối ưu bộ nhớ container:
-  ```bash
-  JAVA_OPTS="-XX:MaxRAMPercentage=65.0 -XX:+UseG1GC"
-  ```
-* Kết nối bể CSDL HikariCP giới hạn: `maximumPoolSize: 10`, `minimumIdle: 2`.
-* Tích hợp Spring Boot Actuator phục vụ Prometheus scrape chỉ số.
-
-### 5.5. Frontend React SPA (Nginx)
-* Dựng ứng dụng tĩnh (Static Assets) thông qua Docker đa tầng (Multi-stage build) với Nginx Alpine.
-* Cấu hình Nginx xử lý cơ chế HTML5 History API (`try_files $uri $uri/ /index.html;`).
-
----
-
-# 6. HỆ THỐNG GIÁM SÁT VÀ CẢNH BÁO (OBSERVABILITY & ALERTING)
-
-### 6.1. Thu thập Log & Truy vết phân tán (Loki + TraceID + TenantID)
-* **Cấu hình Spring Boot Micrometer Tracing:** Tự động sinh `traceId` và `spanId` cho mỗi yêu cầu HTTP.
-* **Gắn ngữ cảnh vào Logback MDC:**
-  ```java
-  MDC.put("tenantId", tenantCode);
-  MDC.put("traceId", tracer.currentSpan().context().traceId());
-  ```
-* **Định dạng Log:** Xuất log stdout chuẩn JSON. Promtail tự động đọc log từ `/var/log/pods`, trích xuất metadata và đẩy về Grafana Loki.
-* **Truy vấn trên Grafana:** Dễ dàng lọc toàn bộ log của một tenant hoặc truy vết lỗi bằng câu lệnh LogQL:
-  ```logql
-  {namespace="sflow-app"} | json | tenantId="congty-a" |= "ERROR"
-  ```
-
-### 6.2. Chỉ số hiệu năng (Prometheus)
-* Prometheus thu thập định kỳ (15s/lần):
-  * **Hạ tầng K8s:** Mức độ tiêu thụ CPU, RAM, số lần restart của từng Pod.
-  * **Backend JVM:** Tần suất request (RPS), phân bố độ trễ (P95, P99 Latency), số lượng lỗi HTTP 4xx/5xx, số kết nối HikariCP đang bận.
-  * **Database:** Trạng thái replication lag giữa Primary và Standby, số lượng active queries.
-
-### 6.3. Bảng điều khiển (Grafana Dashboards)
-* Dựng 2 Dashboard chính:
-  1. **Dashboard Hạ tầng K3s & CSDL:** Giám sát tổng quan sức khỏe phần cứng, dung lượng đĩa PVC và trạng thái failover của CloudNativePG.
-  2. **Dashboard Hoạt động Doanh nghiệp (SaaS Operations):** Thống kê tải lượng request theo từng Subdomain Tenant, phát hiện tenant đang phát sinh tải bất thường.
-
-### 6.4. Cơ chế Cảnh báo phân cấp (Alertmanager)
-
-```mermaid
-flowchart TD
-    Rule[Prometheus / Loki Alert Rules] --> AM[Alertmanager]
-
-    AM -->|Nhóm Sự cố Kỹ thuật| SysRoute{Severity: Critical/Warning}
-    AM -->|Nhóm Vi phạm Hạn mức| TenantRoute{Type: QuotaBreach}
-
-    SysRoute -->|Gửi ngay lập tức| TeleBot["Telegram Bot Thông Báo<br/>(Kỹ sư Hạ tầng & Backend)"]
-    TenantRoute -->|Gửi Email mẫu| MailService["SMTP Mailer<br/>(Tenant Administrator)"]
+**Ingress hiện tại (test):**
+```yaml
+host: sflow.io.vn → nginx-deployment-service:80
 ```
 
-1. **Kênh Cảnh báo Kỹ thuật (System Admin qua Telegram Bot):**
-   * Tiêu chí kích hoạt:
-     * Pod Backend bị crash / restart (`rate(kube_pod_container_status_restarts_total[5m]) > 0`).
-     * CloudNativePG kích hoạt Failover chuyển đổi Primary.
-     * Tỷ lệ lỗi HTTP 5xx vượt quá 5% trong 2 phút liên tiếp.
-     * Tài nguyên RAM node chạm mức > 90%.
-   * Định dạng tin nhắn: Gửi trực tiếp mã lỗi, tên Pod và `traceId` đại diện vào nhóm Telegram kỹ thuật.
+**Ingress Phase 2 (sẽ thêm vào `infra/app/ingressroute.yaml`):**
 
-2. **Kênh Cảnh báo Nghiệp vụ (Tenant Admin qua Email):**
-   * Tiêu chí kích hoạt:
-     * Dung lượng dữ liệu sử dụng đạt **80%** hạn mức gói hợp đồng.
-     * Số lượng đơn từ tạo trong tháng chạm trần gói.
-   * Định dạng thông báo: Gửi email giải thích tình trạng sử dụng và hướng dẫn nâng cấp gói dịch vụ.
+| Path Prefix | Service |
+|---|---|
+| `/api/v1/auth/` | `auth-service:8081` |
+| `/api/v1/orgs/` | `org-service:8082` |
+| `/api/v1/forms/` | `form-service:8083` |
+| `/api/v1/workflows/` | `workflow-service:8084` |
+| `/api/v1/tickets/` | `ticket-service:8085` |
+| `/api/v1/assistant/` | `rag-service:8086` |
 
 ---
 
-# 7. CƠ CHẾ XỬ LÝ VƯỢT HẠN MỨC GÓI (QUOTA ENFORCEMENT)
+### 6.2. Cụm Database HA (CloudNativePG + pgvector)
 
-### 7.1. Nguyên tắc: Không hủy Pod (Anti-Kill Policy)
-* Tuyệt đối không hủy (kill) hoặc khởi động lại Pod CSDL khi tenant vượt hạn mức lưu trữ/tài nguyên. Việc kill Pod gây gián đoạn các giao dịch hợp lệ, phát sinh lỗi HTTP 500 diện rộng và ngăn cản khách hàng đăng nhập để khắc phục dữ liệu.
+**Manifest:** `infra/database/cluster-postgres.yaml`
 
-### 7.2. Quy trình Thực thi Hạn mức Chuẩn SaaS
-1. **Đo đạc định kỳ (Storage Metering Job):**
-   * Tác vụ nền trên Backend thực hiện truy vấn kích thước Schema định kỳ mỗi 60 phút:
-     ```sql
-     SELECT pg_size_pretty(SUM(pg_total_relation_size(quote_ident(schemaname) || '.' || quote_ident(tablename)))) 
-     FROM pg_tables WHERE schemaname = 'tenant_company_a';
-     ```
-2. **Cập nhật trạng thái hạn mức:**
-   * Nếu dung lượng vượt mức đăng ký: Cập nhật cờ `status = 'OVER_QUOTA'` trong bảng quản trị và đồng bộ vào Redis key `tenant:company-a:quota_status`.
-3. **Phân tầng xử lý tại Bộ lọc Ứng dụng (Quota Interceptor):**
-   * **Yêu cầu Đọc (`GET`):** Cho phép thực thi bình thường để người dùng xem lại thông tin, lập báo cáo hoặc xuất dữ liệu cũ ra file.
-   * **Yêu cầu Ghi (`POST`, `PUT`, `DELETE` tạo mới/sửa dữ liệu):** Bị chặn ngay tại bộ lọc và phản hồi mã lỗi `HTTP 429 Too Many Requests`:
-     ```json
-     {
-       "code": "MSG-QUOTA-001",
-       "error": "STORAGE_LIMIT_EXCEEDED",
-       "message": "Không gian lưu trữ của doanh nghiệp đã vượt quá hạn mức 5.0 GB của gói dịch vụ hiện tại. Vui lòng liên hệ quản trị viên để nâng cấp.",
-       "action": "UPGRADE_SUBSCRIPTION"
-     }
-     ```
+| Thuộc tính | Giá trị |
+|---|---|
+| Operator | CloudNativePG (namespace `cnpg-system`) |
+| Image | `ghcr.io/cloudnative-pg/postgresql:18.6-system-trixie` |
+| Instances | 2 (1 Primary + 1 Replica) |
+| Storage | `10Gi` (local-path StorageClass) |
+| Database / Owner | `sflow` / `sflow_system_admin` |
+| RAM Request / Limit | 500 MiB / 900 MiB |
+| CPU Request / Limit | 200m / 600m |
+| Extension | `pgvector v0.8.6` (ivfflat + hnsw index) |
+| Replication Lag | 0 giây (streaming replication) |
+
+**Services K8s:**
+
+| Service | DNS | Mục đích |
+|---|---|---|
+| `cluster-postgres-rw` | `cluster-postgres-rw.sflow-postgres-namespace:5432` | Đọc/Ghi chính |
+| `cluster-postgres-ro` | `cluster-postgres-ro.sflow-postgres-namespace:5432` | Chỉ đọc (báo cáo nặng) |
+| `cluster-postgres-r` | `cluster-postgres-r.sflow-postgres-namespace:5432` | Round-robin bất kỳ replica |
+
+**Cơ chế Multi-tenant:**
+- Khi tenant mới được kích hoạt: `CREATE SCHEMA tenant_<code>;` + Flyway migration.
+- Mỗi request: `TenantFilter` set `search_path = tenant_<code>, public;`
+
+---
+
+### 6.3. Redis 7 — Cache & Rate Limiting
+
+**Manifest:** `infra/redis/`
+
+| Thuộc tính | Giá trị |
+|---|---|
+| Image | `redis:7-alpine` |
+| Service | `redis-service.sflow-shared-infra:6379` |
+| RAM Thực đo | ~3 MiB |
+
+**Chức năng:**
+- Cache tập 38 quyền động của user (TTL: 30-60s, evict ngay khi phân quyền thay đổi).
+- Bộ đếm Rate Limiting theo IP — chặn Brute Force đăng nhập.
+- Cache trạng thái contract tenant (`ACTIVE`, `READ_ONLY`, `SUSPENDED`).
+
+---
+
+### 6.4. Redpanda — Message Broker (Kafka API)
+
+**Manifest:** `infra/redpanda/`
+
+| Thuộc tính | Giá trị |
+|---|---|
+| Image | `docker.redpanda.com/redpandadata/redpanda:latest` |
+| Service | `redpanda-service.sflow-shared-infra:9092` |
+| RAM Thực đo | ~129 MiB |
+| Mode | Single-node, Leader bootstrap |
+
+**Lý do chọn Redpanda thay Apache Kafka:**
+- Viết bằng C++ → không cần JVM → tiết kiệm ~400 MiB RAM so với Kafka + Zookeeper.
+- Tương thích 100% Kafka API — Spring Kafka hoạt động mà không cần thay đổi code.
+
+**Gotcha quan trọng khi cấu hình Deployment:**
+> Phải dùng `args:` thay vì `command:` trong K8s Deployment manifest. Dùng `command:` sẽ override `/entrypoint.sh` của Docker image và chạy thẳng binary C++, dẫn đến lỗi `unrecognised option '--kafka-addr'`.
+
+**Topics dự kiến Phase 2:**
+
+| Topic | Producer | Consumer |
+|---|---|---|
+| `ticket.submitted` | ticket-service | workflow-service, rag-service |
+| `ticket.status.changed` | workflow-service | ticket-service |
+| `audit.log` | Mọi service | audit-consumer |
+
+---
+
+# 7. KIẾN TRÚC BACKEND MICROSERVICES (PHASE 2)
+
+### 7.1. Cấu trúc Monorepo Backend
+
+```text
+multi-tenant-sflow-backend-infra/
+├── libs/
+│   └── common/                    # Thư viện dùng chung cho tất cả 6 service
+│       └── src/main/java/com/doan/sflow/
+│           ├── response/
+│           │   ├── ApiResponse.java          # Envelope { success, data, meta, error }
+│           │   ├── PageMeta.java             # Phân trang chuẩn
+│           │   ├── ApiError.java             # Chuẩn lỗi MSG-*
+│           │   └── FieldErrorDetail.java     # Chi tiết lỗi validation từng trường
+│           └── exception/
+│               ├── BusinessException.java    # RuntimeException gốc của hệ thống
+│               └── GlobalExceptionHandler.java  # @RestControllerAdvice tập trung
+└── services/
+    ├── auth-service/              # Port 8081 — FR-12 → FR-18 (Đăng nhập, JWT, Tenant)
+    ├── org-service/               # Port 8082 — FR-19 → FR-28 (Nhân sự, Phòng ban)
+    ├── form-service/              # Port 8083 — FR-29 → FR-35 (Mẫu đơn động)
+    ├── workflow-service/          # Port 8084 — FR-36 → FR-42 (Quy trình phê duyệt)
+    ├── ticket-service/            # Port 8085 — FR-43 → FR-58 (Nộp đơn, Duyệt đơn)
+    └── rag-service/               # Port 8086 — FR-68 → FR-73 (Vector search, Gemini)
+```
+
+### 7.2. Thông số kỹ thuật chung
+
+| Thuộc tính | Giá trị |
+|---|---|
+| Java | **21 LTS** (Eclipse Temurin) |
+| Framework | Spring Boot **4.1.1** |
+| Build | Maven |
+| JVM Tuning (khi deploy K8s) | `-XX:MaxRAMPercentage=65.0 -XX:+UseG1GC` |
+| RAM Limit per Pod (K8s) | `250 MiB` |
+| Lib dùng chung | `com.doan:common:0.0.1-SNAPSHOT` |
+
+### 7.3. Port Dev Local
+
+| Service | Port Local |
+|---|---|
+| auth-service | `8081` |
+| org-service | `8082` |
+| form-service | `8083` |
+| workflow-service | `8084` |
+| ticket-service | `8085` |
+| rag-service | `8086` |
+
+*(Khi chạy local, mỗi service dùng port riêng để tránh xung đột. Khi lên K3s Pod độc lập, Traefik định tuyến theo path prefix.)*
 
 ---
 
 # 8. CẤU TRÚC THƯ MỤC HẠ TẦNG (GITOPS LAYOUT)
 
-Toàn bộ cấu hình triển khai hạ tầng được lưu trữ tập trung trong thư mục `deploy/` ở thư mục gốc của kho mã:
-
 ```text
-SaaS-Multi-tenant-SFLOW/
-├── docs/                           # Tài liệu phân tích và thiết kế hệ thống
-├── deploy/
-│   ├── k8s/
-│   │   ├── 00-namespaces.yaml      # Khai báo: network, storage, shared-infra, sflow-app, monitoring
-│   │   ├── 01-network/
-│   │   │   ├── cloudflared-secret.yaml
-│   │   │   └── cloudflared-deployment.yaml
-│   │   ├── 02-database/
-│   │   │   ├── cnpg-operator.yaml
-│   │   │   └── postgres-ha-cluster.yaml   # Cluster 2 instances, bật pgvector
-│   │   ├── 03-cache/
-│   │   │   └── redis-deployment.yaml
-│   │   ├── 04-app/
-│   │   │   ├── backend-config.yaml
-│   │   │   ├── backend-deployment.yaml    # Replicas: 2
-│   │   │   ├── frontend-deployment.yaml   # Nginx phục vụ React SPA
-│   │   │   └── traefik-ingressroute.yaml  # Định tuyến Ingress theo Subdomain
-│   │   └── 05-monitoring/
-│   │       ├── loki-promtail.yaml
-│   │       ├── prometheus.yaml
-│   │       ├── alertmanager-telegram.yaml
-│   │       └── grafana-dashboards.yaml
-│   └── docker/
-│       ├── Dockerfile.backend
-│       └── Dockerfile.frontend
-├── sflow-backend/                  # Mã nguồn Java 17, Spring Boot 3
-└── sflow-frontend/                 # Mã nguồn React, Vite, Ant Design
+multi-tenant-sflow-backend-infra/
+├── README.md
+├── docs/                          # Tài liệu kỹ thuật nội bộ backend
+├── infra/                         # K8s manifests — GitOps source of truth
+│   ├── namespace/
+│   │   └── namespaces.yaml        # sflow-postgres-namespace, sflow-shared-infra, sflow-app
+│   ├── cloudflare-tunnel.yaml     # Cloudflared Deployment + Secret
+│   ├── database/
+│   │   └── cluster-postgres.yaml  # CloudNativePG Cluster CRD (2 instances + pgvector)
+│   ├── redis/
+│   │   ├── deployment-redis.yaml
+│   │   └── service-redis.yaml
+│   ├── redpanda/
+│   │   ├── deployment-redpanda.yaml
+│   │   └── service-redpanda.yaml
+│   └── test/                      # Manifests kiểm thử (sẽ xóa sau Phase 2)
+│       ├── deployment-nginx.yaml
+│       ├── service-nginx.yaml
+│       └── ingress.yaml
+├── libs/
+│   └── common/                    # Maven library — dùng chung cho 6 service
+├── services/                      # 6 Business Microservices
+│   ├── auth-service/
+│   ├── org-service/
+│   ├── form-service/
+│   ├── workflow-service/
+│   ├── ticket-service/
+│   └── rag-service/
+└── process/                       # Tài liệu quy trình nội bộ
 ```
 
 ---
 
-# 9. LỘ TRÌNH TRIỂN KHAI HẠ TẦNG TRƯỚC (INFRA-FIRST ROADMAP)
+# 9. LỘ TRÌNH TRIỂN KHAI
 
-Để đảm bảo Thành viên 2 có thể lập tức xây dựng Frontend và tích hợp RAG mà không bị phụ thuộc, lộ trình triển khai hạ tầng được thực hiện theo 4 giai đoạn cụ thể:
+```mermaid
+gantt
+    title SFLOW — Lộ trình triển khai
+    dateFormat  YYYY-MM-DD
+    section Phase 1 — Hạ tầng
+    K3s + Network cố định (dummy interface)  :done, p1a, 2026-10-10, 1d
+    Cloudflare Tunnel → sflow.io.vn          :done, p1b, 2026-10-10, 1d
+    CloudNativePG HA + pgvector              :done, p1c, 2026-10-11, 1d
+    Redis 7                                  :done, p1d, 2026-10-12, 1d
+    Redpanda Kafka API                       :done, p1e, 2026-10-12, 1d
+    section Phase 2 — Backend
+    libs/common (ApiResponse, Exception)     :done, p2a, 2026-10-13, 1d
+    auth-service (JWT, Tenant, Login)        :active, p2b, 2026-10-13, 5d
+    org-service (Nhân sự, Phòng ban)         :p2c, after p2b, 4d
+    form-service (Mẫu đơn động)             :p2d, after p2b, 4d
+    workflow-service (Quy trình phê duyệt)   :p2e, after p2c, 4d
+    ticket-service (Nộp đơn, Duyệt đơn)     :p2f, after p2e, 5d
+    rag-service (Vector search, Gemini)      :p2g, after p2d, 4d
+    section Phase 3 — Deploy & Quan sát
+    Docker build + K8s Deployment            :p3a, after p2f, 3d
+    Traefik IngressRoute path routing        :p3b, after p3a, 1d
+    Monitoring Prometheus + Loki + Grafana   :p3c, after p3a, 3d
+    Swagger UI contract public               :milestone, after p3b, 0d
+```
 
-* **Mốc 1: Thiết lập Cụm K3s & Mạng Đường hầm (Ngày 1)**
-  * Cài đặt K3s trên máy Linux cá nhân.
-  * Cấu hình Cloudflare Tunnel kết nối tới Traefik Ingress. Kiểm thử phân giải thành công tên miền `*.sflow.vn` qua HTTPS.
-* **Mốc 2: Triển khai Cụm Lưu trữ & CSDL (Ngày 2)**
-  * Cài đặt CloudNativePG Operator.
-  * Triển khai CSDL PostgreSQL 2 Pods HA (`pg-cluster-rw` và `pg-cluster-ro`) kèm `pgvector`.
-  * Triển khai Redis trong namespace `shared-infra`. Kiểm thử cơ chế tự động Failover của Database.
-* **Mốc 3: Thiết lập Nền tảng Giám sát & Báo động (Ngày 3)**
-  * Triển khai Prometheus, Loki, Promtail, Grafana.
-  * Cấu hình Alertmanager kết nối bot Telegram của nhóm để nhận cảnh báo.
-* **Mốc 4: Dựng Khung Backend & Xuất Bản API Contract (Ngày 4)**
-  * Khởi tạo dự án Spring Boot 3 kết nối cụm PostgreSQL và Redis.
-  * Thiết lập `TenantFilter` nhận diện Subdomain và cấu hình Schema-per-tenant ban đầu.
-  * Xuất bản Swagger UI qua Cloudflare Tunnel để Thành viên 2 bắt đầu phát triển giao diện React và mô hình hóa RAG.
+### Trạng thái các Mốc
+
+| Mốc | Mô tả | Trạng thái |
+|---|---|:---:|
+| **M1** | K3s cluster + Node IP cố định, không phụ thuộc Wi-Fi | ✅ Hoàn thành |
+| **M2** | `sflow.io.vn` truy cập được từ Internet qua Cloudflare Tunnel | ✅ Hoàn thành |
+| **M3** | PostgreSQL 18 HA + pgvector sẵn sàng (replication lag 0s) | ✅ Hoàn thành |
+| **M4** | Redis + Redpanda sẵn sàng trong `sflow-shared-infra` | ✅ Hoàn thành |
+| **M5** | `libs/common` hoàn thiện — ApiResponse & BusinessException | ✅ Hoàn thành |
+| **M6** | `auth-service` chạy được, Swagger UI xuất bản | 🚧 Đang làm |
+| **M7** | 5 service còn lại code xong đủ API contract | 🔲 Kế hoạch |
+| **M8** | Build Docker, deploy 6 Pod K3s với resource limits | 🔲 Kế hoạch |
+| **M9** | Monitoring Stack (Prometheus + Loki + Grafana) hoạt động | 🔲 Kế hoạch |
 
 ---
-*Tài liệu INF-MTA-01 v1.0 — Được phê duyệt áp dụng cho toàn bộ đồ án SFLOW.*
+
+*Tài liệu INF-MTA-01 v2.0 — Cập nhật ngày 13/10/2026 theo trạng thái thực tế cụm K3s.*

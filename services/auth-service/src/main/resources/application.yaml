@@ -1,3 +1,52 @@
 spring:
   application:
     name: auth-service
+  datasource:
+    url: ${SFLOW_DB_URL:jdbc:postgresql://cluster-postgres-rw.sflow-postgres-namespace.svc.cluster.local:5432/sflow}
+    username: ${SFLOW_AUTH_DB_USERNAME:sflow_auth_app}
+    password: ${SFLOW_AUTH_DB_PASSWORD:}
+    hikari:
+      pool-name: auth-service-pool
+      maximum-pool-size: ${SFLOW_DB_POOL_SIZE:10}
+      minimum-idle: 1
+      connection-timeout: 3000
+      validation-timeout: 1000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+    properties:
+      hibernate:
+        default_schema: public
+  data:
+    redis:
+      host: ${SFLOW_REDIS_HOST:redis-service.sflow-shared-infra.svc.cluster.local}
+      port: ${SFLOW_REDIS_PORT:6379}
+      password: ${SFLOW_REDIS_PASSWORD:}
+server:
+  port: ${SERVER_PORT:8081}
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    display-request-duration: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+
+sflow:
+  security:
+    jwt-secret-base64: ${SFLOW_JWT_SECRET_BASE64:}
+  tenancy:
+    schema-prefix: tenant_
+    tenant-claim: tenant

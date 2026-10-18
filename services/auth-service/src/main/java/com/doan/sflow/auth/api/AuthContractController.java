@@ -27,14 +27,13 @@ import com.doan.sflow.auth.service.AuthService;
 import java.util.Map;
 
 @RestController
-    @RequestMapping("/api/v1/auth")
 @Tag(name = "Authentication", description = "Tenant sign-in and current identity")
 public class AuthContractController {
     private final AuthService authService;
     public AuthContractController(AuthService authService) { this.authService = authService; }
 
-    @GetMapping("/tenants/{tenantCode}/login-info")
-    @Operation(summary = "Get tenant branding for the sign-in screen",
+    @GetMapping("/api/t/{tenantCode}/auth/login-info")
+    @Operation(operationId = "ep_04_08", summary = "Get tenant branding for the sign-in screen",
             description = "Read active tenant branding from the public tenant registry.")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Tenant branding",
             content = @Content(schema = @Schema(implementation = LoginInfoEnvelope.class)))
@@ -43,8 +42,8 @@ public class AuthContractController {
         return ApiResponse.ok(toLoginInfo(authService.loginInfo(tenantCode)));
     }
 
-    @PostMapping("/tenants/{tenantCode}/login")
-    @Operation(summary = "Sign in to a tenant",
+    @PostMapping("/api/t/{tenantCode}/auth/login")
+    @Operation(operationId = "ep_04_09", summary = "Sign in to a tenant",
             description = "Verify tenant credentials and issue an 8-hour HS256 JWT with identity and tenant claims.")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Bearer token",
             content = @Content(schema = @Schema(implementation = LoginEnvelope.class)))
@@ -52,29 +51,30 @@ public class AuthContractController {
         return ApiResponse.ok(toLoginResult(authService.login(tenantCode, request.username(), request.password())));
     }
 
-    @PostMapping("/tenants/{tenantCode}/forgot-password")
-    @Operation(summary = "Request tenant password reset", description = "Public endpoint; does not reveal whether the account exists.")
+    @PostMapping("/api/t/{tenantCode}/auth/forgot-password")
+    @Operation(operationId = "ep_04_11", summary = "Request tenant password reset", description = "Public endpoint; does not reveal whether the account exists.")
     public ApiResponse<Void> forgotPassword(@PathVariable String tenantCode,
                                              @Valid @RequestBody EmailRequest request) {
         authService.forgotPassword(tenantCode, request.email()); return ApiResponse.ok(null);
     }
 
-    @PostMapping("/tenants/{tenantCode}/reset-password/verify")
-    @Operation(summary = "Verify tenant password reset token")
+    @PostMapping("/api/t/{tenantCode}/auth/reset-password/verify")
+    @Operation(operationId = "ep_04_12", summary = "Verify tenant password reset token")
     public ApiResponse<ResetTokenStatus> verifyReset(@PathVariable String tenantCode,
                                                       @Valid @RequestBody ResetTokenRequest request) {
-        return ApiResponse.ok(new ResetTokenStatus(authService.verifyResetToken(tenantCode,request.token()),null));
+        boolean valid = authService.verifyResetToken(tenantCode, request.token());
+        return ApiResponse.ok(new ResetTokenStatus(valid, valid ? authService.resetTokenExpiry(tenantCode, request.token()) : null));
     }
 
-    @PostMapping("/tenants/{tenantCode}/reset-password")
-    @Operation(summary = "Set a new tenant password")
+    @PostMapping("/api/t/{tenantCode}/auth/reset-password")
+    @Operation(operationId = "ep_04_13", summary = "Set a new tenant password")
     public ApiResponse<Void> resetPassword(@PathVariable String tenantCode,
                                             @Valid @RequestBody NewPasswordRequest request) {
         authService.resetPassword(tenantCode,request.token(),request.newPassword(),request.confirmPassword());return ApiResponse.ok(null);
     }
 
-    @GetMapping("/me")
-    @Operation(summary = "Get current tenant identity and permissions")
+    @GetMapping("/api/t/me")
+    @Operation(operationId = "ep_04_15", summary = "Get current tenant identity and permissions")
     @SecurityRequirement(name = "bearerAuth")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Current user context",
             content = @Content(schema = @Schema(implementation = MeEnvelope.class)))
@@ -82,48 +82,44 @@ public class AuthContractController {
         return ApiResponse.ok(toMe(authService.me(jwt)));
     }
 
-    @PostMapping("/logout")
-    @Operation(summary = "Record tenant logout")
+    @PostMapping("/api/t/auth/logout")
+    @Operation(operationId = "ep_04_10", summary = "Record tenant logout")
     @SecurityRequirement(name = "bearerAuth")
     @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Logout recorded")
     public ApiResponse<Void> logout(@AuthenticationPrincipal Jwt jwt) {
         authService.logout(jwt); return ApiResponse.ok(null);
     }
 
-    @PostMapping("/change-password")
-    @Operation(summary = "Change current tenant password")
+    @PostMapping("/api/t/auth/change-password")
+    @Operation(operationId = "ep_04_14", summary = "Change current tenant password")
     @SecurityRequirement(name = "bearerAuth")
     public ApiResponse<Void> changePassword(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ChangePasswordRequest request) {
-        authService.changePassword(jwt, request.currentPassword(), request.newPassword()); return ApiResponse.ok(null);
+        authService.changePassword(jwt, request.currentPassword(), request.newPassword(), request.confirmPassword()); return ApiResponse.ok(null);
     }
 
-    @GetMapping("/profile")
-    @Operation(summary = "Get current user profile")
+    @GetMapping("/api/t/profile")
+    @Operation(operationId = "ep_04_16", summary = "Get current user profile")
     @SecurityRequirement(name = "bearerAuth")
     public ApiResponse<Profile> profile(@AuthenticationPrincipal Jwt jwt) {
         return ApiResponse.ok(toProfile(authService.profile(jwt)));
     }
 
-    @PutMapping("/profile")
-    @Operation(summary = "Update current user profile")
+    @PutMapping("/api/t/profile")
+    @Operation(operationId = "ep_04_17", summary = "Update current user profile")
     @SecurityRequirement(name = "bearerAuth")
     public ApiResponse<Profile> updateProfile(@AuthenticationPrincipal Jwt jwt, @RequestBody ProfileUpdate request) {
         Map<String,Object> values = new java.util.HashMap<>(); values.put("phone", request.phone()); values.put("gender", request.gender()); values.put("birthDate", request.birthDate()); values.put("language", request.language());
         return ApiResponse.ok(toProfile(authService.updateProfile(jwt, values)));
     }
-    @PutMapping("/profile/avatar") public ApiResponse<Map<String,Object>> updateAvatar(@AuthenticationPrincipal Jwt jwt,@RequestBody AvatarRequest request){return ApiResponse.ok(authService.updateAvatar(jwt,request.avatarUrl()));}
-    @DeleteMapping("/profile/avatar") public ApiResponse<Void> deleteAvatar(@AuthenticationPrincipal Jwt jwt){authService.deleteAvatar(jwt);return ApiResponse.ok(null);}
-    @PutMapping("/profile/language") public ApiResponse<Void> updateLanguage(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody LanguageRequest request){authService.updateLanguage(jwt,request.language());return ApiResponse.ok(null);}
-    @PostMapping("/profile/privacy-notice-ack") public ApiResponse<Void> acknowledgePrivacy(@AuthenticationPrincipal Jwt jwt){authService.acknowledgePrivacyNotice(jwt);return ApiResponse.ok(null);}
+    @PutMapping("/api/t/profile/avatar") @Operation(operationId = "ep_04_18", summary = "Update profile avatar") public ApiResponse<Map<String,Object>> updateAvatar(@AuthenticationPrincipal Jwt jwt,@RequestBody AvatarRequest request){return ApiResponse.ok(authService.updateAvatar(jwt,request.avatarUrl()));}
+    @DeleteMapping("/api/t/profile/avatar") @Operation(operationId = "ep_04_19", summary = "Delete profile avatar") public ApiResponse<Void> deleteAvatar(@AuthenticationPrincipal Jwt jwt){authService.deleteAvatar(jwt);return ApiResponse.ok(null);}
+    @PutMapping("/api/t/profile/language") @Operation(operationId = "ep_04_20", summary = "Update profile language") public ApiResponse<Void> updateLanguage(@AuthenticationPrincipal Jwt jwt,@Valid @RequestBody LanguageRequest request){authService.updateLanguage(jwt,request.language());return ApiResponse.ok(null);}
+    @PostMapping("/api/t/profile/privacy-notice-ack") @Operation(operationId = "ep_04_21", summary = "Acknowledge privacy notice") public ApiResponse<Void> acknowledgePrivacy(@AuthenticationPrincipal Jwt jwt){authService.acknowledgePrivacyNotice(jwt);return ApiResponse.ok(null);}
 
     private LoginInfo toLoginInfo(Map<String,Object> m) { return new LoginInfo((String)m.get("tenantCode"),(String)m.get("displayName"),(String)m.get("logoUrl"),(String)m.get("primaryColor"),(String)m.get("defaultLanguage")); }
     @SuppressWarnings("unchecked") private LoginResult toLoginResult(Map<String,Object> m) { Map<String,Object> u=(Map<String,Object>)m.get("user"); return new LoginResult((String)m.get("token"),(String)m.get("expiresAt"),(Boolean)m.get("mustChangePassword"),(Boolean)m.get("privacyNoticeRequired"),new LoginUser(((Number)u.get("id")).longValue(),(String)u.get("username"),(String)u.get("fullName"),(String)u.get("language"))); }
     @SuppressWarnings("unchecked") private Me toMe(Map<String,Object> m) { Map<String,Object> u=(Map<String,Object>)m.get("user"),t=(Map<String,Object>)m.get("tenant"); return new Me(new MeUser(((Number)u.get("id")).longValue(),(String)u.get("username"),(String)u.get("fullName"),(String)u.get("avatarUrl"),(String)u.get("language"),u.get("departmentId") == null ? 0 : ((Number)u.get("departmentId")).longValue(),u.get("positionId") == null ? 0 : ((Number)u.get("positionId")).longValue()),new TenantBranding((String)t.get("tenantCode"),(String)t.get("displayName"),(String)t.get("logoUrl"),(String)t.get("primaryColor")),(java.util.List<String>)m.get("permissions"),(Boolean)m.get("isTenantAdmin"),(java.util.List<Long>)m.get("managedDepartmentIds"),(java.util.Map<String,Boolean>)m.get("modules"),(Boolean)m.get("mustChangePassword"),(Boolean)m.get("privacyNoticeRequired")); }
     private Profile toProfile(Map<String,Object> m) { return new Profile(((Number)m.get("id")).longValue(),(String)m.get("username"),(String)m.get("full_name"),(String)m.get("email"),(String)m.get("phone"),(String)m.get("language")); }
-
-    private BusinessException notImplemented() {
-        return new BusinessException("MSG-59", "This API contract is not implemented yet.", HttpStatus.NOT_IMPLEMENTED);
-    }
 
     public record LoginRequest(
             @NotBlank @Size(max = 100) String username,

@@ -25,7 +25,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private final ObjectMapper mapper;
     public RateLimitFilter(StringRedisTemplate redis,ObjectMapper mapper){this.redis=redis;this.mapper=mapper;}
 
-    @Override protected boolean shouldNotFilter(HttpServletRequest request){return !"POST".equalsIgnoreCase(request.getMethod())||!request.getRequestURI().startsWith("/api/v1/auth/tenants/")&&!request.getRequestURI().startsWith("/api/v1/admin/auth/");}
+    @Override protected boolean shouldNotFilter(HttpServletRequest request){return !"POST".equalsIgnoreCase(request.getMethod())||!request.getRequestURI().startsWith("/api/t/")&&!request.getRequestURI().startsWith("/api/admin/auth/");}
 
     @Override protected void doFilterInternal(HttpServletRequest request,HttpServletResponse response,FilterChain chain)throws ServletException,IOException{
         String address=request.getRemoteAddr()==null?"unknown":request.getRemoteAddr();String key="sflow:rate:auth:"+address+":"+request.getRequestURI();Long hits=redis.opsForValue().increment(key);if(hits!=null&&hits==1L)redis.expire(key,WINDOW);

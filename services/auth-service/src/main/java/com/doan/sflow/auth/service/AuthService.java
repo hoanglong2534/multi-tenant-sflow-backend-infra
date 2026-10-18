@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.time.LocalDate;
 
 @Service
 public class AuthService {
@@ -27,10 +28,16 @@ public class AuthService {
         this.jdbc = jdbc; this.jwtService = jwtService; this.permissions = permissions;
     }
     public Map<String,Object> loginInfo(String tenantCode) {
-        try { return jdbc.queryForMap("select code as \"tenantCode\", display_name as \"displayName\", logo_url as \"logoUrl\", primary_color as \"primaryColor\", default_language as \"defaultLanguage\" from public.tenants where code=? and status='ACTIVE'", tenantCode); }
+        validateTenantCode(tenantCode);
+        try { return jdbc.queryForMap("select code as \"tenantCode\", coalesce(branding_display_name,display_name) as \"displayName\", logo_url as \"logoUrl\", primary_color as \"primaryColor\", default_language as \"defaultLanguage\" from public.tenants where code=? and status='ACTIVE'", tenantCode); }
         catch (org.springframework.dao.EmptyResultDataAccessException e) { throw error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND); }
     }
     public Map<String,Object> login(String tenant, String username, String password) {
+        validateTenantCode(tenant);
+        requireActiveTenant(tenant);
+        if (username == null || username.isBlank() || password == null || password.isBlank()) {
+            throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
+        }
         Map<String,Object> user = findByUsername(username);
         if (user == null) throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
         Instant locked = instant(user.get("locked_until"));
@@ -49,50 +56,76 @@ public class AuthService {
     }
     public Map<String,Object> platformLogin(String username, String password) {
         List<Map<String,Object>> rows = jdbc.queryForList("select * from public.system_admins where username=?", username);
-        if (rows.isEmpty() || !passwords.matches(password, (String)rows.getFirst().get("password_hash"))) throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
+        if (rows.isEmpty()) throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
         Map<String,Object> admin=rows.getFirst();
+        Instant locked=instant(admin.get("locked_until"));if(locked!=null&&locked.isAfter(Instant.now()))throw error("MSG-13","Tài khoản đang bị khóa",HttpStatus.FORBIDDEN);
+        if(!passwords.matches(password,(String)admin.get("password_hash"))){int attempts=((Number)admin.getOrDefault("failed_login_attempts",0)).intValue()+1;jdbc.update("update public.system_admins set failed_login_attempts=?,locked_until=? where id=?",attempts,attempts>=5?Timestamp.from(Instant.now().plusSeconds(900)):null,admin.get("id"));throw error(attempts>=5?"MSG-11":"MSG-10",attempts>=5?"Tài khoản bị khóa 15 phút do đăng nhập sai":"Tên đăng nhập hoặc mật khẩu không đúng",HttpStatus.UNAUTHORIZED);}
         if (!"ACTIVE".equals(admin.get("status"))) throw error("MSG-13", "Tài khoản không hoạt động", HttpStatus.FORBIDDEN);
         long id=((Number)admin.get("id")).longValue();
+        jdbc.update("update public.system_admins set failed_login_attempts=0,locked_until=null,last_login_at=now() where id=?",id);
         return Map.of("token",jwtService.generatePlatformToken(id,TOKEN_TTL),"expiresAt",Instant.now().plusSeconds(TOKEN_TTL).toString(),"user",Map.of("id",id,"username",username,"fullName",Objects.toString(admin.get("full_name"),""),"scope","PLATFORM","mustChangePassword",Boolean.TRUE.equals(admin.get("must_change_password"))));
     }
-    public Map<String,Object> platformMe(Jwt jwt){long id=Long.parseLong(jwt.getSubject());List<Map<String,Object>> rows=jdbc.queryForList("select id,username,full_name,email,must_change_password,status from public.system_admins where id=?",id);if(rows.isEmpty())throw error("MSG-32","Không tìm thấy quản trị viên",HttpStatus.NOT_FOUND);Map<String,Object> row=rows.getFirst();if(!"ACTIVE".equals(row.get("status")))throw error("MSG-30","Tài khoản không hoạt động",HttpStatus.FORBIDDEN);return row;}
+    public Map<String,Object> platformMe(Jwt jwt){requirePlatformToken(jwt);long id=subject(jwt);List<Map<String,Object>> rows=jdbc.queryForList("select id,username,full_name,email,must_change_password,status from public.system_admins where id=?",id);if(rows.isEmpty())throw error("MSG-32","Không tìm thấy quản trị viên",HttpStatus.NOT_FOUND);Map<String,Object> row=rows.getFirst();if(!"ACTIVE".equals(row.get("status")))throw error("MSG-30","Tài khoản không hoạt động",HttpStatus.FORBIDDEN);return row;}
     @Transactional public void changePlatformPassword(Jwt jwt,String current,String next,String confirmation){if(!Objects.equals(next,confirmation))throw error("MSG-58","Mật khẩu xác nhận không khớp",HttpStatus.BAD_REQUEST);validatePassword(next);Map<String,Object> admin=platformMe(jwt);if(!passwords.matches(current,(String)jdbc.queryForObject("select password_hash from public.system_admins where id=?",String.class,admin.get("id"))))throw error("MSG-10","Mật khẩu hiện tại không đúng",HttpStatus.UNAUTHORIZED);jdbc.update("update public.system_admins set password_hash=?,must_change_password=false where id=?",passwords.encode(next),admin.get("id"));}
-    @Transactional public void platformLogout(Jwt jwt){jdbc.update("insert into public.platform_audit_logs(actor_admin_id,action,detail) values(?,'LOGOUT','{}'::jsonb)",Long.parseLong(jwt.getSubject()));}
+    @Transactional public void platformLogout(Jwt jwt){requirePlatformToken(jwt);jdbc.update("insert into public.platform_audit_logs(actor_admin_id,action,detail) values(?,'LOGOUT','{}'::jsonb)",subject(jwt));}
     public Map<String,Object> me(Jwt jwt) {
-        long id=Long.parseLong(jwt.getSubject());
+        String tenant = requireTenantToken(jwt);
+        long id=subject(jwt);
+        requireActiveTenant(tenant);
         Map<String,Object> user=requireUser(id);
         Map<String,Object> identity=new LinkedHashMap<>(); identity.put("id",id); identity.put("username",user.get("username")); identity.put("fullName",user.get("full_name")); identity.put("avatarUrl",user.get("avatar_url")); identity.put("language",user.get("language")); identity.put("departmentId",user.get("department_id")); identity.put("positionId",user.get("position_id"));
         Map<String,Object> result=new LinkedHashMap<>(); result.put("user",identity);
-        result.put("permissions",permissions.getPermissions(id,jwt.getClaimAsString("tenant"))); result.put("tenant",loginInfo(jwt.getClaimAsString("tenant")));
-        result.put("isTenantAdmin",permissions.getPermissions(id,jwt.getClaimAsString("tenant")).contains("TENANT_ADMIN")); result.put("managedDepartmentIds",List.of()); result.put("modules",Map.of());
+        result.put("permissions",permissions.getPermissions(id,tenant)); result.put("tenant",loginInfo(tenant));
+        result.put("isTenantAdmin",permissions.getPermissions(id,tenant).contains("TENANT_ADMIN")); result.put("managedDepartmentIds",List.of()); result.put("modules",Map.of());
         result.put("mustChangePassword",user.get("must_change_password")); result.put("privacyNoticeRequired",!Boolean.TRUE.equals(user.get("privacy_notice_ack"))); return result;
     }
-    public Map<String,Object> profile(Jwt jwt) { Map<String,Object> u=requireUser(Long.parseLong(jwt.getSubject())); Map<String,Object> p=new LinkedHashMap<>(); for(String k:List.of("id","username","full_name","email","phone","language")) p.put(k,u.get(k)); return p; }
+    public Map<String,Object> profile(Jwt jwt) { requireTenantToken(jwt); Map<String,Object> u=requireUser(subject(jwt)); Map<String,Object> p=new LinkedHashMap<>(); for(String k:List.of("id","username","full_name","email","phone","language")) p.put(k,u.get(k)); return p; }
     @Transactional public Map<String,Object> updateProfile(Jwt jwt, Map<String,Object> input) {
-        long id=Long.parseLong(jwt.getSubject());
-        jdbc.update("update users set phone=?, gender=?, birth_date=?::date, language=?, updated_at=now() where id=?",input.get("phone"),input.get("gender"),input.get("birthDate"),input.getOrDefault("language","vi"),id);
+        requireTenantToken(jwt);
+        long id=subject(jwt);
+        String phone = stringValue(input.get("phone"));
+        if (phone != null && phone.length() > 20) throw error("MSG-58","Số điện thoại không hợp lệ",HttpStatus.BAD_REQUEST);
+        String gender = stringValue(input.get("gender"));
+        if (gender != null && gender.length() > 30) throw error("MSG-58","Giới tính không hợp lệ",HttpStatus.BAD_REQUEST);
+        String birthDate = stringValue(input.get("birthDate"));
+        if (birthDate != null && !birthDate.isBlank()) try { LocalDate.parse(birthDate); } catch (java.time.format.DateTimeParseException e) { throw error("MSG-58","Ngày sinh không hợp lệ",HttpStatus.BAD_REQUEST); }
+        String language = input.get("language") == null ? "vi" : stringValue(input.get("language"));
+        if (!Set.of("vi","en").contains(language)) throw error("MSG-58","Ngôn ngữ không hợp lệ",HttpStatus.BAD_REQUEST);
+        jdbc.update("update users set phone=?, gender=?, birth_date=?::date, language=?, updated_at=now() where id=?",phone,gender,birthDate,language,id);
         return profile(jwt);
     }
-    @Transactional public void updateLanguage(Jwt jwt,String language){if(language==null||!Set.of("vi","en").contains(language))throw error("MSG-58","Ngôn ngữ không hợp lệ",HttpStatus.BAD_REQUEST);jdbc.update("update users set language=?,updated_at=now() where id=?",language,Long.parseLong(jwt.getSubject()));}
-    @Transactional public void deleteAvatar(Jwt jwt){jdbc.update("update users set avatar_url=null,updated_at=now() where id=?",Long.parseLong(jwt.getSubject()));}
-    @Transactional public Map<String,Object> updateAvatar(Jwt jwt,String avatarUrl){if(avatarUrl==null||avatarUrl.isBlank()||avatarUrl.length()>2048)throw error("MSG-58","URL ảnh đại diện không hợp lệ",HttpStatus.BAD_REQUEST);jdbc.update("update users set avatar_url=?,updated_at=now() where id=?",avatarUrl,Long.parseLong(jwt.getSubject()));return me(jwt);}
-    @Transactional public void acknowledgePrivacyNotice(Jwt jwt){jdbc.update("update users set privacy_notice_ack=true,updated_at=now() where id=?",Long.parseLong(jwt.getSubject()));}
-    @Transactional public void changePassword(Jwt jwt,String current,String next) {
-        long id=Long.parseLong(jwt.getSubject()); Map<String,Object> user=requireUser(id);
+    @Transactional public void updateLanguage(Jwt jwt,String language){requireTenantToken(jwt);if(language==null||!Set.of("vi","en").contains(language))throw error("MSG-58","Ngôn ngữ không hợp lệ",HttpStatus.BAD_REQUEST);jdbc.update("update users set language=?,updated_at=now() where id=?",language,subject(jwt));}
+    @Transactional public void deleteAvatar(Jwt jwt){requireTenantToken(jwt);jdbc.update("update users set avatar_url=null,updated_at=now() where id=?",subject(jwt));}
+    @Transactional public Map<String,Object> updateAvatar(Jwt jwt,String avatarUrl){requireTenantToken(jwt);if(avatarUrl==null||avatarUrl.isBlank()||avatarUrl.length()>2048||!avatarUrl.matches("https?://.+"))throw error("MSG-58","URL ảnh đại diện không hợp lệ",HttpStatus.BAD_REQUEST);jdbc.update("update users set avatar_url=?,updated_at=now() where id=?",avatarUrl,subject(jwt));return me(jwt);}
+    @Transactional public void acknowledgePrivacyNotice(Jwt jwt){requireTenantToken(jwt);jdbc.update("update users set privacy_notice_ack=true,updated_at=now() where id=?",subject(jwt));}
+    @Transactional public void changePassword(Jwt jwt,String current,String next) { changePassword(jwt,current,next,next); }
+    @Transactional public void changePassword(Jwt jwt,String current,String next,String confirmation) {
+        requireTenantToken(jwt);
+        if (!Objects.equals(next,confirmation)) throw error("MSG-58","Mật khẩu xác nhận không khớp",HttpStatus.BAD_REQUEST);
+        validatePassword(next);
+        if (current == null || current.isBlank()) throw error("MSG-10","Mật khẩu hiện tại không đúng",HttpStatus.UNAUTHORIZED);
+        long id=subject(jwt); Map<String,Object> user=requireUser(id);
         if(!passwords.matches(current,(String)user.get("password_hash"))) throw error("MSG-10","Mật khẩu hiện tại không đúng",HttpStatus.UNAUTHORIZED);
         jdbc.update("update users set password_hash=?, must_change_password=false, updated_at=now() where id=?",passwords.encode(next),id);
     }
-    @Transactional public void logout(Jwt jwt) { jdbc.update("insert into tenant_audit_logs(actor_user_id,action,entity_type,detail,created_at) values(?, 'LOGOUT','SESSION','{}'::jsonb,now())",Long.parseLong(jwt.getSubject())); }
-    @Transactional public void forgotPassword(String tenant,String email) {List<Map<String,Object>> users=jdbc.queryForList("select id from users where lower(email)=lower(?) and status='ACTIVE'",email);if(users.isEmpty())return;long userId=((Number)users.getFirst().get("id")).longValue();storeResetToken(userId,null,tenant);}
+    @Transactional public void logout(Jwt jwt) { requireTenantToken(jwt); jdbc.update("insert into tenant_audit_logs(actor_user_id,action,entity_type,detail,created_at) values(?, 'LOGOUT','SESSION','{}'::jsonb,now())",subject(jwt)); }
+    @Transactional public void forgotPassword(String tenant,String email) { validateTenantCode(tenant); requireActiveTenant(tenant); if(email==null||email.isBlank())return;List<Map<String,Object>> users=jdbc.queryForList("select id from users where lower(email)=lower(?) and status='ACTIVE'",email);if(users.isEmpty())return;long userId=((Number)users.getFirst().get("id")).longValue();storeResetToken(userId,null,tenant);}
     @Transactional public boolean verifyResetToken(String tenant,String rawToken){return validResetToken(rawToken,tenant)!=null;}
+    public String resetTokenExpiry(String tenant,String rawToken){Map<String,Object> token=validResetToken(rawToken,tenant);return token == null ? null : instant(token.get("expires_at")).toString();}
     @Transactional public void resetPassword(String tenant,String rawToken,String newPassword,String confirmation){if(!Objects.equals(newPassword,confirmation))throw error("MSG-58","Mật khẩu xác nhận không khớp",HttpStatus.BAD_REQUEST);validatePassword(newPassword);Map<String,Object> token=validResetToken(rawToken,tenant);if(token==null)throw error("MSG-16","Mã đặt lại không hợp lệ hoặc đã hết hạn",HttpStatus.UNAUTHORIZED);long user=((Number)token.get("user_id")).longValue();jdbc.update("update users set password_hash=?,failed_login_attempts=0,locked_until=null,must_change_password=false,updated_at=now() where id=?",passwords.encode(newPassword),user);jdbc.update("update public.password_reset_tokens set used=true where id=?",token.get("id"));permissions.evict(user,tenant);}
     @Transactional public void forgotPlatformPassword(String email){List<Map<String,Object>> admins=jdbc.queryForList("select id from public.system_admins where lower(email)=lower(?) and status='ACTIVE'",email);if(!admins.isEmpty())storeResetToken(null,((Number)admins.getFirst().get("id")).longValue(),null);}
     @Transactional public boolean verifyPlatformResetToken(String rawToken){return validResetToken(rawToken,null)!=null;}
     @Transactional public void resetPlatformPassword(String rawToken,String next,String confirmation){if(!Objects.equals(next,confirmation))throw error("MSG-58","Mật khẩu xác nhận không khớp",HttpStatus.BAD_REQUEST);validatePassword(next);Map<String,Object> token=validResetToken(rawToken,null);if(token==null||token.get("admin_id")==null)throw error("MSG-16","Mã đặt lại không hợp lệ hoặc đã hết hạn",HttpStatus.UNAUTHORIZED);jdbc.update("update public.system_admins set password_hash=?,failed_login_attempts=0,locked_until=null,must_change_password=false where id=?",passwords.encode(next),token.get("admin_id"));jdbc.update("update public.password_reset_tokens set used=true where id=?",token.get("id"));}
     private void storeResetToken(Long userId,Long adminId,String tenant){byte[] bytes=new byte[32];new SecureRandom().nextBytes(bytes);String raw=Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);String hash=sha256(raw);jdbc.update("insert into public.password_reset_tokens(token_hash,user_id,admin_id,tenant_code,expires_at,used) values(?,?,?,?,now()+interval '30 minutes',false)",hash,userId,adminId,tenant);}
-    private Map<String,Object> validResetToken(String raw,String tenant){if(raw==null||raw.length()>200)return null;List<Map<String,Object>> rows=jdbc.queryForList("select id,user_id,admin_id,tenant_code from public.password_reset_tokens where token_hash=? and used=false and expires_at>now() and tenant_code is not distinct from ?",sha256(raw),tenant);return rows.isEmpty()?null:rows.getFirst();}
+    private Map<String,Object> validResetToken(String raw,String tenant){if(raw==null||raw.isBlank()||raw.length()>200)return null;List<Map<String,Object>> rows=jdbc.queryForList("select id,user_id,admin_id,tenant_code,expires_at from public.password_reset_tokens where token_hash=? and used=false and expires_at>now() and tenant_code is not distinct from ?",sha256(raw),tenant);return rows.isEmpty()?null:rows.getFirst();}
     private String sha256(String raw){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8)));}catch(Exception ex){throw error("MSG-59","Không thể xử lý mã đặt lại",HttpStatus.INTERNAL_SERVER_ERROR);}}
-    private void validatePassword(String raw){if(raw==null||raw.length()<12||raw.length()>128)throw error("MSG-58","Mật khẩu mới phải dài từ 12 đến 128 ký tự",HttpStatus.BAD_REQUEST);}
+    private void validatePassword(String raw){if(raw==null||raw.length()<12||raw.length()>128||raw.chars().anyMatch(Character::isWhitespace))throw error("MSG-58","Mật khẩu mới phải dài từ 12 đến 128 ký tự và không chứa khoảng trắng",HttpStatus.BAD_REQUEST);}
+    private void validateTenantCode(String tenant){if(tenant==null||!tenant.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,29}"))throw error("MSG-32","Mã tổ chức không hợp lệ",HttpStatus.NOT_FOUND);}
+    private void requireActiveTenant(String tenant){try { jdbc.queryForObject("select id from public.tenants where code=? and status='ACTIVE'",Long.class,tenant); } catch(org.springframework.dao.EmptyResultDataAccessException e){throw error("MSG-32","Không tìm thấy tổ chức",HttpStatus.NOT_FOUND);} }
+    private String requireTenantToken(Jwt jwt){if(jwt==null||jwt.getClaimAsString("tenant")==null)throw error("MSG-16","Mã thông báo không thuộc phạm vi tenant",HttpStatus.FORBIDDEN);return jwt.getClaimAsString("tenant");}
+    private void requirePlatformToken(Jwt jwt){if(jwt==null||jwt.getClaimAsString("tenant")!=null)throw error("MSG-16","Mã thông báo không thuộc phạm vi nền tảng",HttpStatus.FORBIDDEN);}
+    private long subject(Jwt jwt){try{return Long.parseLong(jwt.getSubject());}catch(Exception e){throw error("MSG-16","Mã thông báo không hợp lệ",HttpStatus.UNAUTHORIZED);}}
+    private String stringValue(Object value){return value == null ? null : value.toString().trim();}
     private Map<String,Object> findByUsername(String username) { List<Map<String,Object>> rows=jdbc.queryForList("select * from users where username=? for update",username); return rows.isEmpty()?null:rows.getFirst(); }
     private Map<String,Object> requireUser(long id) { List<Map<String,Object>> rows=jdbc.queryForList("select * from users where id=?",id); if(rows.isEmpty()) throw error("MSG-32","Không tìm thấy người dùng",HttpStatus.NOT_FOUND); return rows.getFirst(); }
     private BusinessException error(String code,String message,HttpStatus status){return new BusinessException(code,message,status);}

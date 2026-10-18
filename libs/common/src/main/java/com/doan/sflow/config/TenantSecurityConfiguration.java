@@ -1,0 +1,111 @@
+package com.doan.sflow.config;
+
+import com.doan.sflow.response.ApiError;
+import com.doan.sflow.response.ApiResponse;
+import com.doan.sflow.tenancy.TenantFilter;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.config.Customizer;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
+import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.SecurityFilterChain;
+import tools.jackson.databind.ObjectMapper;
+
+import javax.crypto.spec.SecretKeySpec;
+import java.util.Base64;
+
+/** Xác thực JWT và nạp ngữ cảnh tenant dùng chung cho các service. */
+@Configuration
+public class TenantSecurityConfiguration {
+    @Bean
+    TenantFilter tenantFilter(ObjectMapper objectMapper) {
+        return new TenantFilter(objectMapper);
+    }
+
+    @Bean
+    JwtDecoder sflowJwtDecoder(@Value("${sflow.security.jwt-secret-base64}") String secretBase64) {
+        if (secretBase64 == null || secretBase64.isBlank()) {
+            throw new IllegalStateException("SFLOW_JWT_SECRET_BASE64 phải được cấu hình");
+        }
+        byte[] secret = Base64.getDecoder().decode(secretBase64);
+        if (secret.length < 32) {
+            throw new IllegalStateException("SFLOW_JWT_SECRET_BASE64 phải giải mã thành ít nhất 32 byte");
+        }
+        return NimbusJwtDecoder.withSecretKey(new SecretKeySpec(secret, "HmacSHA256"))
+                .macAlgorithm(MacAlgorithm.HS256).build();
+    }
+
+    @Bean
+    SecurityFilterChain sflowSecurityFilterChain(HttpSecurity http, TenantFilter tenantFilter,
+                                                ObjectMapper objectMapper, JwtDecoder sflowJwtDecoder) throws Exception {
+        DefaultBearerTokenResolver defaultResolver = new DefaultBearerTokenResolver();
+        BearerTokenResolver resolver = request -> isPreLogin(request.getMethod(), request.getRequestURI())
+                || isPublicPlatformAuthentication(request.getMethod(), request.getRequestURI())
+                ? null : defaultResolver.resolve(request);
+
+        http.csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(authorize -> authorize
+                        .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html",
+                                "/actuator/health/**", "/api/payment/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/t/*/login-info").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/t/*/login",
+                                "/api/t/*/forgot-password",
+                                "/api/t/*/reset-password/**").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/admin/auth/login",
+                                "/api/admin/auth/forgot-password",
+                                "/api/admin/auth/reset-password/**").permitAll()
+                        .anyRequest().authenticated())
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint((request, response, cause) -> writeError(
+                                objectMapper, response, 401, "MSG-16", "Cần đăng nhập hoặc mã thông báo không hợp lệ"))
+                        .accessDeniedHandler((request, response, cause) -> writeError(
+                                objectMapper, response, 403, "MSG-30", "Bạn không có quyền truy cập tài nguyên này")))
+                .oauth2ResourceServer(resource -> resource.bearerTokenResolver(resolver)
+                        .jwt(jwt -> jwt.decoder(sflowJwtDecoder)))
+                .addFilterAfter(tenantFilter, BearerTokenAuthenticationFilter.class);
+        return http.build();
+    }
+
+    @Bean
+    FilterRegistrationBean<TenantFilter> tenantFilterRegistration(TenantFilter tenantFilter) {
+        FilterRegistrationBean<TenantFilter> registration = new FilterRegistrationBean<>(tenantFilter);
+        registration.setEnabled(false);
+        registration.setOrder(Ordered.LOWEST_PRECEDENCE);
+        return registration;
+    }
+
+    private boolean isPreLogin(String method, String path) {
+        if (!path.startsWith("/api/t/")) return false;
+        String suffix = path.substring(path.lastIndexOf('/') + 1);
+        return ("GET".equals(method) && "login-info".equals(suffix))
+                || ("POST".equals(method) && ("login".equals(suffix) || "forgot-password".equals(suffix)
+                || "verify".equals(suffix) || "reset-password".equals(suffix)));
+    }
+
+    private boolean isPublicPlatformAuthentication(String method, String path) {
+        if (!path.startsWith("/api/admin/auth/") || !"POST".equals(method)) return false;
+        String route = path.substring("/api/admin/auth/".length());
+        return "login".equals(route) || "forgot-password".equals(route)
+                || "reset-password".equals(route) || "reset-password/verify".equals(route);
+    }
+
+    private void writeError(ObjectMapper mapper, jakarta.servlet.http.HttpServletResponse response,
+                            int status, String code, String message) throws java.io.IOException {
+        response.setStatus(status);
+        response.setContentType("application/json");
+        mapper.writeValue(response.getOutputStream(), ApiResponse.fail(
+                ApiError.builder().code(code).message(message).build()));
+    }
+}

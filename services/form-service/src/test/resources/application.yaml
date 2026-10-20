@@ -1,0 +1,13 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:form_test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password:
+  flyway:
+    enabled: false
+  jpa:
+    hibernate:
+      ddl-auto: none
+sflow:
+  security:
+    jwt-secret-base64: VGhpc0lzQVN1ZmZpY2llbnRseUxvbmdTZWNyZXRLZXlGb3JUZXN0czEyMzQ1Njc4OTA=

@@ -11,10 +11,11 @@ import lombok.NoArgsConstructor;
 @Builder
 public class PageMeta {
 
-    private int page;
-    private int size;
-    private long totalElements;
-    private int totalPages;
-    private String sort;
-
+  private int page;
+  private int size;
+  private long totalElements;
+  private int totalPages;
+  private String sort;
+  private Object summary;
+  private Object quota;
 }

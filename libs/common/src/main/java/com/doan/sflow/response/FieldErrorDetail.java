@@ -10,6 +10,6 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class FieldErrorDetail {
-    private String key;     // Tên trường (camelCase)
-    private String message; // Lý do sai
+  private String key; // Tên trường (camelCase)
+  private String message; // Lý do sai
 }

@@ -9,14 +9,23 @@ import org.springframework.context.annotation.Configuration;
 
 @Configuration
 public class OpenApiConfig {
-    @Bean
-    OpenAPI authServiceOpenApi() {
-        return new OpenAPI()
-                .info(new Info()
-                        .title("SFLOW Auth Service API")
-                        .version("v1")
-                        .description("Authentication and tenant identity API. Contract endpoints marked 501 are not implemented yet."))
-                .components(new Components().addSecuritySchemes("bearerAuth",
-                        new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("bearer").bearerFormat("JWT")));
-    }
+  @Bean
+  OpenAPI authServiceOpenApi() {
+    return new OpenAPI()
+        .info(
+            new Info()
+                .title("SFLOW Auth Service API")
+                .version("v1")
+                .description(
+                    "Authentication and tenant identity API. Contract endpoints marked 501 are not"
+                        + " implemented yet."))
+        .components(
+            new Components()
+                .addSecuritySchemes(
+                    "bearerAuth",
+                    new SecurityScheme()
+                        .type(SecurityScheme.Type.HTTP)
+                        .scheme("bearer")
+                        .bearerFormat("JWT")));
+  }
 }

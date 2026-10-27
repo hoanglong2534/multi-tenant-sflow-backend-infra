@@ -1,0 +1,11 @@
+ALTER TABLE tickets DROP CONSTRAINT IF EXISTS tickets_status_check;
+ALTER TABLE tickets ADD CONSTRAINT ck_tickets_status CHECK (status IN ('DRAFT','PENDING','APPROVED','REJECTED','REVISION_REQUESTED','RECALLED','CANCELLED'));
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS revision_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS submission_round INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tickets ADD COLUMN IF NOT EXISTS current_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE ticket_steps ADD COLUMN IF NOT EXISTS started_at TIMESTAMPTZ;
+ALTER TABLE ticket_steps ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+ALTER TABLE workflow_steps ADD COLUMN IF NOT EXISTS assignment_strategy TEXT;
+ALTER TABLE workflow_steps ADD CONSTRAINT ck_workflow_step_assignment_strategy CHECK (assignment_strategy IS NULL OR assignment_strategy IN ('ROUND_ROBIN','LOAD_BALANCING','QUEUE','MANUAL'));
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS rank_level INTEGER;
+CREATE INDEX IF NOT EXISTS idx_ticket_steps_waiting_assignee ON ticket_steps(assignee_user_id, step_order) WHERE status='PENDING';

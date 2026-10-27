@@ -1,0 +1,12 @@
+ALTER TABLE delegations ADD COLUMN IF NOT EXISTS reason VARCHAR(500);
+ALTER TABLE ticket_steps ADD COLUMN IF NOT EXISTS delegated_from_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_delegations_owner_dates ON delegations(delegator_id, start_date, end_date) WHERE status='ACTIVE';
+CREATE INDEX IF NOT EXISTS idx_ticket_steps_delegated_from ON ticket_steps(delegated_from_user_id) WHERE delegated_from_user_id IS NOT NULL;
+ALTER TABLE transfer_requests ALTER COLUMN target_user_id DROP NOT NULL;
+ALTER TABLE transfer_requests ADD COLUMN IF NOT EXISTS decision_note TEXT;
+ALTER TABLE transfer_requests ADD COLUMN IF NOT EXISTS decided_by BIGINT REFERENCES users(id);
+ALTER TABLE transfer_requests ADD COLUMN IF NOT EXISTS assigned_user_id BIGINT REFERENCES users(id);
+ALTER TABLE transfer_requests ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;
+ALTER TABLE cancel_requests ADD COLUMN IF NOT EXISTS decision_note TEXT;
+ALTER TABLE cancel_requests ADD COLUMN IF NOT EXISTS decided_by BIGINT REFERENCES users(id);
+ALTER TABLE cancel_requests ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;

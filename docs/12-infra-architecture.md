@@ -33,7 +33,7 @@
 
 | Thành viên | Trách nhiệm |
 |---|---|
-| **Thành viên 1** (Chủ trì Hạ tầng & Backend) | Thiết lập và vận hành toàn bộ cụm K3s, Cloudflare Tunnel, CloudNativePG HA, Redis, Redpanda. Xây dựng 6 microservice Spring Boot 3 (Java 21). |
+| **Thành viên 1** (Chủ trì Hạ tầng & Backend) | Thiết lập và vận hành toàn bộ cụm K3s, Cloudflare Tunnel, CloudNativePG HA, Redis, Redpanda. Xây dựng 6 microservice Spring Boot 4.1.1 (Java 21; phiên bản đang khai báo trong các `pom.xml`). |
 | **Thành viên 2** (Chủ trì Giao diện & RAG AI) | Xây dựng giao diện React SPA. Phát triển pipeline RAG: xử lý tài liệu, tính toán embedding vector → `pgvector`, gọi mô hình Google Gemini. |
 
 ### 1.2. Tổ chức mã nguồn: Dual-repo
@@ -106,12 +106,12 @@ flannel-iface: "sflow"
 |---|---|
 | Monorepo layout (`libs/common`, `services/`) | ✅ Khởi tạo xong |
 | `libs/common` (ApiResponse, GlobalExceptionHandler) | ✅ Viết xong |
-| `services/auth-service` | 🚧 Đang code |
-| `services/org-service` | 🔲 Chưa bắt đầu |
-| `services/form-service` | 🔲 Chưa bắt đầu |
-| `services/workflow-service` | 🔲 Chưa bắt đầu |
-| `services/ticket-service` | 🔲 Chưa bắt đầu |
-| `services/rag-service` | 🔲 Chưa bắt đầu |
+| `services/auth-service` | 🚧 Khung bảo mật, tenant filter và Swagger contract ban đầu; nghiệp vụ Auth chưa triển khai |
+| `services/org-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Organization chưa triển khai |
+| `services/form-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Form chưa triển khai |
+| `services/workflow-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Workflow chưa triển khai |
+| `services/ticket-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Ticket chưa triển khai |
+| `services/rag-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Assistant chưa triển khai |
 | Monitoring Stack (Prometheus, Loki, Grafana) | 🔲 Kế hoạch Phase 3 |
 
 ---
@@ -172,11 +172,11 @@ flowchart TB
             RagSvc["rag-service :8086"]
         end
 
-        Ingress -->|"/api/v1/auth/**"| AuthSvc
-        Ingress -->|"/api/v1/orgs/**"| OrgSvc
+        Ingress -->|"/api/v1/auth/**, /api/v1/admin/auth/**, exact /api/v1/admin/me"| AuthSvc
+        Ingress -->|"/api/v1/orgs/**, /users/**, /roles/**, /positions/**, /permissions/**, /admin/** except auth and /admin/me, /billing/**, /payment/**, /tenancy/**, /audit-logs/**, /reports/admin/**"| OrgSvc
         Ingress -->|"/api/v1/forms/**"| FormSvc
         Ingress -->|"/api/v1/workflows/**"| WorkflowSvc
-        Ingress -->|"/api/v1/tickets/**"| TicketSvc
+        Ingress -->|"/api/v1/tickets/**, /delegations/**, /transfer-requests/**, /cancel-requests/**, /notifications/**, /reports/** except /reports/admin/**"| TicketSvc
         Ingress -->|"/api/v1/assistant/**"| RagSvc
 
         subgraph NS_Infra["Namespace: sflow-shared-infra"]
@@ -221,14 +221,28 @@ host: sflow.io.vn → nginx-deployment-service:80
 
 **Ingress Phase 2 (sẽ thêm vào `infra/app/ingressroute.yaml`):**
 
-| Path Prefix | Service |
+| Path Prefix / exact path | Service |
 |---|---|
-| `/api/v1/auth/` | `auth-service:8081` |
-| `/api/v1/orgs/` | `org-service:8082` |
+| `/api/v1/admin/auth/`, `/api/v1/auth/`, exact `/api/v1/admin/me` | `auth-service:8081` |
+| `/api/v1/orgs/`, `/api/v1/users/`, `/api/v1/roles/`, `/api/v1/positions/`, `/api/v1/permissions/` | `org-service:8082` |
+| `/api/v1/admin/` (trừ auth và exact `/admin/me`), `/api/v1/billing/`, `/api/v1/payment/` | `org-service:8082` — MOD-03 Platform |
+| `/api/v1/tenancy/`, `/api/v1/audit-logs/` | `org-service:8082` — MOD-01/02 |
 | `/api/v1/forms/` | `form-service:8083` |
 | `/api/v1/workflows/` | `workflow-service:8084` |
-| `/api/v1/tickets/` | `ticket-service:8085` |
+| `/api/v1/tickets/`, `/api/v1/delegations/`, `/api/v1/transfer-requests/`, `/api/v1/cancel-requests/` | `ticket-service:8085` |
+| `/api/v1/notifications/`, `/api/v1/reports/` (trừ `/reports/admin/`) | `ticket-service:8085` — MOD-09/10 tenant |
+| `/api/v1/reports/admin/` | `org-service:8082` — MOD-10 nền tảng |
 | `/api/v1/assistant/` | `rag-service:8086` |
+
+Route `/api/v1/admin/` tổng quát tới `org-service` cũng nhận `/admin/isolation/` và `/admin/notifications/`. Traefik phải ưu tiên `/api/v1/admin/auth/` và exact `/api/v1/admin/me` trước route tổng quát. Không dùng StripPrefix làm thay đổi URL mà FE gọi hoặc path mà OpenAPI công bố.
+
+**Không dùng `/auth-service/api/...` hay `/ticket-service/api/...` trên public URL.** Tên service chỉ là đích nội bộ của Traefik; contract public dùng `/api/v1` và tên tài nguyên. Cùng một service có thể nhận nhiều prefix tài nguyên như `org-service` ở trên.
+
+**Phân bổ contract vào sáu service.** `07-api-specification.md` định nghĩa 243 API nghiệp vụ thuộc 11 module logic và một endpoint vận hành `/actuator/health`. Sáu service là sáu đơn vị triển khai, không đồng nghĩa chỉ có sáu module nghiệp vụ: MOD-01/02/03 được gom vào `org-service` (cơ chế dùng chung của Tenancy/Common vẫn nằm trong `libs/common`); MOD-09 và báo cáo tenant MOD-10 vào `ticket-service`; báo cáo nền tảng MOD-10 vào `org-service`. Như vậy toàn bộ nhóm Auth, Organization, FormTemplate, Workflow, Ticket, Assistant, Platform, Common, Notification, Report và Tenancy đều có đích trong sáu service; không cần service thứ bảy. Phân bổ này chốt ownership API để FE tích hợp, còn phần nghiệp vụ và toàn bộ schema OpenAPI vẫn phải được triển khai đầy đủ. `/actuator/health` là endpoint vận hành được bật cho từng service, không phải endpoint nghiệp vụ FE.
+
+**Mâu thuẫn thiết kế dữ liệu cần đóng trước repository nghiệp vụ.** Tài liệu nghiệp vụ `03–07` và mô hình `06` được duyệt cho monolith + MySQL, một database cho mỗi tenant. Kiến trúc hạ tầng này chọn microservices + PostgreSQL schema-per-tenant. Danh sách 41 bảng trong `06` vẫn là mô hình nghiệp vụ, nhưng DDL MySQL không chạy trực tiếp trên PostgreSQL. `06` đã được ghi chú trạng thái chuyển đổi; phải duyệt migration PostgreSQL (Master trong `public`, tenant trong `tenant_<code>`) trước khi bật `ddl-auto: validate` hay viết repository. Không tự nhân bản các bảng dùng chung sang mọi service; chốt quyền sở hữu bảng và giao tiếp liên service theo MOD trong `05` trước khi triển khai dữ liệu nghiệp vụ.
+
+**Quyền sở hữu logic của 41 bảng theo `05`/`06`:** Platform sở hữu 10 bảng Master; Organization 10 bảng Tenant; FormTemplate 4; Workflow 3; Ticket 9; Assistant 3; Common 1; Notification 1. Auth, Report và Tenancy không sở hữu bảng. Với sáu service đã chốt, MOD-03 cùng bảng Common/Notification được triển khai trong `org-service`/`ticket-service` tương ứng; không tạo bản sao bảng. `auth-service` không tự đọc/ghi bảng Organization hay Platform: cần giao diện nội bộ tới owner trong sáu service để xác minh danh tính. Mỗi service dùng role PostgreSQL riêng; sau khi có migration, chỉ `GRANT` schema/table cần cho MOD đó, không cấp role owner `sflow_system_admin` cho ứng dụng. Các role ứng dụng đã được tách thành biến cấu hình trong `application.yaml`; tạo role, mật khẩu Secret và grants vẫn là bước cần làm trước khi bật repository.
 
 ---
 
@@ -431,8 +445,8 @@ gantt
 | **M3** | PostgreSQL 18 HA + pgvector sẵn sàng (replication lag 0s) | ✅ Hoàn thành |
 | **M4** | Redis + Redpanda sẵn sàng trong `sflow-shared-infra` | ✅ Hoàn thành |
 | **M5** | `libs/common` hoàn thiện — ApiResponse & BusinessException | ✅ Hoàn thành |
-| **M6** | `auth-service` chạy được, Swagger UI xuất bản | 🚧 Đang làm |
-| **M7** | 5 service còn lại code xong đủ API contract | 🔲 Kế hoạch |
+| **M6** | Khai báo đủ 243 API route trong sáu service; hoàn thiện Swagger request/response schema | 🚧 Đang làm — route đã khai báo, schema còn tổng quát |
+| **M7** | Hoàn thiện hợp đồng OpenAPI chi tiết, đối chiếu từng EP với bảng thân/phản hồi ở `07` | 🔲 Kế hoạch |
 | **M8** | Build Docker, deploy 6 Pod K3s với resource limits | 🔲 Kế hoạch |
 | **M9** | Monitoring Stack (Prometheus + Loki + Grafana) hoạt động | 🔲 Kế hoạch |
 

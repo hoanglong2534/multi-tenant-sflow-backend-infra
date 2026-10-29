@@ -13,6 +13,8 @@
 
 > **DDL đã chạy thật.** Toàn bộ §11 và seed §9 đã chạy trên **MySQL 8.4.10** trong container Docker: tạo đủ **10 + 31 bảng, 74 khoá ngoại, 96 ràng buộc CHECK**, nạp seed không lỗi, và **13/13 ca vi phạm cố ý bị CSDL từ chối đúng ràng buộc**. Kết quả chi tiết ở §11.3.
 
+> **Trạng thái áp dụng cho backend microservices (cập nhật 13/10/2026).** Tài liệu này vẫn là **mô hình nghiệp vụ chuẩn** cho 41 bảng, nhưng DDL/kiểu dữ liệu ở đây là MySQL. Backend hiện triển khai theo `12-infra-architecture.md`: PostgreSQL và schema-per-tenant. Vì vậy **không chạy nguyên DDL §11 lên PostgreSQL**. Trước khi viết repository/migration nghiệp vụ, cần có bản chuyển đổi PostgreSQL được rà soát: 10 bảng Master đặt trong schema `public`, 31 bảng tenant được tạo trong `tenant_<code>`, mọi kiểu dữ liệu/index/check/identity/FK được chuyển đổi và kiểm lại. Các bảng không có trong mô hình 41 bảng (ví dụ bảng dùng riêng cho hạ tầng hoặc outbox) phải được quyết định riêng, không tự ý thêm vào tenant schema.
+
 > **Quy ước dẫn chiếu.** Mọi nhận định trỏ tới một mã cụ thể — `FR-44`, `BR-49`, `NFR-47`, `SCR-52`, `MSG-102`, `ADR-19`, `CH-17`. Mục của tài liệu khác ghi dạng `02` §4.2.
 
 ---

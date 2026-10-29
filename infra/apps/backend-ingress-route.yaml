@@ -1,0 +1,104 @@
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: legacy-tenant-resource-path
+spec:
+  replacePathRegex:
+    regex: ^/api/t/(users|departments|roles|positions|permissions|forms|workflows|tickets|notifications|reports|delegations|transfer-requests|cancel-requests)(/.*)?$
+    replacement: /api/$1$2
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: legacy-tenant-assistant-path
+spec:
+  replacePathRegex:
+    regex: ^/api/t/(knowledge|ai)(/.*)?$
+    replacement: /api/assistant/$1$2
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: sflow-backend
+  namespace: sflow-app
+spec:
+  entryPoints:
+    - web
+  routes:
+    - match: Host(`sflow.io.vn`) && (PathPrefix(`/api/admin/auth`) || Path(`/api/admin/me`) || PathPrefix(`/api/t/auth`) || Path(`/api/t/me`) || PathPrefix(`/api/t/profile`) || PathRegexp(`^/api/t/[^/]+/auth/.*$`))
+      kind: Rule
+      services:
+        - name: auth-service
+          port: 8081
+    - match: Host(`sflow.io.vn`) && PathRegexp(`^/api/t/(users|departments|roles|positions|permissions)(/.*)?$`)
+      kind: Rule
+      middlewares:
+        - name: legacy-tenant-resource-path
+      services:
+        - name: org-service
+          port: 8082
+    - match: Host(`sflow.io.vn`) && PathRegexp(`^/api/t/forms(/.*)?$`)
+      kind: Rule
+      middlewares:
+        - name: legacy-tenant-resource-path
+      services:
+        - name: form-service
+          port: 8083
+    - match: Host(`sflow.io.vn`) && PathRegexp(`^/api/t/workflows(/.*)?$`)
+      kind: Rule
+      middlewares:
+        - name: legacy-tenant-resource-path
+      services:
+        - name: workflow-service
+          port: 8084
+    - match: Host(`sflow.io.vn`) && PathRegexp(`^/api/t/tickets(/.*)?$`)
+      kind: Rule
+      middlewares:
+        - name: legacy-tenant-resource-path
+      services:
+        - name: ticket-service
+          port: 8085
+    - match: Host(`sflow.io.vn`) && PathRegexp(`^/api/t/(notifications|delegations|transfer-requests|cancel-requests)(/.*)?$`)
+      kind: Rule
+      middlewares:
+        - name: legacy-tenant-resource-path
+      services:
+        - name: ticket-service
+          port: 8085
+    - match: Host(`sflow.io.vn`) && PathRegexp(`^/api/t/(knowledge|ai)(/.*)?$`)
+      kind: Rule
+      middlewares:
+        - name: legacy-tenant-assistant-path
+      services:
+        - name: rag-service
+          port: 8086
+    - match: Host(`sflow.io.vn`) && (PathPrefix(`/api/admin`) || PathPrefix(`/api/billing`) || PathPrefix(`/api/payment`) || PathPrefix(`/api/tenancy`) || PathPrefix(`/api/audit-logs`) || PathPrefix(`/api/reports/admin`) || PathPrefix(`/api/orgs`) || PathPrefix(`/api/users`) || PathPrefix(`/api/departments`) || PathPrefix(`/api/roles`) || PathPrefix(`/api/positions`) || PathPrefix(`/api/permissions`))
+      kind: Rule
+      services:
+        - name: org-service
+          port: 8082
+    - match: Host(`sflow.io.vn`) && PathPrefix(`/api/forms`)
+      kind: Rule
+      services:
+        - name: form-service
+          port: 8083
+    - match: Host(`sflow.io.vn`) && PathPrefix(`/api/workflows`)
+      kind: Rule
+      services:
+        - name: workflow-service
+          port: 8084
+    - match: Host(`sflow.io.vn`) && (PathPrefix(`/api/tickets`) || PathPrefix(`/api/notifications`) || (PathPrefix(`/api/reports`) && !PathPrefix(`/api/reports/admin`)))
+      kind: Rule
+      services:
+        - name: ticket-service
+          port: 8085
+    - match: Host(`sflow.io.vn`) && PathPrefix(`/api/assistant`)
+      kind: Rule
+      services:
+        - name: rag-service
+          port: 8086
+    - match: Host(`sflow.io.vn`) && PathPrefix(`/api/t/assistant`)
+      kind: Rule
+      services:
+        - name: rag-service
+          port: 8086

@@ -46,15 +46,36 @@ Mọi quy ước ở đây áp cho **cả 244 điểm cuối**. Mục chi tiết
 
 | Nhóm | Tiền tố | Xác thực | Nguồn xác định tenant | Dữ liệu chạm tới |
 |---|---|---|---|---|
-| **Nền tảng** | `/api/admin/**` | Mã thông báo phạm vi nền tảng | — | Master DB · riêng thao tác vòng đời FR-02/03/08/09 chạm Tenant DB (§1.9) |
-| **Tenant** | `/api/t/**` | Mã thông báo phạm vi tenant | **Claim `tenant` trong mã thông báo — không bao giờ từ đường dẫn** (`BR-16`, `NFR-11`) | Tenant DB của đúng tenant đó; **đọc** Master khi cần, **không ghi** (§1.9) |
-| **Trước đăng nhập** | `/api/t/{code}/auth/*` | **Không nhận mã thông báo** — tiêu đề `Authorization` nếu có bị bỏ qua | `{code}` trên đường dẫn — vì chưa có mã thông báo | Tenant DB của `{code}` |
-| **Thanh toán công khai** | `/api/payment/**` | Không đăng nhập — **chỉ tin chữ ký** trên tham số | Từ hoá đơn | Master DB |
+| **Nền tảng** | `/api/v1/admin/**` | Mã thông báo phạm vi nền tảng | — | Master DB · riêng thao tác vòng đời FR-02/03/08/09 chạm Tenant schema (§1.9) |
+| **Tenant** | `/api/v1/**` theo tài nguyên, trừ `/admin/**`, `/payment/**` và login công khai | Mã thông báo phạm vi tenant | **Claim `tenant` trong mã thông báo — không bao giờ từ đường dẫn** (`BR-16`, `NFR-11`) | Schema `tenant_<code>`; **đọc** Master khi cần, **không ghi** (§1.9) |
+| **Trước đăng nhập** | `/api/v1/auth/tenants/{code}/**` | **Không nhận mã thông báo** — tiêu đề `Authorization` nếu có bị bỏ qua | `{code}` trên đường dẫn — vì chưa có mã thông báo | Schema `tenant_<code>` |
+| **Thanh toán công khai** | `/api/v1/payment/**` | Không đăng nhập — **chỉ tin chữ ký** trên tham số | Từ hoá đơn | Master schema `public` |
 | *Vận hành* | `/actuator/health` | Không — chỉ trả `UP`/`DOWN`; chi tiết bể kết nối cần tài khoản SA | — | — |
 
-**Nhóm trước đăng nhập có đúng bốn điểm cuối cho mỗi việc cần mã tenant khi chưa có mã thông báo** — hiện nhận diện ở màn đăng nhập, đăng nhập, gửi liên kết đặt lại mật khẩu, đặt lại mật khẩu (`EP-04-08`, `-09`, `-11` → `-13`). Đây là cách đọc đúng của `BR-16`: quy tắc *"không tin mã tenant trên địa chỉ"* điều chỉnh **mọi yêu cầu sau đăng nhập**; trước đăng nhập thì đường dẫn là nguồn duy nhất có được. Ngoài nhóm này, **đúng một** đường dẫn phạm vi tenant có `{code}`: `EP-01-03` — điểm cuối **trình diễn** cho Hội đồng rằng mã trên đường dẫn bị bỏ qua (`SCR-28` khối ③). Phép kiểm 4 ở §3 bảo đảm không có đường dẫn thứ ba.
+**Nhóm trước đăng nhập có đúng bốn điểm cuối** cần mã tenant khi chưa có mã thông báo: nhận diện, đăng nhập, gửi liên kết đặt lại mật khẩu và đặt mật khẩu mới (`EP-04-08`, `-09`, `-11` → `-13`). Mã tenant trên URL chỉ dùng cho các điểm cuối công khai này. Sau đăng nhập, tenant chỉ lấy từ JWT; `EP-01-03` vẫn là ngoại lệ trình diễn có chủ đích để chứng minh URL giả không đổi tenant đang xác thực (`SCR-28`, khối ③).
 
-Đường dẫn viết **chữ thường, gạch ngang, danh từ số nhiều** (`/api/t/form-categories`); thao tác không phải CRUD là **động từ ở cuối** (`/submit`, `/publish`, `/claim`) — khớp `05` §6.1.
+**Quy ước public path của Phase 2.** Mọi API công khai đều có `/api/v1`; tên service Kubernetes không xuất hiện trong URL. Các endpoint tenant trước đây ghi `/api/t/...` được chuẩn hoá theo nhóm tài nguyên trong bảng sau; endpoint nền tảng và thanh toán có `/api/v1` thêm trước. Bảng này cũng là định tuyến Traefik. Có đúng sáu service triển khai; các module logic trong tài liệu nghiệp vụ được gom vào sáu service này, không tạo thêm service.
+
+| Nhóm tài nguyên public | Service đích | Ghi chú |
+|---|---|---|
+| `/api/v1/auth/**`, `/api/v1/admin/auth/**` | `auth-service` | Đăng nhập, phiên, hồ sơ |
+| `/api/v1/admin/me` | `auth-service` | Điểm cuối danh tính phiên System Admin (EP-04-07); route chính xác trước prefix admin chung |
+| `/api/v1/orgs/**`, `/api/v1/users/**`, `/api/v1/roles/**`, `/api/v1/positions/**`, `/api/v1/permissions/**` | `org-service` | Các tài nguyên MOD-05 |
+| `/api/v1/admin/**` trừ `/api/v1/admin/auth/**` và `/api/v1/admin/me`; `/api/v1/billing/**`; `/api/v1/payment/**` | `org-service` | MOD-03 Platform: gói, tenant, hợp đồng, hóa đơn, thanh toán, quản trị và tác vụ vòng đời tenant; giữ nguyên kiểm tra phạm vi System Admin/công khai của từng EP |
+| `/api/v1/tenancy/**`; `/api/v1/admin/isolation/**` | `org-service` | MOD-01 kiểm chứng tenancy; middleware cô lập vẫn là thư viện dùng chung, các EP kiểm chứng chạy trong service này |
+| `/api/v1/audit-logs/**` | `org-service` | MOD-02 API nhật ký tenant; dùng thành phần ghi audit dùng chung |
+| `/api/v1/forms/**` | `form-service` | Bao gồm lĩnh vực/mẫu đơn/trường |
+| `/api/v1/workflows/**` | `workflow-service` | MOD-07 |
+| `/api/v1/tickets/**`, `/api/v1/delegations/**`, `/api/v1/transfer-requests/**`, `/api/v1/cancel-requests/**` | `ticket-service` | MOD-08 |
+| `/api/v1/notifications/**`; `/api/v1/admin/notifications/**` | `ticket-service`; `org-service` | MOD-09: thông báo tenant do ticket-service; thông báo quản trị nền tảng thuộc MOD-03 tại org-service |
+| `/api/v1/reports/admin/**` | `org-service` | MOD-10 báo cáo nền tảng, dữ liệu thuộc phạm vi Platform |
+| `/api/v1/reports/**` trừ `/api/v1/reports/admin/**` | `ticket-service` | MOD-10 báo cáo tenant, dữ liệu nghiệp vụ đơn |
+| `/api/v1/assistant/**` | `rag-service` | Tài liệu tri thức và phiên hỏi đáp |
+| Thành phần Common không có prefix riêng | `libs/common` và service sở hữu endpoint | MOD-02 ApiResponse, lỗi, kiểm quyền/audit dùng chung là thư viện; hai API audit được phục vụ bởi org-service |
+
+Ánh xạ từ các nhóm nguồn trong bản contract đã duyệt: `/api/admin/auth/*` → `/api/v1/admin/auth/*`; `/api/t/{code}/auth/*` → `/api/v1/auth/tenants/{code}/*`; `/api/t/auth/*`, `/api/t/me`, `/api/t/profile` → `/api/v1/auth/*`; `/api/t/org-levels`, `/departments`, `/branding` → `/api/v1/orgs/*`; `/api/t/users`, `/roles`, `/positions`, `/permissions` → tài nguyên cấp một dưới `/api/v1`; `/api/t/form-categories` → `/api/v1/forms/categories`; `/api/t/forms/*` → `/api/v1/forms/*`; `/api/t/tickets/*` → `/api/v1/tickets/*`; `/api/t/knowledge/*` và `/api/t/ai/*` → `/api/v1/assistant/*`; các nhóm `/api/t/tickets/{id}/...` và `/api/t/{delegations,transfer-requests,cancel-requests}` → `ticket-service`. Các API MOD-01/02/03/09/10 được gom theo bảng trên vào `org-service` hoặc `ticket-service`; không còn endpoint contract nào ngoài sáu service.
+
+Đường dẫn viết **chữ thường, gạch ngang, danh từ số nhiều** (`/api/v1/forms/categories`); thao tác không phải CRUD là **động từ ở cuối** (`/submit`, `/publish`, `/claim`) — khớp `05` §6.1.
 
 ## 1.2. Mã thông báo và phạm vi
 
@@ -195,6 +216,8 @@ Nhóm xác thực và điểm cuối gọi ngược thanh toán cần chặn g�
 | Phạm vi nền tảng → **ghi** Tenant DB | **Chỉ bốn thao tác vòng đời** mức cơ sở dữ liệu: khởi tạo (FR-02), xoá dữ liệu sau 90 ngày (FR-03), nâng cấp cấu trúc (FR-08), phục hồi (FR-09) — phép kiểm 6 | **`BR-88`** kể đủ bốn |
 | Phạm vi nền tảng → **đọc** Tenant DB | Chỉ `EP-01-05` đối chiếu trùng tên ở `SCR-28` và phép thử kết nối `EP-03-18` | — |
 
+Trong kiến trúc Phase 2 hiện hành, *Master DB* trong contract nghĩa là schema `public` của PostgreSQL; *Tenant DB* nghĩa là schema `tenant_<code>` trong cùng database. Các nguyên tắc truy cập ở bảng trên vẫn giữ nguyên, nhưng cách cấp phát dữ liệu đã đổi từ tạo database MySQL riêng sang tạo schema PostgreSQL. DDL và thuật toán ở tài liệu thiết kế cũ chỉ áp dụng sau khi được chuyển đổi và duyệt theo `06`.
+
 ## 1.10. Tệp tải lên và tải xuống
 
 | Hạng mục | Quy định | Căn cứ |
@@ -222,7 +245,7 @@ Lỗi chung của §1.4 — 400 sai định dạng, 401, 403 thiếu quyền, 40
 
 ## 1.13. Hợp đồng máy đọc được
 
-Mã nguồn sinh đặc tả **OpenAPI** bằng springdoc (`03` §3.2) và Swagger UI cho Hội đồng bấm thử. **Tài liệu này là nguồn chân lý; OpenAPI sinh từ mã phải khớp nó**, không ngược lại. Tên lớp, tên DTO theo `05` §6.1: `SubmitTicketRequest`, `TicketDetailResponse`.
+Mã nguồn sinh đặc tả **OpenAPI** bằng springdoc (`03` §3.2) và Swagger UI cho Hội đồng bấm thử. **Tài liệu này là nguồn chân lý; OpenAPI sinh từ mã phải khớp nó**, không ngược lại. Tên lớp, tên DTO theo `05` §6.1: `SubmitTicketRequest`, `TicketDetailResponse`. Contract tài liệu bao phủ 244 endpoint và các phép kiểm FR/SCR/CRUD ở §3 báo 0 lệch. Phase 2 đã khai báo đủ 243 route nghiệp vụ theo §2.2 vào sáu service; endpoint còn lại là `/actuator/health`. Các route đang là khung contract, một số request/response vẫn dùng object tổng quát và trả 501, nên FE chưa nên sinh client từ Swagger như schema cuối cho tới khi DTO của từng EP được đối chiếu với bảng thân/phản hồi ở §4 → §14.
 
 ---
 
@@ -230,7 +253,7 @@ Mã nguồn sinh đặc tả **OpenAPI** bằng springdoc (`03` §3.2) và Swagg
 
 ## 2.1. Tổng hợp
 
-| Module | Nền tảng `/api/admin` | Tenant `/api/t` | Trước đăng nhập `/api/t/{code}/auth` | Thanh toán `/api/payment` | Vận hành `/actuator` | Tổng |
+| Module | Nền tảng `/api/v1/admin` | Tenant `/api/v1` theo tài nguyên | Trước đăng nhập `/api/v1/auth/tenants/{code}` | Thanh toán `/api/v1/payment` | Vận hành `/actuator` | Tổng |
 |---|---:|---:|---:|---:|---:|---:|
 | **MOD-01** Tenancy | 2 | 3 | · | · | 1 | **6** |
 | **MOD-02** Common | · | 2 | · | · | · | **2** |
@@ -253,309 +276,309 @@ Cột **Quyền**: mã quyền trong 38 quyền (`01` Phụ lục A.1), hoặc m
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-01-01 | `GET` | `/api/t/system/isolation-check` | Khối ① — vùng dữ liệu đang phục vụ phiên | TENANT_ADMIN | FR-76 | SCR-28 |
-| EP-01-02 | `GET` | `/api/t/system/isolation-check/probe` | Khối ② — thử đọc một định danh của tenant khác | TENANT_ADMIN | FR-76 | SCR-28 |
-| EP-01-03 | `GET` | `/api/t/{code}/system/isolation-check` | Khối ③ — gọi lại với mã tenant giả trên đường dẫn | TENANT_ADMIN | FR-76, FR-13 | SCR-28 |
-| EP-01-04 | `GET` | `/api/admin/isolation/pools` | Khối ① phạm vi nền tảng — bể kết nối tenant đang mở | SA | FR-76 | SCR-28 |
-| EP-01-05 | `GET` | `/api/admin/isolation/name-collision` | Khối ④ — đối chiếu trùng mã đơn vị, tên đăng nhập giữa các tenant | SA | FR-76 | SCR-28 |
+| EP-01-01 | `GET` | `/api/v1/tenancy/isolation-check` | Khối ① — vùng dữ liệu đang phục vụ phiên | TENANT_ADMIN | FR-76 | SCR-28 |
+| EP-01-02 | `GET` | `/api/v1/tenancy/isolation-check/probe` | Khối ② — thử đọc một định danh của tenant khác | TENANT_ADMIN | FR-76 | SCR-28 |
+| EP-01-03 | `GET` | `/api/v1/tenancy/{code}/isolation-check` | Khối ③ — gọi lại với mã tenant giả trên đường dẫn | TENANT_ADMIN | FR-76, FR-13 | SCR-28 |
+| EP-01-04 | `GET` | `/api/v1/admin/isolation/pools` | Khối ① phạm vi nền tảng — bể kết nối tenant đang mở | SA | FR-76 | SCR-28 |
+| EP-01-05 | `GET` | `/api/v1/admin/isolation/name-collision` | Khối ④ — đối chiếu trùng mã đơn vị, tên đăng nhập giữa các tenant | SA | FR-76 | SCR-28 |
 | EP-01-06 | `GET` | `/actuator/health` | Sức khoẻ ứng dụng cho UptimeRobot — chỉ trạng thái, chi tiết bể kết nối cần tài khoản SA | PUBLIC | — | — |
 
 ### MOD-02 · Common — 2 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-02-01 | `GET` | `/api/t/audit-logs` | Tra cứu nhật ký hoạt động tenant | `AUDIT_VIEW` | FR-77 | SCR-38 |
-| EP-02-02 | `GET` | `/api/t/audit-logs/export` | Xuất nhật ký tenant đúng bộ lọc | `AUDIT_VIEW` | FR-77, FR-67 | SCR-38 |
+| EP-02-01 | `GET` | `/api/v1/audit-logs` | Tra cứu nhật ký hoạt động tenant | `AUDIT_VIEW` | FR-77 | SCR-38 |
+| EP-02-02 | `GET` | `/api/v1/audit-logs/export` | Xuất nhật ký tenant đúng bộ lọc | `AUDIT_VIEW` | FR-77, FR-67 | SCR-38 |
 
 ### MOD-09 · Notification — 4 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-09-01 | `GET` | `/api/t/notifications` | Danh sách thông báo của chính mình | AUTH ⚙ SELF | FR-59, FR-61 | SCR-07, SCR-08 |
-| EP-09-02 | `GET` | `/api/t/notifications/unread-count` | Số thông báo chưa đọc — trình duyệt hỏi mỗi 60 giây | AUTH ⚙ SELF | FR-59 | SCR-08 |
-| EP-09-03 | `PATCH` | `/api/t/notifications/{id}/read` | Đánh dấu một thông báo đã đọc | AUTH ⚙ SELF | FR-59 | SCR-07 |
-| EP-09-04 | `POST` | `/api/t/notifications/read-all` | Đánh dấu tất cả đã đọc | AUTH ⚙ SELF | FR-59 | SCR-07 |
+| EP-09-01 | `GET` | `/api/v1/notifications` | Danh sách thông báo của chính mình | AUTH ⚙ SELF | FR-59, FR-61 | SCR-07, SCR-08 |
+| EP-09-02 | `GET` | `/api/v1/notifications/unread-count` | Số thông báo chưa đọc — trình duyệt hỏi mỗi 60 giây | AUTH ⚙ SELF | FR-59 | SCR-08 |
+| EP-09-03 | `PATCH` | `/api/v1/notifications/{id}/read` | Đánh dấu một thông báo đã đọc | AUTH ⚙ SELF | FR-59 | SCR-07 |
+| EP-09-04 | `POST` | `/api/v1/notifications/read-all` | Đánh dấu tất cả đã đọc | AUTH ⚙ SELF | FR-59 | SCR-07 |
 
 ### MOD-03 · Platform — 56 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-03-01 | `GET` | `/api/admin/packages` | Danh sách gói dịch vụ kèm số hợp đồng tham chiếu | SA | FR-01 | SCR-11, SCR-14, SCR-16 |
-| EP-03-02 | `GET` | `/api/admin/packages/{id}` | Chi tiết một gói | SA | FR-01 | SCR-12 |
-| EP-03-03 | `POST` | `/api/admin/packages` | Tạo gói dịch vụ | SA | FR-01 | SCR-12 |
-| EP-03-04 | `PUT` | `/api/admin/packages/{id}` | Sửa gói dịch vụ | SA | FR-01 | SCR-12 |
-| EP-03-05 | `PATCH` | `/api/admin/packages/{id}/status` | Ngừng bán hoặc bán lại gói | SA | FR-01 | SCR-11, SCR-12-M1 |
-| EP-03-06 | `DELETE` | `/api/admin/packages/{id}` | Xoá gói chưa có hợp đồng tham chiếu | SA | FR-01 | SCR-11 |
-| EP-03-07 | `POST` | `/api/admin/packages/{id}/limit-impact` | Xem trước tenant sẽ vượt nếu giảm hạn mức gói | SA | FR-01 | SCR-12 |
-| EP-03-08 | `GET` | `/api/admin/tenants` | Danh sách doanh nghiệp | SA | FR-03, FR-02 | SCR-13 |
-| EP-03-09 | `GET` | `/api/admin/tenants/code-availability` | Kiểm mã doanh nghiệp còn trống | SA | FR-02 | SCR-14 |
-| EP-03-10 | `POST` | `/api/admin/tenants` | Khởi tạo doanh nghiệp — cấp phát vùng dữ liệu lúc chạy | SA | FR-02 | SCR-14 |
-| EP-03-11 | `GET` | `/api/admin/tenants/{id}` | Chi tiết doanh nghiệp — năm tab | SA | FR-03, FR-07 | SCR-15 |
-| EP-03-12 | `PUT` | `/api/admin/tenants/{id}` | Sửa thông tin doanh nghiệp — mã không sửa được | SA | FR-03 | SCR-15 |
-| EP-03-13 | `GET` | `/api/admin/tenants/{id}/provisioning` | Tiến trình 6 bước con của lần khởi tạo | SA | FR-02 | SCR-14, SCR-15-M2 |
-| EP-03-14 | `POST` | `/api/admin/tenants/{id}/retry-provision` | Chạy lại khởi tạo từ bước lỗi | SA | FR-02 | SCR-15-M2, SCR-13 |
-| EP-03-15 | `POST` | `/api/admin/tenants/{id}/reset-provision` | Xoá dấu vết khởi tạo dở rồi chạy lại từ đầu | SA | FR-02 | SCR-15-M2 |
-| EP-03-16 | `PATCH` | `/api/admin/tenants/{id}/status` | Tạm khoá · mở khoá · chấm dứt | SA | FR-03 | SCR-15-M1, SCR-13, SCR-15 |
-| EP-03-17 | `DELETE` | `/api/admin/tenants/{id}/data` | Xoá vùng dữ liệu của tenant đã chấm dứt đủ 90 ngày | SA | FR-03 | SCR-15-M3 |
-| EP-03-18 | `POST` | `/api/admin/tenants/{id}/connection-test` | Thử mở kết nối tới vùng dữ liệu | SA | FR-02 | SCR-15 |
-| EP-03-19 | `GET` | `/api/admin/tenants/{id}/usage` | Mức sử dụng 6 hạn mức theo tháng của một tenant | SA | FR-07 | SCR-15, SCR-21 |
-| EP-03-20 | `GET` | `/api/admin/tenants/{id}/subscriptions` | Lịch sử kỳ hợp đồng | SA | FR-04 | SCR-16, SCR-15 |
-| EP-03-21 | `POST` | `/api/admin/tenants/{id}/subscriptions` | Tạo kỳ hợp đồng mới — gia hạn hoặc đổi gói | SA | FR-04 | SCR-16 |
-| EP-03-22 | `GET` | `/api/admin/tenants/{id}/package-fit` | Đối chiếu mức đang dùng với hạn mức của gói định chuyển | SA | FR-04 | SCR-16, SCR-16-M1 |
-| EP-03-23 | `GET` | `/api/admin/tenants/{id}/package-suggestion` | Gợi ý gói nhỏ nhất đáp ứng mức đang dùng | SA | FR-07, FR-04 | SCR-21 |
-| EP-03-24 | `GET` | `/api/admin/invoices` | Danh sách hoá đơn | SA | FR-05, FR-65 | SCR-17 |
-| EP-03-25 | `POST` | `/api/admin/invoices` | Lập hoá đơn cho một kỳ hợp đồng | SA | FR-05 | SCR-17-M1, SCR-16, SCR-15 |
-| EP-03-26 | `GET` | `/api/admin/invoices/export` | Xuất danh sách hoá đơn đúng bộ lọc | SA | FR-67 | SCR-17 |
-| EP-03-27 | `GET` | `/api/admin/invoices/{id}` | Chi tiết hoá đơn kèm các lần thử thanh toán | SA | FR-05, FR-06 | SCR-18 |
-| EP-03-28 | `POST` | `/api/admin/invoices/{id}/resend-mail` | Gửi lại thư thanh toán MAIL-08 | SA | FR-05, FR-60 | SCR-17, SCR-18 |
-| EP-03-29 | `POST` | `/api/admin/invoices/{id}/cancel` | Huỷ hoá đơn chưa thu | SA | FR-05 | SCR-17, SCR-18 |
-| EP-03-30 | `POST` | `/api/admin/invoices/{id}/mark-paid` | Đánh dấu đã thu thủ công — đối soát khi cổng không gọi ngược | SA | FR-06 | SCR-17, SCR-18 |
-| EP-03-31 | `GET` | `/api/admin/invoices/{id}/payment-link` | Liên kết thanh toán có chữ ký để sao chép | SA | FR-06 | SCR-18 |
-| EP-03-32 | `GET` | `/api/admin/usages` | Sáu hạn mức cạnh mức đã dùng của mọi tenant | SA | FR-07 | SCR-21 |
-| EP-03-33 | `GET` | `/api/admin/usages/export` | Xuất bảng mức sử dụng đúng bộ lọc | SA | FR-07, FR-67 | SCR-21 |
-| EP-03-34 | `GET` | `/api/admin/schema/versions` | Phiên bản cấu trúc của từng tenant và phiên bản đích | SA | FR-08 | SCR-22 |
-| EP-03-35 | `POST` | `/api/admin/schema/upgrades` | Chạy nâng cấp cấu trúc cho các tenant đã chọn — lỗi không lan | SA | FR-08 | SCR-22 |
-| EP-03-36 | `GET` | `/api/admin/schema/upgrades` | Kết quả từng tenant của các lần chạy nâng cấp | SA | FR-08 | SCR-22 |
-| EP-03-37 | `GET` | `/api/admin/tenants/{id}/backups` | Lịch sử bản sao lưu của một tenant | SA | FR-09 | SCR-23 |
-| EP-03-38 | `POST` | `/api/admin/tenants/{id}/backups` | Sao lưu ngay | SA | FR-09 | SCR-23 |
-| EP-03-39 | `GET` | `/api/admin/backups/{id}/file` | Tải tệp bản sao | SA | FR-09 | SCR-23 |
-| EP-03-40 | `POST` | `/api/admin/tenants/{id}/restore/inspect` | Đọc phần đầu tệp bản sao trước khi phục hồi | SA | FR-09 | SCR-23 |
-| EP-03-41 | `POST` | `/api/admin/tenants/{id}/restore` | Phục hồi — ghi đè toàn bộ vùng dữ liệu, xác nhận hai bước | SA | FR-09 | SCR-23-M1 |
-| EP-03-42 | `GET` | `/api/admin/audit-logs` | Tra cứu nhật ký nền tảng | SA | FR-10 | SCR-24 |
-| EP-03-43 | `GET` | `/api/admin/audit-logs/export` | Xuất nhật ký nền tảng đúng bộ lọc | SA | FR-10, FR-67 | SCR-24 |
-| EP-03-44 | `GET` | `/api/admin/system-admins` | Danh sách tài khoản quản trị nền tảng | SA | FR-11 | SCR-25 |
-| EP-03-45 | `POST` | `/api/admin/system-admins` | Tạo tài khoản quản trị nền tảng | SA | FR-11 | SCR-25 |
-| EP-03-46 | `PATCH` | `/api/admin/system-admins/{id}/status` | Khoá, mở khoá tài khoản quản trị | SA | FR-11 | SCR-25 |
-| EP-03-47 | `POST` | `/api/admin/system-admins/{id}/unlock-login` | Gỡ khoá tạm do dò mật khẩu | SA | FR-11, FR-18 | SCR-25 |
-| EP-03-48 | `POST` | `/api/admin/system-admins/{id}/reset-password` | Đặt lại mật khẩu tài khoản quản trị, gửi MAIL-07 | SA | FR-11 | SCR-25 |
-| EP-03-49 | `GET` | `/api/admin/notifications` | Cảnh báo nền tảng cho System Admin — tính từ dữ liệu Master, không lưu trạng thái đã đọc | SA | FR-59 | SCR-07, SCR-08 |
-| EP-03-50 | `GET` | `/api/t/billing/subscriptions` | Tenant Admin xem kỳ hợp đồng của chính doanh nghiệp | TENANT_ADMIN | FR-04 | SCR-66 |
-| EP-03-51 | `GET` | `/api/t/billing/invoices` | Tenant Admin xem hoá đơn của chính doanh nghiệp | TENANT_ADMIN | FR-05 | SCR-66 |
-| EP-03-52 | `GET` | `/api/t/billing/invoices/{invoiceNo}` | Chi tiết một hoá đơn kèm liên kết thanh toán có chữ ký | TENANT_ADMIN | FR-05, FR-06 | SCR-66, SCR-19 |
-| EP-03-53 | `GET` | `/api/payment/invoices/{invoiceNo}` | Trang thanh toán — đọc đúng một hoá đơn bằng liên kết có chữ ký | SIGNED | FR-06 | SCR-19 |
-| EP-03-54 | `POST` | `/api/payment/invoices/{invoiceNo}/create-url` | Sinh địa chỉ chuyển hướng sang cổng, ký HMAC-SHA512 | SIGNED | FR-06 | SCR-19 |
-| EP-03-55 | `GET` | `/api/payment/vnpay-return` | Người dùng quay về — chỉ để HIỂN THỊ, không ghi sổ | PUBLIC | FR-06 | SCR-20 |
-| EP-03-56 | `GET` | `/api/payment/vnpay-ipn` | Cổng gọi ngược IPN — nguồn chân lý duy nhất, chịu gọi lặp | SIGNED | FR-06 | SCR-18, SCR-20 |
+| EP-03-01 | `GET` | `/api/v1/admin/packages` | Danh sách gói dịch vụ kèm số hợp đồng tham chiếu | SA | FR-01 | SCR-11, SCR-14, SCR-16 |
+| EP-03-02 | `GET` | `/api/v1/admin/packages/{id}` | Chi tiết một gói | SA | FR-01 | SCR-12 |
+| EP-03-03 | `POST` | `/api/v1/admin/packages` | Tạo gói dịch vụ | SA | FR-01 | SCR-12 |
+| EP-03-04 | `PUT` | `/api/v1/admin/packages/{id}` | Sửa gói dịch vụ | SA | FR-01 | SCR-12 |
+| EP-03-05 | `PATCH` | `/api/v1/admin/packages/{id}/status` | Ngừng bán hoặc bán lại gói | SA | FR-01 | SCR-11, SCR-12-M1 |
+| EP-03-06 | `DELETE` | `/api/v1/admin/packages/{id}` | Xoá gói chưa có hợp đồng tham chiếu | SA | FR-01 | SCR-11 |
+| EP-03-07 | `POST` | `/api/v1/admin/packages/{id}/limit-impact` | Xem trước tenant sẽ vượt nếu giảm hạn mức gói | SA | FR-01 | SCR-12 |
+| EP-03-08 | `GET` | `/api/v1/admin/tenants` | Danh sách doanh nghiệp | SA | FR-03, FR-02 | SCR-13 |
+| EP-03-09 | `GET` | `/api/v1/admin/tenants/code-availability` | Kiểm mã doanh nghiệp còn trống | SA | FR-02 | SCR-14 |
+| EP-03-10 | `POST` | `/api/v1/admin/tenants` | Khởi tạo doanh nghiệp — cấp phát vùng dữ liệu lúc chạy | SA | FR-02 | SCR-14 |
+| EP-03-11 | `GET` | `/api/v1/admin/tenants/{id}` | Chi tiết doanh nghiệp — năm tab | SA | FR-03, FR-07 | SCR-15 |
+| EP-03-12 | `PUT` | `/api/v1/admin/tenants/{id}` | Sửa thông tin doanh nghiệp — mã không sửa được | SA | FR-03 | SCR-15 |
+| EP-03-13 | `GET` | `/api/v1/admin/tenants/{id}/provisioning` | Tiến trình 6 bước con của lần khởi tạo | SA | FR-02 | SCR-14, SCR-15-M2 |
+| EP-03-14 | `POST` | `/api/v1/admin/tenants/{id}/retry-provision` | Chạy lại khởi tạo từ bước lỗi | SA | FR-02 | SCR-15-M2, SCR-13 |
+| EP-03-15 | `POST` | `/api/v1/admin/tenants/{id}/reset-provision` | Xoá dấu vết khởi tạo dở rồi chạy lại từ đầu | SA | FR-02 | SCR-15-M2 |
+| EP-03-16 | `PATCH` | `/api/v1/admin/tenants/{id}/status` | Tạm khoá · mở khoá · chấm dứt | SA | FR-03 | SCR-15-M1, SCR-13, SCR-15 |
+| EP-03-17 | `DELETE` | `/api/v1/admin/tenants/{id}/data` | Xoá vùng dữ liệu của tenant đã chấm dứt đủ 90 ngày | SA | FR-03 | SCR-15-M3 |
+| EP-03-18 | `POST` | `/api/v1/admin/tenants/{id}/connection-test` | Thử mở kết nối tới vùng dữ liệu | SA | FR-02 | SCR-15 |
+| EP-03-19 | `GET` | `/api/v1/admin/tenants/{id}/usage` | Mức sử dụng 6 hạn mức theo tháng của một tenant | SA | FR-07 | SCR-15, SCR-21 |
+| EP-03-20 | `GET` | `/api/v1/admin/tenants/{id}/subscriptions` | Lịch sử kỳ hợp đồng | SA | FR-04 | SCR-16, SCR-15 |
+| EP-03-21 | `POST` | `/api/v1/admin/tenants/{id}/subscriptions` | Tạo kỳ hợp đồng mới — gia hạn hoặc đổi gói | SA | FR-04 | SCR-16 |
+| EP-03-22 | `GET` | `/api/v1/admin/tenants/{id}/package-fit` | Đối chiếu mức đang dùng với hạn mức của gói định chuyển | SA | FR-04 | SCR-16, SCR-16-M1 |
+| EP-03-23 | `GET` | `/api/v1/admin/tenants/{id}/package-suggestion` | Gợi ý gói nhỏ nhất đáp ứng mức đang dùng | SA | FR-07, FR-04 | SCR-21 |
+| EP-03-24 | `GET` | `/api/v1/admin/invoices` | Danh sách hoá đơn | SA | FR-05, FR-65 | SCR-17 |
+| EP-03-25 | `POST` | `/api/v1/admin/invoices` | Lập hoá đơn cho một kỳ hợp đồng | SA | FR-05 | SCR-17-M1, SCR-16, SCR-15 |
+| EP-03-26 | `GET` | `/api/v1/admin/invoices/export` | Xuất danh sách hoá đơn đúng bộ lọc | SA | FR-67 | SCR-17 |
+| EP-03-27 | `GET` | `/api/v1/admin/invoices/{id}` | Chi tiết hoá đơn kèm các lần thử thanh toán | SA | FR-05, FR-06 | SCR-18 |
+| EP-03-28 | `POST` | `/api/v1/admin/invoices/{id}/resend-mail` | Gửi lại thư thanh toán MAIL-08 | SA | FR-05, FR-60 | SCR-17, SCR-18 |
+| EP-03-29 | `POST` | `/api/v1/admin/invoices/{id}/cancel` | Huỷ hoá đơn chưa thu | SA | FR-05 | SCR-17, SCR-18 |
+| EP-03-30 | `POST` | `/api/v1/admin/invoices/{id}/mark-paid` | Đánh dấu đã thu thủ công — đối soát khi cổng không gọi ngược | SA | FR-06 | SCR-17, SCR-18 |
+| EP-03-31 | `GET` | `/api/v1/admin/invoices/{id}/payment-link` | Liên kết thanh toán có chữ ký để sao chép | SA | FR-06 | SCR-18 |
+| EP-03-32 | `GET` | `/api/v1/admin/usages` | Sáu hạn mức cạnh mức đã dùng của mọi tenant | SA | FR-07 | SCR-21 |
+| EP-03-33 | `GET` | `/api/v1/admin/usages/export` | Xuất bảng mức sử dụng đúng bộ lọc | SA | FR-07, FR-67 | SCR-21 |
+| EP-03-34 | `GET` | `/api/v1/admin/schema/versions` | Phiên bản cấu trúc của từng tenant và phiên bản đích | SA | FR-08 | SCR-22 |
+| EP-03-35 | `POST` | `/api/v1/admin/schema/upgrades` | Chạy nâng cấp cấu trúc cho các tenant đã chọn — lỗi không lan | SA | FR-08 | SCR-22 |
+| EP-03-36 | `GET` | `/api/v1/admin/schema/upgrades` | Kết quả từng tenant của các lần chạy nâng cấp | SA | FR-08 | SCR-22 |
+| EP-03-37 | `GET` | `/api/v1/admin/tenants/{id}/backups` | Lịch sử bản sao lưu của một tenant | SA | FR-09 | SCR-23 |
+| EP-03-38 | `POST` | `/api/v1/admin/tenants/{id}/backups` | Sao lưu ngay | SA | FR-09 | SCR-23 |
+| EP-03-39 | `GET` | `/api/v1/admin/backups/{id}/file` | Tải tệp bản sao | SA | FR-09 | SCR-23 |
+| EP-03-40 | `POST` | `/api/v1/admin/tenants/{id}/restore/inspect` | Đọc phần đầu tệp bản sao trước khi phục hồi | SA | FR-09 | SCR-23 |
+| EP-03-41 | `POST` | `/api/v1/admin/tenants/{id}/restore` | Phục hồi — ghi đè toàn bộ vùng dữ liệu, xác nhận hai bước | SA | FR-09 | SCR-23-M1 |
+| EP-03-42 | `GET` | `/api/v1/admin/audit-logs` | Tra cứu nhật ký nền tảng | SA | FR-10 | SCR-24 |
+| EP-03-43 | `GET` | `/api/v1/admin/audit-logs/export` | Xuất nhật ký nền tảng đúng bộ lọc | SA | FR-10, FR-67 | SCR-24 |
+| EP-03-44 | `GET` | `/api/v1/admin/system-admins` | Danh sách tài khoản quản trị nền tảng | SA | FR-11 | SCR-25 |
+| EP-03-45 | `POST` | `/api/v1/admin/system-admins` | Tạo tài khoản quản trị nền tảng | SA | FR-11 | SCR-25 |
+| EP-03-46 | `PATCH` | `/api/v1/admin/system-admins/{id}/status` | Khoá, mở khoá tài khoản quản trị | SA | FR-11 | SCR-25 |
+| EP-03-47 | `POST` | `/api/v1/admin/system-admins/{id}/unlock-login` | Gỡ khoá tạm do dò mật khẩu | SA | FR-11, FR-18 | SCR-25 |
+| EP-03-48 | `POST` | `/api/v1/admin/system-admins/{id}/reset-password` | Đặt lại mật khẩu tài khoản quản trị, gửi MAIL-07 | SA | FR-11 | SCR-25 |
+| EP-03-49 | `GET` | `/api/v1/admin/notifications` | Cảnh báo nền tảng cho System Admin — tính từ dữ liệu Master, không lưu trạng thái đã đọc | SA | FR-59 | SCR-07, SCR-08 |
+| EP-03-50 | `GET` | `/api/v1/billing/subscriptions` | Tenant Admin xem kỳ hợp đồng của chính doanh nghiệp | TENANT_ADMIN | FR-04 | SCR-66 |
+| EP-03-51 | `GET` | `/api/v1/billing/invoices` | Tenant Admin xem hoá đơn của chính doanh nghiệp | TENANT_ADMIN | FR-05 | SCR-66 |
+| EP-03-52 | `GET` | `/api/v1/billing/invoices/{invoiceNo}` | Chi tiết một hoá đơn kèm liên kết thanh toán có chữ ký | TENANT_ADMIN | FR-05, FR-06 | SCR-66, SCR-19 |
+| EP-03-53 | `GET` | `/api/v1/payment/invoices/{invoiceNo}` | Trang thanh toán — đọc đúng một hoá đơn bằng liên kết có chữ ký | SIGNED | FR-06 | SCR-19 |
+| EP-03-54 | `POST` | `/api/v1/payment/invoices/{invoiceNo}/create-url` | Sinh địa chỉ chuyển hướng sang cổng, ký HMAC-SHA512 | SIGNED | FR-06 | SCR-19 |
+| EP-03-55 | `GET` | `/api/v1/payment/vnpay-return` | Người dùng quay về — chỉ để HIỂN THỊ, không ghi sổ | PUBLIC | FR-06 | SCR-20 |
+| EP-03-56 | `GET` | `/api/v1/payment/vnpay-ipn` | Cổng gọi ngược IPN — nguồn chân lý duy nhất, chịu gọi lặp | SIGNED | FR-06 | SCR-18, SCR-20 |
 
 ### MOD-05 · Organization — 41 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-05-01 | `GET` | `/api/t/org-levels` | Danh sách cấp tổ chức | `ORG_VIEW` | FR-19 | SCR-30, SCR-31-M1 |
-| EP-05-02 | `POST` | `/api/t/org-levels` | Thêm cấp tổ chức | `ORG_LEVEL_EDIT` | FR-19 | SCR-30 |
-| EP-05-03 | `PUT` | `/api/t/org-levels/{id}` | Sửa tên cấp tổ chức | `ORG_LEVEL_EDIT` | FR-19 | SCR-30 |
-| EP-05-04 | `PUT` | `/api/t/org-levels/order` | Đổi thứ tự cấp tổ chức | `ORG_LEVEL_EDIT` | FR-19 | SCR-30 |
-| EP-05-05 | `DELETE` | `/api/t/org-levels/{id}` | Xoá cấp tổ chức chưa có đơn vị | `ORG_LEVEL_EDIT` | FR-19 | SCR-30 |
-| EP-05-06 | `GET` | `/api/t/departments` | Danh sách đơn vị dạng bảng | `ORG_VIEW` | FR-20 | SCR-31 |
-| EP-05-07 | `GET` | `/api/t/departments/tree` | Cây đơn vị kèm trưởng, phó, số nhân viên, số đơn vị con | `ORG_VIEW` | FR-20, FR-26 | SCR-31, SCR-36, SCR-35, SCR-47, SCR-62, SCR-65 |
-| EP-05-08 | `POST` | `/api/t/departments` | Thêm đơn vị | `ORG_EDIT` | FR-20, FR-74 | SCR-31-M1, SCR-31 |
-| EP-05-09 | `PUT` | `/api/t/departments/{id}` | Sửa đơn vị, đổi trưởng và phó | `ORG_EDIT` | FR-20 | SCR-31-M1, SCR-31 |
-| EP-05-10 | `PATCH` | `/api/t/departments/{id}/parent` | Kéo thả đổi đơn vị cha cho cả nhánh | `ORG_EDIT` | FR-20 | SCR-31 |
-| EP-05-11 | `DELETE` | `/api/t/departments/{id}` | Xoá đơn vị không còn nhân viên và đơn vị con | `ORG_EDIT` | FR-20 | SCR-31-M2 |
-| EP-05-12 | `GET` | `/api/t/positions` | Danh mục chức danh kèm vai trò mặc định | `POSITION_VIEW` | FR-21 | SCR-32, SCR-36, SCR-47, SCR-65 |
-| EP-05-13 | `POST` | `/api/t/positions` | Thêm chức danh | `POSITION_EDIT` | FR-21 | SCR-32 |
-| EP-05-14 | `PUT` | `/api/t/positions/{id}` | Sửa chức danh, thứ bậc và vai trò mặc định | `POSITION_EDIT` | FR-21 | SCR-32 |
-| EP-05-15 | `DELETE` | `/api/t/positions/{id}` | Xoá chức danh không còn người giữ | `POSITION_EDIT` | FR-21 | SCR-32 |
-| EP-05-16 | `GET` | `/api/t/roles` | Danh sách vai trò kèm số người giữ, số quyền | `ROLE_VIEW` | FR-22 | SCR-33, SCR-36, SCR-36-M1, SCR-32, SCR-47, SCR-62 |
-| EP-05-17 | `GET` | `/api/t/roles/{id}` | Một vai trò kèm tập mã quyền | `ROLE_VIEW` | FR-22 | SCR-34 |
-| EP-05-18 | `POST` | `/api/t/roles` | Tạo vai trò từ tổ hợp trong 38 quyền | `ROLE_EDIT` | FR-22 | SCR-34 |
-| EP-05-19 | `PUT` | `/api/t/roles/{id}` | Sửa vai trò và tập quyền — hiệu lực ngay | `ROLE_EDIT` | FR-22, FR-28 | SCR-34 |
-| EP-05-20 | `DELETE` | `/api/t/roles/{id}` | Xoá vai trò không còn người giữ | `ROLE_EDIT` | FR-22 | SCR-33 |
-| EP-05-21 | `GET` | `/api/t/permissions` | 38 quyền gom 9 nhóm — chỉ đọc | `ROLE_VIEW` | FR-22 | SCR-34 |
-| EP-05-22 | `GET` | `/api/t/users` | Danh sách nhân viên | `USER_VIEW` | FR-23 | SCR-35, SCR-31, SCR-31-M1, SCR-47 |
-| EP-05-23 | `GET` | `/api/t/users/export` | Xuất danh sách nhân viên đúng bộ lọc | `USER_VIEW` | FR-23, FR-67 | SCR-35 |
-| EP-05-24 | `GET` | `/api/t/users/{id}` | Hồ sơ một nhân viên | `USER_VIEW` | FR-23 | SCR-36 |
-| EP-05-25 | `POST` | `/api/t/users` | Tạo tài khoản nhân viên, gửi MAIL-07 | `USER_CREATE` | FR-23, FR-74 | SCR-36, SCR-35 |
-| EP-05-26 | `PUT` | `/api/t/users/{id}` | Sửa hồ sơ nhân viên | `USER_EDIT` | FR-23 | SCR-36 |
-| EP-05-27 | `PATCH` | `/api/t/users/{id}/status` | Khoá, mở khoá tài khoản | `USER_LOCK` | FR-25 | SCR-35-M1, SCR-35, SCR-36 |
-| EP-05-28 | `POST` | `/api/t/users/{id}/unlock-login` | Gỡ khoá tạm do dò mật khẩu | `USER_LOCK` | FR-25, FR-18 | SCR-35 |
-| EP-05-29 | `POST` | `/api/t/users/{id}/reset-password` | Đặt lại mật khẩu cho nhân viên, gửi MAIL-07 | `USER_RESET_PASSWORD` | FR-23 | SCR-36-M2, SCR-35, SCR-36 |
-| EP-05-30 | `DELETE` | `/api/t/users/{id}` | Xoá mềm nhân viên | `USER_EDIT` | FR-23 | SCR-36-M3 |
-| EP-05-31 | `PUT` | `/api/t/users/{id}/roles` | Gán vai trò cho một người — hiệu lực ngay | `ROLE_EDIT` | FR-24, FR-28 | SCR-36-M1, SCR-36 |
-| EP-05-32 | `POST` | `/api/t/users/role-assignments` | Gán vai trò hàng loạt — thêm vào hoặc thay thế | `ROLE_EDIT` | FR-24 | SCR-35, SCR-36-M1 |
-| EP-05-33 | `GET` | `/api/t/users/{id}/personal-data` | Xuất dữ liệu cá nhân của một nhân viên | `USER_EDIT` | FR-79 | SCR-36-M4 |
-| EP-05-34 | `POST` | `/api/t/users/{id}/anonymize` | Ẩn danh dữ liệu cá nhân tại chỗ, giữ nhật ký | `USER_EDIT` | FR-79 | SCR-36-M5 |
-| EP-05-35 | `GET` | `/api/t/users/import/template` | Tệp mẫu nhập nhân viên theo danh mục hiện tại | `USER_CREATE` | FR-80 | SCR-65 |
-| EP-05-36 | `POST` | `/api/t/users/import/preview` | Đọc và kiểm tệp — chưa ghi gì | `USER_CREATE` | FR-80 | SCR-65 |
-| EP-05-37 | `POST` | `/api/t/users/import` | Nhập hàng loạt trong một giao dịch, kiểm hạn mức trước | `USER_CREATE` | FR-80, FR-74 | SCR-65 |
-| EP-05-38 | `GET` | `/api/t/branding` | Đọc cấu hình nhận diện để sửa | `BRANDING_EDIT` | FR-27 | SCR-37 |
-| EP-05-39 | `PUT` | `/api/t/branding` | Lưu màu chủ đạo và tên hiển thị | `BRANDING_EDIT` | FR-27 | SCR-37 |
-| EP-05-40 | `PUT` | `/api/t/branding/logo` | Tải logo lên | `BRANDING_EDIT` | FR-27 | SCR-37 |
-| EP-05-41 | `DELETE` | `/api/t/branding` | Khôi phục nhận diện mặc định của nền tảng | `BRANDING_EDIT` | FR-27 | SCR-37 |
+| EP-05-01 | `GET` | `/api/v1/orgs/levels` | Danh sách cấp tổ chức | `ORG_VIEW` | FR-19 | SCR-30, SCR-31-M1 |
+| EP-05-02 | `POST` | `/api/v1/orgs/levels` | Thêm cấp tổ chức | `ORG_LEVEL_EDIT` | FR-19 | SCR-30 |
+| EP-05-03 | `PUT` | `/api/v1/orgs/levels/{id}` | Sửa tên cấp tổ chức | `ORG_LEVEL_EDIT` | FR-19 | SCR-30 |
+| EP-05-04 | `PUT` | `/api/v1/orgs/levels/order` | Đổi thứ tự cấp tổ chức | `ORG_LEVEL_EDIT` | FR-19 | SCR-30 |
+| EP-05-05 | `DELETE` | `/api/v1/orgs/levels/{id}` | Xoá cấp tổ chức chưa có đơn vị | `ORG_LEVEL_EDIT` | FR-19 | SCR-30 |
+| EP-05-06 | `GET` | `/api/v1/orgs/departments` | Danh sách đơn vị dạng bảng | `ORG_VIEW` | FR-20 | SCR-31 |
+| EP-05-07 | `GET` | `/api/v1/orgs/departments/tree` | Cây đơn vị kèm trưởng, phó, số nhân viên, số đơn vị con | `ORG_VIEW` | FR-20, FR-26 | SCR-31, SCR-36, SCR-35, SCR-47, SCR-62, SCR-65 |
+| EP-05-08 | `POST` | `/api/v1/orgs/departments` | Thêm đơn vị | `ORG_EDIT` | FR-20, FR-74 | SCR-31-M1, SCR-31 |
+| EP-05-09 | `PUT` | `/api/v1/orgs/departments/{id}` | Sửa đơn vị, đổi trưởng và phó | `ORG_EDIT` | FR-20 | SCR-31-M1, SCR-31 |
+| EP-05-10 | `PATCH` | `/api/v1/orgs/departments/{id}/parent` | Kéo thả đổi đơn vị cha cho cả nhánh | `ORG_EDIT` | FR-20 | SCR-31 |
+| EP-05-11 | `DELETE` | `/api/v1/orgs/departments/{id}` | Xoá đơn vị không còn nhân viên và đơn vị con | `ORG_EDIT` | FR-20 | SCR-31-M2 |
+| EP-05-12 | `GET` | `/api/v1/positions` | Danh mục chức danh kèm vai trò mặc định | `POSITION_VIEW` | FR-21 | SCR-32, SCR-36, SCR-47, SCR-65 |
+| EP-05-13 | `POST` | `/api/v1/positions` | Thêm chức danh | `POSITION_EDIT` | FR-21 | SCR-32 |
+| EP-05-14 | `PUT` | `/api/v1/positions/{id}` | Sửa chức danh, thứ bậc và vai trò mặc định | `POSITION_EDIT` | FR-21 | SCR-32 |
+| EP-05-15 | `DELETE` | `/api/v1/positions/{id}` | Xoá chức danh không còn người giữ | `POSITION_EDIT` | FR-21 | SCR-32 |
+| EP-05-16 | `GET` | `/api/v1/roles` | Danh sách vai trò kèm số người giữ, số quyền | `ROLE_VIEW` | FR-22 | SCR-33, SCR-36, SCR-36-M1, SCR-32, SCR-47, SCR-62 |
+| EP-05-17 | `GET` | `/api/v1/roles/{id}` | Một vai trò kèm tập mã quyền | `ROLE_VIEW` | FR-22 | SCR-34 |
+| EP-05-18 | `POST` | `/api/v1/roles` | Tạo vai trò từ tổ hợp trong 38 quyền | `ROLE_EDIT` | FR-22 | SCR-34 |
+| EP-05-19 | `PUT` | `/api/v1/roles/{id}` | Sửa vai trò và tập quyền — hiệu lực ngay | `ROLE_EDIT` | FR-22, FR-28 | SCR-34 |
+| EP-05-20 | `DELETE` | `/api/v1/roles/{id}` | Xoá vai trò không còn người giữ | `ROLE_EDIT` | FR-22 | SCR-33 |
+| EP-05-21 | `GET` | `/api/v1/permissions` | 38 quyền gom 9 nhóm — chỉ đọc | `ROLE_VIEW` | FR-22 | SCR-34 |
+| EP-05-22 | `GET` | `/api/v1/users` | Danh sách nhân viên | `USER_VIEW` | FR-23 | SCR-35, SCR-31, SCR-31-M1, SCR-47 |
+| EP-05-23 | `GET` | `/api/v1/users/export` | Xuất danh sách nhân viên đúng bộ lọc | `USER_VIEW` | FR-23, FR-67 | SCR-35 |
+| EP-05-24 | `GET` | `/api/v1/users/{id}` | Hồ sơ một nhân viên | `USER_VIEW` | FR-23 | SCR-36 |
+| EP-05-25 | `POST` | `/api/v1/users` | Tạo tài khoản nhân viên, gửi MAIL-07 | `USER_CREATE` | FR-23, FR-74 | SCR-36, SCR-35 |
+| EP-05-26 | `PUT` | `/api/v1/users/{id}` | Sửa hồ sơ nhân viên | `USER_EDIT` | FR-23 | SCR-36 |
+| EP-05-27 | `PATCH` | `/api/v1/users/{id}/status` | Khoá, mở khoá tài khoản | `USER_LOCK` | FR-25 | SCR-35-M1, SCR-35, SCR-36 |
+| EP-05-28 | `POST` | `/api/v1/users/{id}/unlock-login` | Gỡ khoá tạm do dò mật khẩu | `USER_LOCK` | FR-25, FR-18 | SCR-35 |
+| EP-05-29 | `POST` | `/api/v1/users/{id}/reset-password` | Đặt lại mật khẩu cho nhân viên, gửi MAIL-07 | `USER_RESET_PASSWORD` | FR-23 | SCR-36-M2, SCR-35, SCR-36 |
+| EP-05-30 | `DELETE` | `/api/v1/users/{id}` | Xoá mềm nhân viên | `USER_EDIT` | FR-23 | SCR-36-M3 |
+| EP-05-31 | `PUT` | `/api/v1/users/{id}/roles` | Gán vai trò cho một người — hiệu lực ngay | `ROLE_EDIT` | FR-24, FR-28 | SCR-36-M1, SCR-36 |
+| EP-05-32 | `POST` | `/api/v1/users/role-assignments` | Gán vai trò hàng loạt — thêm vào hoặc thay thế | `ROLE_EDIT` | FR-24 | SCR-35, SCR-36-M1 |
+| EP-05-33 | `GET` | `/api/v1/users/{id}/personal-data` | Xuất dữ liệu cá nhân của một nhân viên | `USER_EDIT` | FR-79 | SCR-36-M4 |
+| EP-05-34 | `POST` | `/api/v1/users/{id}/anonymize` | Ẩn danh dữ liệu cá nhân tại chỗ, giữ nhật ký | `USER_EDIT` | FR-79 | SCR-36-M5 |
+| EP-05-35 | `GET` | `/api/v1/users/import/template` | Tệp mẫu nhập nhân viên theo danh mục hiện tại | `USER_CREATE` | FR-80 | SCR-65 |
+| EP-05-36 | `POST` | `/api/v1/users/import/preview` | Đọc và kiểm tệp — chưa ghi gì | `USER_CREATE` | FR-80 | SCR-65 |
+| EP-05-37 | `POST` | `/api/v1/users/import` | Nhập hàng loạt trong một giao dịch, kiểm hạn mức trước | `USER_CREATE` | FR-80, FR-74 | SCR-65 |
+| EP-05-38 | `GET` | `/api/v1/orgs/branding` | Đọc cấu hình nhận diện để sửa | `BRANDING_EDIT` | FR-27 | SCR-37 |
+| EP-05-39 | `PUT` | `/api/v1/orgs/branding` | Lưu màu chủ đạo và tên hiển thị | `BRANDING_EDIT` | FR-27 | SCR-37 |
+| EP-05-40 | `PUT` | `/api/v1/orgs/branding/logo` | Tải logo lên | `BRANDING_EDIT` | FR-27 | SCR-37 |
+| EP-05-41 | `DELETE` | `/api/v1/orgs/branding` | Khôi phục nhận diện mặc định của nền tảng | `BRANDING_EDIT` | FR-27 | SCR-37 |
 
 ### MOD-04 · Auth — 21 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-04-01 | `POST` | `/api/admin/auth/login` | Đăng nhập phạm vi nền tảng | PUBLIC | FR-12, FR-18 | SCR-01 |
-| EP-04-02 | `POST` | `/api/admin/auth/logout` | Đăng xuất phạm vi nền tảng — ghi nhật ký | SA | FR-14 | SCR-08 |
-| EP-04-03 | `POST` | `/api/admin/auth/forgot-password` | Gửi liên kết đặt lại mật khẩu — nền tảng | PUBLIC | FR-16 | SCR-03 |
-| EP-04-04 | `POST` | `/api/admin/auth/reset-password/verify` | Kiểm mã đặt lại trước khi hiện biểu mẫu — nền tảng | PUBLIC | FR-16 | SCR-04 |
-| EP-04-05 | `POST` | `/api/admin/auth/reset-password` | Đặt mật khẩu mới bằng mã dùng một lần — nền tảng | PUBLIC | FR-16 | SCR-04 |
-| EP-04-06 | `POST` | `/api/admin/auth/change-password` | Đổi mật khẩu của chính mình — nền tảng | SA ⚙ SELF | FR-15 | SCR-05 |
-| EP-04-07 | `GET` | `/api/admin/me` | Danh tính phiên nền tảng cho khung ứng dụng | SA ⚙ SELF | FR-12 | SCR-08 |
-| EP-04-08 | `GET` | `/api/t/{code}/auth/login-info` | Nhận diện doanh nghiệp cho màn đăng nhập — không lộ trạng thái | PUBLIC | FR-13, FR-27 | SCR-02 |
-| EP-04-09 | `POST` | `/api/t/{code}/auth/login` | Đăng nhập tenant và xác lập ngữ cảnh | PUBLIC | FR-13, FR-18, FR-03 | SCR-02 |
-| EP-04-10 | `POST` | `/api/t/auth/logout` | Đăng xuất tenant — ghi nhật ký | AUTH ⚙ SELF | FR-14 | SCR-08 |
-| EP-04-11 | `POST` | `/api/t/{code}/auth/forgot-password` | Gửi liên kết đặt lại mật khẩu — tenant | PUBLIC | FR-16 | SCR-03 |
-| EP-04-12 | `POST` | `/api/t/{code}/auth/reset-password/verify` | Kiểm mã đặt lại trước khi hiện biểu mẫu — tenant | PUBLIC | FR-16 | SCR-04 |
-| EP-04-13 | `POST` | `/api/t/{code}/auth/reset-password` | Đặt mật khẩu mới bằng mã dùng một lần — tenant | PUBLIC | FR-16 | SCR-04 |
-| EP-04-14 | `POST` | `/api/t/auth/change-password` | Đổi mật khẩu của chính mình, gồm biến thể ép đổi lần đầu | AUTH ⚙ SELF | FR-15 | SCR-05 |
-| EP-04-15 | `GET` | `/api/t/me` | Danh tính, tập quyền, mô-đun của gói và nhận diện — dựng menu | AUTH ⚙ SELF | FR-28, FR-75, FR-27, FR-78 | SCR-08, SCR-09, SCR-05 |
-| EP-04-16 | `GET` | `/api/t/profile` | Hồ sơ cá nhân | AUTH ⚙ SELF | FR-17 | SCR-06 |
-| EP-04-17 | `PUT` | `/api/t/profile` | Sửa điện thoại, giới tính, ngày sinh, ngôn ngữ | AUTH ⚙ SELF | FR-17, FR-78 | SCR-06 |
-| EP-04-18 | `PUT` | `/api/t/profile/avatar` | Tải ảnh đại diện | AUTH ⚙ SELF | FR-17 | SCR-06 |
-| EP-04-19 | `DELETE` | `/api/t/profile/avatar` | Xoá ảnh đại diện | AUTH ⚙ SELF | FR-17 | SCR-06 |
-| EP-04-20 | `PUT` | `/api/t/profile/language` | Đổi ngôn ngữ giao diện và thư — áp dụng ngay | AUTH ⚙ SELF | FR-78 | SCR-08, SCR-06 |
-| EP-04-21 | `POST` | `/api/t/profile/privacy-notice-ack` | Ghi nhận đã đọc thông báo xử lý dữ liệu cá nhân | AUTH ⚙ SELF | — | SCR-06 |
+| EP-04-01 | `POST` | `/api/v1/admin/auth/login` | Đăng nhập phạm vi nền tảng | PUBLIC | FR-12, FR-18 | SCR-01 |
+| EP-04-02 | `POST` | `/api/v1/admin/auth/logout` | Đăng xuất phạm vi nền tảng — ghi nhật ký | SA | FR-14 | SCR-08 |
+| EP-04-03 | `POST` | `/api/v1/admin/auth/forgot-password` | Gửi liên kết đặt lại mật khẩu — nền tảng | PUBLIC | FR-16 | SCR-03 |
+| EP-04-04 | `POST` | `/api/v1/admin/auth/reset-password/verify` | Kiểm mã đặt lại trước khi hiện biểu mẫu — nền tảng | PUBLIC | FR-16 | SCR-04 |
+| EP-04-05 | `POST` | `/api/v1/admin/auth/reset-password` | Đặt mật khẩu mới bằng mã dùng một lần — nền tảng | PUBLIC | FR-16 | SCR-04 |
+| EP-04-06 | `POST` | `/api/v1/admin/auth/change-password` | Đổi mật khẩu của chính mình — nền tảng | SA ⚙ SELF | FR-15 | SCR-05 |
+| EP-04-07 | `GET` | `/api/v1/admin/me` | Danh tính phiên nền tảng cho khung ứng dụng | SA ⚙ SELF | FR-12 | SCR-08 |
+| EP-04-08 | `GET` | `/api/v1/auth/tenants/{code}/login-info` | Nhận diện doanh nghiệp cho màn đăng nhập — không lộ trạng thái | PUBLIC | FR-13, FR-27 | SCR-02 |
+| EP-04-09 | `POST` | `/api/v1/auth/tenants/{code}/login` | Đăng nhập tenant và xác lập ngữ cảnh | PUBLIC | FR-13, FR-18, FR-03 | SCR-02 |
+| EP-04-10 | `POST` | `/api/v1/auth/logout` | Đăng xuất tenant — ghi nhật ký | AUTH ⚙ SELF | FR-14 | SCR-08 |
+| EP-04-11 | `POST` | `/api/v1/auth/tenants/{code}/forgot-password` | Gửi liên kết đặt lại mật khẩu — tenant | PUBLIC | FR-16 | SCR-03 |
+| EP-04-12 | `POST` | `/api/v1/auth/tenants/{code}/reset-password/verify` | Kiểm mã đặt lại trước khi hiện biểu mẫu — tenant | PUBLIC | FR-16 | SCR-04 |
+| EP-04-13 | `POST` | `/api/v1/auth/tenants/{code}/reset-password` | Đặt mật khẩu mới bằng mã dùng một lần — tenant | PUBLIC | FR-16 | SCR-04 |
+| EP-04-14 | `POST` | `/api/v1/auth/change-password` | Đổi mật khẩu của chính mình, gồm biến thể ép đổi lần đầu | AUTH ⚙ SELF | FR-15 | SCR-05 |
+| EP-04-15 | `GET` | `/api/v1/auth/me` | Danh tính, tập quyền, mô-đun của gói và nhận diện — dựng menu | AUTH ⚙ SELF | FR-28, FR-75, FR-27, FR-78 | SCR-08, SCR-09, SCR-05 |
+| EP-04-16 | `GET` | `/api/v1/auth/profile` | Hồ sơ cá nhân | AUTH ⚙ SELF | FR-17 | SCR-06 |
+| EP-04-17 | `PUT` | `/api/v1/auth/profile` | Sửa điện thoại, giới tính, ngày sinh, ngôn ngữ | AUTH ⚙ SELF | FR-17, FR-78 | SCR-06 |
+| EP-04-18 | `PUT` | `/api/v1/auth/profile/avatar` | Tải ảnh đại diện | AUTH ⚙ SELF | FR-17 | SCR-06 |
+| EP-04-19 | `DELETE` | `/api/v1/auth/profile/avatar` | Xoá ảnh đại diện | AUTH ⚙ SELF | FR-17 | SCR-06 |
+| EP-04-20 | `PUT` | `/api/v1/auth/profile/language` | Đổi ngôn ngữ giao diện và thư — áp dụng ngay | AUTH ⚙ SELF | FR-78 | SCR-08, SCR-06 |
+| EP-04-21 | `POST` | `/api/v1/auth/profile/privacy-notice-ack` | Ghi nhận đã đọc thông báo xử lý dữ liệu cá nhân | AUTH ⚙ SELF | — | SCR-06 |
 
 ### MOD-07 · Workflow — 20 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-07-01 | `GET` | `/api/t/workflows` | Danh sách quy trình kèm số mẫu đơn tham chiếu | `WORKFLOW_VIEW` hoặc `FORM_EDIT` | FR-36, FR-40 | SCR-45, SCR-41 |
-| EP-07-02 | `GET` | `/api/t/workflows/{id}` | Một quy trình kèm bước và điều kiện | `WORKFLOW_VIEW` | FR-36, FR-37 | SCR-46, SCR-47, SCR-48 |
-| EP-07-03 | `POST` | `/api/t/workflows` | Tạo quy trình nháp | `WORKFLOW_EDIT` | FR-36 | SCR-45 |
-| EP-07-04 | `PUT` | `/api/t/workflows/{id}` | Sửa tên, mô tả quy trình | `WORKFLOW_EDIT` | FR-36 | SCR-46 |
-| EP-07-05 | `DELETE` | `/api/t/workflows/{id}` | Xoá quy trình nháp chưa được mẫu đơn nào gán | `WORKFLOW_EDIT` | FR-36 | SCR-45 |
-| EP-07-06 | `POST` | `/api/t/workflows/{id}/duplicate` | Nhân bản quy trình kèm bước, điều kiện, luật chọn | `WORKFLOW_EDIT` | FR-36 | SCR-45 |
-| EP-07-07 | `POST` | `/api/t/workflows/{id}/archive` | Lưu trữ quy trình đã xuất bản | `WORKFLOW_EDIT` | FR-36 | SCR-45 |
-| EP-07-08 | `GET` | `/api/t/workflows/{id}/forms` | Mẫu đơn đang gán quy trình này | `WORKFLOW_VIEW` hoặc `FORM_VIEW` | FR-36, FR-40 | SCR-45 |
-| EP-07-09 | `GET` | `/api/t/workflows/{id}/validation` | Chạy 7 mục kiểm tra hợp lệ trước khi xuất bản | `WORKFLOW_EDIT` hoặc `WORKFLOW_PUBLISH` | FR-42 | SCR-46-M1 |
-| EP-07-10 | `POST` | `/api/t/workflows/{id}/publish` | Xuất bản quy trình | `WORKFLOW_PUBLISH` | FR-42 | SCR-46-M1 |
-| EP-07-11 | `GET` | `/api/t/workflows/{id}/diagram` | Mô hình hiển thị cho sơ đồ tự sinh — chỉ xem | `WORKFLOW_VIEW` | FR-41 | SCR-49, SCR-41 |
-| EP-07-12 | `POST` | `/api/t/workflows/{id}/steps` | Thêm bước | `WORKFLOW_EDIT` | FR-37, FR-39 | SCR-47, SCR-46 |
-| EP-07-13 | `PUT` | `/api/t/workflows/{id}/steps/{stepId}` | Sửa bước — loại, cách xác định nhóm ứng viên, dự phòng, thời hạn | `WORKFLOW_EDIT` | FR-37, FR-39 | SCR-47 |
-| EP-07-14 | `DELETE` | `/api/t/workflows/{id}/steps/{stepId}` | Xoá bước và điều kiện của nó | `WORKFLOW_EDIT` | FR-37 | SCR-46 |
-| EP-07-15 | `PUT` | `/api/t/workflows/{id}/steps/order` | Đổi thứ tự bước | `WORKFLOW_EDIT` | FR-37 | SCR-46 |
-| EP-07-16 | `PUT` | `/api/t/workflows/{id}/steps/{stepId}/assignment-rule` | Chọn luật chọn trong nhóm ứng viên (FR-39 chiều 2) | `ASSIGNMENT_RULE_EDIT` | FR-39 | SCR-47 |
-| EP-07-17 | `POST` | `/api/t/workflows/{id}/steps/candidates-preview` | Xem trước nhóm ứng viên cho cấu hình đang soạn | `WORKFLOW_EDIT` | FR-39 | SCR-47 |
-| EP-07-18 | `GET` | `/api/t/workflows/{id}/condition-fields` | Trường dùng được trong điều kiện — từ các mẫu đơn gán quy trình | `WORKFLOW_EDIT` | FR-38 | SCR-48 |
-| EP-07-19 | `PUT` | `/api/t/workflows/{id}/steps/{stepId}/conditions` | Ghi lại toàn bộ điều kiện áp dụng của một bước | `WORKFLOW_EDIT` | FR-38 | SCR-48 |
-| EP-07-20 | `POST` | `/api/t/workflows/{id}/steps/{stepId}/conditions/evaluate` | Thử điều kiện với giá trị mẫu — đúng thuật toán 02 §5.1 | `WORKFLOW_EDIT` | FR-38 | SCR-48 |
+| EP-07-01 | `GET` | `/api/v1/workflows` | Danh sách quy trình kèm số mẫu đơn tham chiếu | `WORKFLOW_VIEW` hoặc `FORM_EDIT` | FR-36, FR-40 | SCR-45, SCR-41 |
+| EP-07-02 | `GET` | `/api/v1/workflows/{id}` | Một quy trình kèm bước và điều kiện | `WORKFLOW_VIEW` | FR-36, FR-37 | SCR-46, SCR-47, SCR-48 |
+| EP-07-03 | `POST` | `/api/v1/workflows` | Tạo quy trình nháp | `WORKFLOW_EDIT` | FR-36 | SCR-45 |
+| EP-07-04 | `PUT` | `/api/v1/workflows/{id}` | Sửa tên, mô tả quy trình | `WORKFLOW_EDIT` | FR-36 | SCR-46 |
+| EP-07-05 | `DELETE` | `/api/v1/workflows/{id}` | Xoá quy trình nháp chưa được mẫu đơn nào gán | `WORKFLOW_EDIT` | FR-36 | SCR-45 |
+| EP-07-06 | `POST` | `/api/v1/workflows/{id}/duplicate` | Nhân bản quy trình kèm bước, điều kiện, luật chọn | `WORKFLOW_EDIT` | FR-36 | SCR-45 |
+| EP-07-07 | `POST` | `/api/v1/workflows/{id}/archive` | Lưu trữ quy trình đã xuất bản | `WORKFLOW_EDIT` | FR-36 | SCR-45 |
+| EP-07-08 | `GET` | `/api/v1/workflows/{id}/forms` | Mẫu đơn đang gán quy trình này | `WORKFLOW_VIEW` hoặc `FORM_VIEW` | FR-36, FR-40 | SCR-45 |
+| EP-07-09 | `GET` | `/api/v1/workflows/{id}/validation` | Chạy 7 mục kiểm tra hợp lệ trước khi xuất bản | `WORKFLOW_EDIT` hoặc `WORKFLOW_PUBLISH` | FR-42 | SCR-46-M1 |
+| EP-07-10 | `POST` | `/api/v1/workflows/{id}/publish` | Xuất bản quy trình | `WORKFLOW_PUBLISH` | FR-42 | SCR-46-M1 |
+| EP-07-11 | `GET` | `/api/v1/workflows/{id}/diagram` | Mô hình hiển thị cho sơ đồ tự sinh — chỉ xem | `WORKFLOW_VIEW` | FR-41 | SCR-49, SCR-41 |
+| EP-07-12 | `POST` | `/api/v1/workflows/{id}/steps` | Thêm bước | `WORKFLOW_EDIT` | FR-37, FR-39 | SCR-47, SCR-46 |
+| EP-07-13 | `PUT` | `/api/v1/workflows/{id}/steps/{stepId}` | Sửa bước — loại, cách xác định nhóm ứng viên, dự phòng, thời hạn | `WORKFLOW_EDIT` | FR-37, FR-39 | SCR-47 |
+| EP-07-14 | `DELETE` | `/api/v1/workflows/{id}/steps/{stepId}` | Xoá bước và điều kiện của nó | `WORKFLOW_EDIT` | FR-37 | SCR-46 |
+| EP-07-15 | `PUT` | `/api/v1/workflows/{id}/steps/order` | Đổi thứ tự bước | `WORKFLOW_EDIT` | FR-37 | SCR-46 |
+| EP-07-16 | `PUT` | `/api/v1/workflows/{id}/steps/{stepId}/assignment-rule` | Chọn luật chọn trong nhóm ứng viên (FR-39 chiều 2) | `ASSIGNMENT_RULE_EDIT` | FR-39 | SCR-47 |
+| EP-07-17 | `POST` | `/api/v1/workflows/{id}/steps/candidates-preview` | Xem trước nhóm ứng viên cho cấu hình đang soạn | `WORKFLOW_EDIT` | FR-39 | SCR-47 |
+| EP-07-18 | `GET` | `/api/v1/workflows/{id}/condition-fields` | Trường dùng được trong điều kiện — từ các mẫu đơn gán quy trình | `WORKFLOW_EDIT` | FR-38 | SCR-48 |
+| EP-07-19 | `PUT` | `/api/v1/workflows/{id}/steps/{stepId}/conditions` | Ghi lại toàn bộ điều kiện áp dụng của một bước | `WORKFLOW_EDIT` | FR-38 | SCR-48 |
+| EP-07-20 | `POST` | `/api/v1/workflows/{id}/steps/{stepId}/conditions/evaluate` | Thử điều kiện với giá trị mẫu — đúng thuật toán 02 §5.1 | `WORKFLOW_EDIT` | FR-38 | SCR-48 |
 
 ### MOD-06 · FormTemplate — 19 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-06-01 | `GET` | `/api/t/form-categories` | Danh mục lĩnh vực | `CATEGORY_EDIT` hoặc `FORM_VIEW` | FR-29 | SCR-39, SCR-40, SCR-41, SCR-51 |
-| EP-06-02 | `POST` | `/api/t/form-categories` | Thêm lĩnh vực | `CATEGORY_EDIT` | FR-29 | SCR-39 |
-| EP-06-03 | `PUT` | `/api/t/form-categories/{id}` | Sửa lĩnh vực | `CATEGORY_EDIT` | FR-29 | SCR-39 |
-| EP-06-04 | `PUT` | `/api/t/form-categories/order` | Đổi thứ tự lĩnh vực | `CATEGORY_EDIT` | FR-29 | SCR-39 |
-| EP-06-05 | `DELETE` | `/api/t/form-categories/{id}` | Xoá lĩnh vực không còn mẫu đơn | `CATEGORY_EDIT` | FR-29 | SCR-39 |
-| EP-06-06 | `GET` | `/api/t/forms` | Danh sách mẫu đơn — lọc lĩnh vực, trạng thái, phiên bản | `FORM_VIEW` | FR-30 | SCR-40 |
-| EP-06-07 | `GET` | `/api/t/forms/{id}` | Một bản ghi phiên bản mẫu đơn kèm trường và ràng buộc | `FORM_VIEW` | FR-30, FR-33 | SCR-41, SCR-42, SCR-43, SCR-44 |
-| EP-06-08 | `POST` | `/api/t/forms` | Tạo mẫu đơn nháp | `FORM_CREATE` | FR-30 | SCR-41 |
-| EP-06-09 | `PUT` | `/api/t/forms/{id}` | Sửa thông tin chung và gán quy trình | `FORM_EDIT` | FR-30, FR-40 | SCR-41 |
-| EP-06-10 | `DELETE` | `/api/t/forms/{id}` | Xoá mẫu đơn nháp chưa có đơn tham chiếu | `FORM_EDIT` | FR-30 | SCR-40 |
-| EP-06-11 | `GET` | `/api/t/forms/{id}/workflow-check` | Đối chiếu điều kiện của quy trình định gán với trường của mẫu đơn | `FORM_EDIT` | FR-40 | SCR-41 |
-| EP-06-12 | `PUT` | `/api/t/forms/{id}/fields` | Ghi bố cục: toàn bộ trường và ràng buộc | `FORM_EDIT` | FR-31, FR-32 | SCR-42, SCR-42-M1 |
-| EP-06-13 | `GET` | `/api/t/forms/{id}/fields/{fieldKey}/references` | Điều kiện quy trình đang tham chiếu một trường | `FORM_EDIT` | FR-31 | SCR-42-M2, SCR-42 |
-| EP-06-14 | `GET` | `/api/t/forms/{id}/publish-check` | Năm điều kiện xuất bản — trả danh sách đạt, chưa đạt | `FORM_PUBLISH` | FR-34 | SCR-40-M1 |
-| EP-06-15 | `POST` | `/api/t/forms/{id}/publish` | Xuất bản — sinh phiên bản mới nếu cấu trúc đổi | `FORM_PUBLISH` | FR-34, FR-35, FR-74 | SCR-40-M1 |
-| EP-06-16 | `POST` | `/api/t/forms/{id}/archive` | Thu hồi mẫu đơn — đơn đang chạy vẫn chạy | `FORM_ARCHIVE` | FR-34 | SCR-40-M2 |
-| EP-06-17 | `POST` | `/api/t/forms/{id}/duplicate` | Nhân bản mẫu đơn thành bản nháp mới | `FORM_CREATE` | FR-34 | SCR-40-M3 |
-| EP-06-18 | `GET` | `/api/t/forms/{id}/versions` | Các phiên bản cùng mã mẫu đơn kèm số đơn neo vào | `FORM_VIEW` · lọc theo `TICKET_VIEW_ALL` | FR-35 | SCR-44 |
-| EP-06-19 | `POST` | `/api/t/forms/{id}/restore-version` | Chép cấu trúc một phiên bản cũ thành bản nháp mới | `FORM_EDIT` | FR-35 | SCR-44 |
+| EP-06-01 | `GET` | `/api/v1/forms/categories` | Danh mục lĩnh vực | `CATEGORY_EDIT` hoặc `FORM_VIEW` | FR-29 | SCR-39, SCR-40, SCR-41, SCR-51 |
+| EP-06-02 | `POST` | `/api/v1/forms/categories` | Thêm lĩnh vực | `CATEGORY_EDIT` | FR-29 | SCR-39 |
+| EP-06-03 | `PUT` | `/api/v1/forms/categories/{id}` | Sửa lĩnh vực | `CATEGORY_EDIT` | FR-29 | SCR-39 |
+| EP-06-04 | `PUT` | `/api/v1/forms/categories/order` | Đổi thứ tự lĩnh vực | `CATEGORY_EDIT` | FR-29 | SCR-39 |
+| EP-06-05 | `DELETE` | `/api/v1/forms/categories/{id}` | Xoá lĩnh vực không còn mẫu đơn | `CATEGORY_EDIT` | FR-29 | SCR-39 |
+| EP-06-06 | `GET` | `/api/v1/forms` | Danh sách mẫu đơn — lọc lĩnh vực, trạng thái, phiên bản | `FORM_VIEW` | FR-30 | SCR-40 |
+| EP-06-07 | `GET` | `/api/v1/forms/{id}` | Một bản ghi phiên bản mẫu đơn kèm trường và ràng buộc | `FORM_VIEW` | FR-30, FR-33 | SCR-41, SCR-42, SCR-43, SCR-44 |
+| EP-06-08 | `POST` | `/api/v1/forms` | Tạo mẫu đơn nháp | `FORM_CREATE` | FR-30 | SCR-41 |
+| EP-06-09 | `PUT` | `/api/v1/forms/{id}` | Sửa thông tin chung và gán quy trình | `FORM_EDIT` | FR-30, FR-40 | SCR-41 |
+| EP-06-10 | `DELETE` | `/api/v1/forms/{id}` | Xoá mẫu đơn nháp chưa có đơn tham chiếu | `FORM_EDIT` | FR-30 | SCR-40 |
+| EP-06-11 | `GET` | `/api/v1/forms/{id}/workflow-check` | Đối chiếu điều kiện của quy trình định gán với trường của mẫu đơn | `FORM_EDIT` | FR-40 | SCR-41 |
+| EP-06-12 | `PUT` | `/api/v1/forms/{id}/fields` | Ghi bố cục: toàn bộ trường và ràng buộc | `FORM_EDIT` | FR-31, FR-32 | SCR-42, SCR-42-M1 |
+| EP-06-13 | `GET` | `/api/v1/forms/{id}/fields/{fieldKey}/references` | Điều kiện quy trình đang tham chiếu một trường | `FORM_EDIT` | FR-31 | SCR-42-M2, SCR-42 |
+| EP-06-14 | `GET` | `/api/v1/forms/{id}/publish-check` | Năm điều kiện xuất bản — trả danh sách đạt, chưa đạt | `FORM_PUBLISH` | FR-34 | SCR-40-M1 |
+| EP-06-15 | `POST` | `/api/v1/forms/{id}/publish` | Xuất bản — sinh phiên bản mới nếu cấu trúc đổi | `FORM_PUBLISH` | FR-34, FR-35, FR-74 | SCR-40-M1 |
+| EP-06-16 | `POST` | `/api/v1/forms/{id}/archive` | Thu hồi mẫu đơn — đơn đang chạy vẫn chạy | `FORM_ARCHIVE` | FR-34 | SCR-40-M2 |
+| EP-06-17 | `POST` | `/api/v1/forms/{id}/duplicate` | Nhân bản mẫu đơn thành bản nháp mới | `FORM_CREATE` | FR-34 | SCR-40-M3 |
+| EP-06-18 | `GET` | `/api/v1/forms/{id}/versions` | Các phiên bản cùng mã mẫu đơn kèm số đơn neo vào | `FORM_VIEW` · lọc theo `TICKET_VIEW_ALL` | FR-35 | SCR-44 |
+| EP-06-19 | `POST` | `/api/v1/forms/{id}/restore-version` | Chép cấu trúc một phiên bản cũ thành bản nháp mới | `FORM_EDIT` | FR-35 | SCR-44 |
 
 ### MOD-08 · Ticket — 46 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-08-01 | `GET` | `/api/t/tickets/form-catalog` | Mẫu đơn người dùng được gửi — phiên bản đã xuất bản mới nhất | `TICKET_CREATE` | FR-43, FR-29 | SCR-51 |
-| EP-08-02 | `GET` | `/api/t/tickets/form-catalog/{formId}` | Cấu trúc mẫu đơn để soạn — trường và ràng buộc | `TICKET_CREATE` | FR-43 | SCR-52 |
-| EP-08-03 | `POST` | `/api/t/tickets` | Lưu nháp đơn mới — không kiểm ràng buộc đầy đủ | `TICKET_CREATE` | FR-43 | SCR-52 |
-| EP-08-04 | `PUT` | `/api/t/tickets/{id}` | Sửa nháp, hoặc lưu nháp khi đang hiệu chỉnh | `TICKET_CREATE` ⚙ OWNER | FR-43, FR-53 | SCR-52, SCR-55 |
-| EP-08-05 | `DELETE` | `/api/t/tickets/{id}` | Xoá đơn nháp | `TICKET_CREATE` ⚙ OWNER | FR-43 | SCR-52 |
-| EP-08-06 | `POST` | `/api/t/tickets/path-preview` | Xem trước các bước sẽ sinh với dữ liệu đang nhập — không ghi | `TICKET_CREATE` | FR-45 | SCR-52, SCR-55 |
-| EP-08-07 | `POST` | `/api/t/tickets/{id}/submit` | Gửi đơn — mã đơn, danh sách bước, phân công bước đầu | `TICKET_CREATE` ⚙ OWNER | FR-44, FR-45, FR-46, FR-74 | SCR-52 |
-| EP-08-08 | `GET` | `/api/t/tickets` | Toàn bộ đơn trong tenant | `TICKET_VIEW_ALL` | FR-48, FR-61 | SCR-53, SCR-40, SCR-44 |
-| EP-08-09 | `GET` | `/api/t/tickets/mine` | Đơn tôi gửi, kể cả nháp | `TICKET_VIEW_OWN` ⚙ OWNER | FR-48 | SCR-53, SCR-29, SCR-51 |
-| EP-08-10 | `GET` | `/api/t/tickets/assigned` | Việc chờ tôi xử lý | AUTH ⚙ ASSIGNEE | FR-48, FR-61 | SCR-53, SCR-29 |
-| EP-08-11 | `GET` | `/api/t/tickets/related` | Đơn liên quan tới tôi — tôi gửi hoặc từng xử lý | AUTH ⚙ VIEWER | FR-48 | SCR-53, SCR-57, SCR-60 |
-| EP-08-12 | `GET` | `/api/t/tickets/department` | Đơn của đơn vị tôi phụ trách | `TICKET_VIEW_DEPT` ⚙ DEPT_MANAGER | FR-48 | SCR-53, SCR-29, SCR-59 |
-| EP-08-13 | `GET` | `/api/t/tickets/export` | Xuất danh sách đơn đúng tab và bộ lọc | `REPORT_EXPORT` · lọc theo `TICKET_VIEW_OWN`, `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-67, FR-48 | SCR-53 |
-| EP-08-14 | `GET` | `/api/t/tickets/{id}` | Chi tiết đơn — dữ liệu, bước, tệp, hành động được phép | `TICKET_VIEW_OWN` hoặc `TICKET_VIEW_DEPT` hoặc `TICKET_VIEW_ALL` hoặc `TICKET_APPROVE` hoặc `TICKET_PROCESS` ⚙ VIEWER | FR-49 | SCR-54, SCR-55, SCR-58 |
-| EP-08-15 | `GET` | `/api/t/tickets/{id}/timeline` | Dòng thời gian theo vòng nộp | `TICKET_VIEW_OWN` hoặc `TICKET_VIEW_DEPT` hoặc `TICKET_VIEW_ALL` hoặc `TICKET_APPROVE` hoặc `TICKET_PROCESS` ⚙ VIEWER | FR-49 | SCR-54 |
-| EP-08-16 | `POST` | `/api/t/tickets/{id}/approve` | Duyệt hoặc hoàn tất bước, chuyển bước kế | `TICKET_APPROVE` hoặc `TICKET_PROCESS` ⚙ ASSIGNEE | FR-50, FR-51, FR-46 | SCR-54-M1, SCR-53 |
-| EP-08-17 | `POST` | `/api/t/tickets/{id}/reject` | Từ chối — kết thúc đơn ngay | `TICKET_APPROVE` ⚙ ASSIGNEE | FR-50, FR-51 | SCR-54-M2 |
-| EP-08-18 | `POST` | `/api/t/tickets/{id}/request-revision` | Yêu cầu hiệu chỉnh — lần thứ 4 tự chuyển Bị từ chối | `TICKET_APPROVE` ⚙ ASSIGNEE | FR-50, FR-53 | SCR-54-M3 |
-| EP-08-19 | `GET` | `/api/t/tickets/{id}/forward-candidates` | Người nhận chuyển tiếp thoả cả ba ràng buộc | `TICKET_FORWARD` ⚙ ASSIGNEE | FR-52 | SCR-54-M4 |
-| EP-08-20 | `POST` | `/api/t/tickets/{id}/forward` | Chuyển tiếp hoặc trình cấp trên — chèn bước mới | `TICKET_FORWARD` ⚙ ASSIGNEE | FR-52 | SCR-54-M4 |
-| EP-08-21 | `GET` | `/api/t/tickets/{id}/reassign-candidates` | Người nhận ghi đè — trong đơn vị mình phụ trách, kèm số việc đang tồn | `TICKET_REASSIGN` ⚙ HOLDER_MANAGER | FR-54, FR-55 | SCR-54-M5, SCR-56-M1 |
-| EP-08-22 | `POST` | `/api/t/tickets/{id}/reassign` | Ghi đè người xử lý | `TICKET_REASSIGN` ⚙ HOLDER_MANAGER | FR-54 | SCR-54-M5 |
-| EP-08-23 | `POST` | `/api/t/tickets/{id}/recall` | Thu hồi đơn chưa bước nào được xử lý | `TICKET_CREATE` ⚙ OWNER | FR-47 | SCR-54-M6 |
-| EP-08-24 | `POST` | `/api/t/tickets/{id}/cancel-requests` | Đề nghị huỷ đơn đã qua ít nhất một bước | `TICKET_CANCEL` ⚙ OWNER | FR-58 | SCR-54-M7 |
-| EP-08-25 | `GET` | `/api/t/tickets/{id}/transfer-candidates` | Người trong cùng đơn vị để đề xuất nhận việc | AUTH ⚙ ASSIGNEE | FR-55 | SCR-54-M8 |
-| EP-08-26 | `POST` | `/api/t/tickets/{id}/transfer-requests` | Xin chuyển việc được giao | AUTH ⚙ ASSIGNEE | FR-55 | SCR-54-M8 |
-| EP-08-27 | `POST` | `/api/t/tickets/{id}/resubmit` | Gửi lại sau hiệu chỉnh — quay đúng bước đã yêu cầu | `TICKET_CREATE` ⚙ OWNER | FR-53, FR-45, FR-46 | SCR-55 |
-| EP-08-28 | `GET` | `/api/t/tickets/queue` | Hàng đợi việc chung tôi thuộc nhóm ứng viên | `TICKET_PROCESS` ⚙ CANDIDATE | FR-39, FR-46 | SCR-58 |
-| EP-08-29 | `POST` | `/api/t/tickets/{id}/claim` | Nhận việc từ hàng đợi chung — khoá dòng | `TICKET_PROCESS` ⚙ CANDIDATE | FR-46, FR-39 | SCR-58, SCR-54 |
-| EP-08-30 | `POST` | `/api/t/tickets/{id}/release` | Trả việc về hàng đợi khi chưa xử lý | `TICKET_PROCESS` ⚙ ASSIGNEE | FR-46 | SCR-58, SCR-54 |
-| EP-08-31 | `GET` | `/api/t/transfer-requests` | Đề nghị chuyển việc chờ tôi quyết định | `TICKET_REASSIGN` ⚙ DEPT_MANAGER | FR-55 | SCR-56, SCR-29 |
-| EP-08-32 | `POST` | `/api/t/transfer-requests/{id}/approve` | Chấp thuận chuyển việc — một giao dịch | `TICKET_REASSIGN` ⚙ DEPT_MANAGER | FR-55 | SCR-56-M1 |
-| EP-08-33 | `POST` | `/api/t/transfer-requests/{id}/reject` | Từ chối đề nghị chuyển việc kèm lý do | `TICKET_REASSIGN` ⚙ DEPT_MANAGER | FR-55 | SCR-56-M2 |
-| EP-08-34 | `GET` | `/api/t/cancel-requests` | Đề nghị huỷ đơn chờ tôi quyết định | `TICKET_CANCEL` ⚙ HOLDER | FR-58 | SCR-56, SCR-29 |
-| EP-08-35 | `POST` | `/api/t/cancel-requests/{id}/approve` | Chấp thuận huỷ đơn — các bước còn lại bỏ qua | `TICKET_CANCEL` ⚙ HOLDER | FR-58 | SCR-56-M1 |
-| EP-08-36 | `POST` | `/api/t/cancel-requests/{id}/reject` | Từ chối đề nghị huỷ kèm lý do — đơn chạy tiếp | `TICKET_CANCEL` ⚙ HOLDER | FR-58 | SCR-56-M2 |
-| EP-08-37 | `GET` | `/api/t/delegations` | Uỷ quyền tôi đã khai | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
-| EP-08-38 | `GET` | `/api/t/delegations/candidates` | Người được uỷ quyền khả dĩ | `DELEGATION_MANAGE` | FR-56 | SCR-57 |
-| EP-08-39 | `POST` | `/api/t/delegations` | Khai uỷ quyền — chặn tự uỷ quyền, chồng lấn, vòng | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
-| EP-08-40 | `PUT` | `/api/t/delegations/{id}` | Sửa uỷ quyền sắp tới hoặc đang hiệu lực | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
-| EP-08-41 | `POST` | `/api/t/delegations/{id}/cancel` | Huỷ sớm uỷ quyền đang hiệu lực | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
-| EP-08-42 | `DELETE` | `/api/t/delegations/{id}` | Xoá uỷ quyền sắp tới chưa phát sinh bước | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
-| EP-08-43 | `POST` | `/api/t/tickets/{id}/attachments` | Đính kèm tệp — kiểm đuôi, kiểu thật, dung lượng, hạn mức | `TICKET_CREATE` ⚙ OWNER | FR-57, FR-74 | SCR-52, SCR-54, SCR-55 |
-| EP-08-44 | `GET` | `/api/t/tickets/{id}/attachments/{attachmentId}` | Tải tệp đính kèm qua điểm cuối có kiểm quyền | `TICKET_VIEW_OWN` hoặc `TICKET_VIEW_DEPT` hoặc `TICKET_VIEW_ALL` hoặc `TICKET_APPROVE` hoặc `TICKET_PROCESS` ⚙ VIEWER | FR-57 | SCR-54 |
-| EP-08-45 | `DELETE` | `/api/t/tickets/{id}/attachments/{attachmentId}` | Gỡ tệp khi đơn còn nháp, đang hiệu chỉnh hoặc đã thu hồi | `TICKET_CREATE` ⚙ OWNER | FR-57 | SCR-52, SCR-54, SCR-55 |
-| EP-08-46 | `POST` | `/api/t/tickets/{id}/cancel` | Người gửi tự huỷ đơn đang chờ hiệu chỉnh | `TICKET_CREATE` ⚙ OWNER | FR-53 | SCR-55 |
+| EP-08-01 | `GET` | `/api/v1/tickets/form-catalog` | Mẫu đơn người dùng được gửi — phiên bản đã xuất bản mới nhất | `TICKET_CREATE` | FR-43, FR-29 | SCR-51 |
+| EP-08-02 | `GET` | `/api/v1/tickets/form-catalog/{formId}` | Cấu trúc mẫu đơn để soạn — trường và ràng buộc | `TICKET_CREATE` | FR-43 | SCR-52 |
+| EP-08-03 | `POST` | `/api/v1/tickets` | Lưu nháp đơn mới — không kiểm ràng buộc đầy đủ | `TICKET_CREATE` | FR-43 | SCR-52 |
+| EP-08-04 | `PUT` | `/api/v1/tickets/{id}` | Sửa nháp, hoặc lưu nháp khi đang hiệu chỉnh | `TICKET_CREATE` ⚙ OWNER | FR-43, FR-53 | SCR-52, SCR-55 |
+| EP-08-05 | `DELETE` | `/api/v1/tickets/{id}` | Xoá đơn nháp | `TICKET_CREATE` ⚙ OWNER | FR-43 | SCR-52 |
+| EP-08-06 | `POST` | `/api/v1/tickets/path-preview` | Xem trước các bước sẽ sinh với dữ liệu đang nhập — không ghi | `TICKET_CREATE` | FR-45 | SCR-52, SCR-55 |
+| EP-08-07 | `POST` | `/api/v1/tickets/{id}/submit` | Gửi đơn — mã đơn, danh sách bước, phân công bước đầu | `TICKET_CREATE` ⚙ OWNER | FR-44, FR-45, FR-46, FR-74 | SCR-52 |
+| EP-08-08 | `GET` | `/api/v1/tickets` | Toàn bộ đơn trong tenant | `TICKET_VIEW_ALL` | FR-48, FR-61 | SCR-53, SCR-40, SCR-44 |
+| EP-08-09 | `GET` | `/api/v1/tickets/mine` | Đơn tôi gửi, kể cả nháp | `TICKET_VIEW_OWN` ⚙ OWNER | FR-48 | SCR-53, SCR-29, SCR-51 |
+| EP-08-10 | `GET` | `/api/v1/tickets/assigned` | Việc chờ tôi xử lý | AUTH ⚙ ASSIGNEE | FR-48, FR-61 | SCR-53, SCR-29 |
+| EP-08-11 | `GET` | `/api/v1/tickets/related` | Đơn liên quan tới tôi — tôi gửi hoặc từng xử lý | AUTH ⚙ VIEWER | FR-48 | SCR-53, SCR-57, SCR-60 |
+| EP-08-12 | `GET` | `/api/v1/tickets/department` | Đơn của đơn vị tôi phụ trách | `TICKET_VIEW_DEPT` ⚙ DEPT_MANAGER | FR-48 | SCR-53, SCR-29, SCR-59 |
+| EP-08-13 | `GET` | `/api/v1/tickets/export` | Xuất danh sách đơn đúng tab và bộ lọc | `REPORT_EXPORT` · lọc theo `TICKET_VIEW_OWN`, `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-67, FR-48 | SCR-53 |
+| EP-08-14 | `GET` | `/api/v1/tickets/{id}` | Chi tiết đơn — dữ liệu, bước, tệp, hành động được phép | `TICKET_VIEW_OWN` hoặc `TICKET_VIEW_DEPT` hoặc `TICKET_VIEW_ALL` hoặc `TICKET_APPROVE` hoặc `TICKET_PROCESS` ⚙ VIEWER | FR-49 | SCR-54, SCR-55, SCR-58 |
+| EP-08-15 | `GET` | `/api/v1/tickets/{id}/timeline` | Dòng thời gian theo vòng nộp | `TICKET_VIEW_OWN` hoặc `TICKET_VIEW_DEPT` hoặc `TICKET_VIEW_ALL` hoặc `TICKET_APPROVE` hoặc `TICKET_PROCESS` ⚙ VIEWER | FR-49 | SCR-54 |
+| EP-08-16 | `POST` | `/api/v1/tickets/{id}/approve` | Duyệt hoặc hoàn tất bước, chuyển bước kế | `TICKET_APPROVE` hoặc `TICKET_PROCESS` ⚙ ASSIGNEE | FR-50, FR-51, FR-46 | SCR-54-M1, SCR-53 |
+| EP-08-17 | `POST` | `/api/v1/tickets/{id}/reject` | Từ chối — kết thúc đơn ngay | `TICKET_APPROVE` ⚙ ASSIGNEE | FR-50, FR-51 | SCR-54-M2 |
+| EP-08-18 | `POST` | `/api/v1/tickets/{id}/request-revision` | Yêu cầu hiệu chỉnh — lần thứ 4 tự chuyển Bị từ chối | `TICKET_APPROVE` ⚙ ASSIGNEE | FR-50, FR-53 | SCR-54-M3 |
+| EP-08-19 | `GET` | `/api/v1/tickets/{id}/forward-candidates` | Người nhận chuyển tiếp thoả cả ba ràng buộc | `TICKET_FORWARD` ⚙ ASSIGNEE | FR-52 | SCR-54-M4 |
+| EP-08-20 | `POST` | `/api/v1/tickets/{id}/forward` | Chuyển tiếp hoặc trình cấp trên — chèn bước mới | `TICKET_FORWARD` ⚙ ASSIGNEE | FR-52 | SCR-54-M4 |
+| EP-08-21 | `GET` | `/api/v1/tickets/{id}/reassign-candidates` | Người nhận ghi đè — trong đơn vị mình phụ trách, kèm số việc đang tồn | `TICKET_REASSIGN` ⚙ HOLDER_MANAGER | FR-54, FR-55 | SCR-54-M5, SCR-56-M1 |
+| EP-08-22 | `POST` | `/api/v1/tickets/{id}/reassign` | Ghi đè người xử lý | `TICKET_REASSIGN` ⚙ HOLDER_MANAGER | FR-54 | SCR-54-M5 |
+| EP-08-23 | `POST` | `/api/v1/tickets/{id}/recall` | Thu hồi đơn chưa bước nào được xử lý | `TICKET_CREATE` ⚙ OWNER | FR-47 | SCR-54-M6 |
+| EP-08-24 | `POST` | `/api/v1/tickets/{id}/cancel-requests` | Đề nghị huỷ đơn đã qua ít nhất một bước | `TICKET_CANCEL` ⚙ OWNER | FR-58 | SCR-54-M7 |
+| EP-08-25 | `GET` | `/api/v1/tickets/{id}/transfer-candidates` | Người trong cùng đơn vị để đề xuất nhận việc | AUTH ⚙ ASSIGNEE | FR-55 | SCR-54-M8 |
+| EP-08-26 | `POST` | `/api/v1/tickets/{id}/transfer-requests` | Xin chuyển việc được giao | AUTH ⚙ ASSIGNEE | FR-55 | SCR-54-M8 |
+| EP-08-27 | `POST` | `/api/v1/tickets/{id}/resubmit` | Gửi lại sau hiệu chỉnh — quay đúng bước đã yêu cầu | `TICKET_CREATE` ⚙ OWNER | FR-53, FR-45, FR-46 | SCR-55 |
+| EP-08-28 | `GET` | `/api/v1/tickets/queue` | Hàng đợi việc chung tôi thuộc nhóm ứng viên | `TICKET_PROCESS` ⚙ CANDIDATE | FR-39, FR-46 | SCR-58 |
+| EP-08-29 | `POST` | `/api/v1/tickets/{id}/claim` | Nhận việc từ hàng đợi chung — khoá dòng | `TICKET_PROCESS` ⚙ CANDIDATE | FR-46, FR-39 | SCR-58, SCR-54 |
+| EP-08-30 | `POST` | `/api/v1/tickets/{id}/release` | Trả việc về hàng đợi khi chưa xử lý | `TICKET_PROCESS` ⚙ ASSIGNEE | FR-46 | SCR-58, SCR-54 |
+| EP-08-31 | `GET` | `/api/v1/tickets/transfer-requests` | Đề nghị chuyển việc chờ tôi quyết định | `TICKET_REASSIGN` ⚙ DEPT_MANAGER | FR-55 | SCR-56, SCR-29 |
+| EP-08-32 | `POST` | `/api/v1/tickets/transfer-requests/{id}/approve` | Chấp thuận chuyển việc — một giao dịch | `TICKET_REASSIGN` ⚙ DEPT_MANAGER | FR-55 | SCR-56-M1 |
+| EP-08-33 | `POST` | `/api/v1/tickets/transfer-requests/{id}/reject` | Từ chối đề nghị chuyển việc kèm lý do | `TICKET_REASSIGN` ⚙ DEPT_MANAGER | FR-55 | SCR-56-M2 |
+| EP-08-34 | `GET` | `/api/v1/tickets/cancel-requests` | Đề nghị huỷ đơn chờ tôi quyết định | `TICKET_CANCEL` ⚙ HOLDER | FR-58 | SCR-56, SCR-29 |
+| EP-08-35 | `POST` | `/api/v1/tickets/cancel-requests/{id}/approve` | Chấp thuận huỷ đơn — các bước còn lại bỏ qua | `TICKET_CANCEL` ⚙ HOLDER | FR-58 | SCR-56-M1 |
+| EP-08-36 | `POST` | `/api/v1/tickets/cancel-requests/{id}/reject` | Từ chối đề nghị huỷ kèm lý do — đơn chạy tiếp | `TICKET_CANCEL` ⚙ HOLDER | FR-58 | SCR-56-M2 |
+| EP-08-37 | `GET` | `/api/v1/tickets/delegations` | Uỷ quyền tôi đã khai | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
+| EP-08-38 | `GET` | `/api/v1/tickets/delegations/candidates` | Người được uỷ quyền khả dĩ | `DELEGATION_MANAGE` | FR-56 | SCR-57 |
+| EP-08-39 | `POST` | `/api/v1/tickets/delegations` | Khai uỷ quyền — chặn tự uỷ quyền, chồng lấn, vòng | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
+| EP-08-40 | `PUT` | `/api/v1/tickets/delegations/{id}` | Sửa uỷ quyền sắp tới hoặc đang hiệu lực | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
+| EP-08-41 | `POST` | `/api/v1/tickets/delegations/{id}/cancel` | Huỷ sớm uỷ quyền đang hiệu lực | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
+| EP-08-42 | `DELETE` | `/api/v1/tickets/delegations/{id}` | Xoá uỷ quyền sắp tới chưa phát sinh bước | `DELEGATION_MANAGE` ⚙ SELF | FR-56 | SCR-57 |
+| EP-08-43 | `POST` | `/api/v1/tickets/{id}/attachments` | Đính kèm tệp — kiểm đuôi, kiểu thật, dung lượng, hạn mức | `TICKET_CREATE` ⚙ OWNER | FR-57, FR-74 | SCR-52, SCR-54, SCR-55 |
+| EP-08-44 | `GET` | `/api/v1/tickets/{id}/attachments/{attachmentId}` | Tải tệp đính kèm qua điểm cuối có kiểm quyền | `TICKET_VIEW_OWN` hoặc `TICKET_VIEW_DEPT` hoặc `TICKET_VIEW_ALL` hoặc `TICKET_APPROVE` hoặc `TICKET_PROCESS` ⚙ VIEWER | FR-57 | SCR-54 |
+| EP-08-45 | `DELETE` | `/api/v1/tickets/{id}/attachments/{attachmentId}` | Gỡ tệp khi đơn còn nháp, đang hiệu chỉnh hoặc đã thu hồi | `TICKET_CREATE` ⚙ OWNER | FR-57 | SCR-52, SCR-54, SCR-55 |
+| EP-08-46 | `POST` | `/api/v1/tickets/{id}/cancel` | Người gửi tự huỷ đơn đang chờ hiệu chỉnh | `TICKET_CREATE` ⚙ OWNER | FR-53 | SCR-55 |
 
 ### MOD-10 · Report — 10 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-10-01 | `GET` | `/api/admin/dashboard` | Bảng điều khiển nền tảng | SA | FR-62, FR-07 | SCR-10 |
-| EP-10-02 | `GET` | `/api/admin/reports/revenue` | Báo cáo doanh thu — chỉ tính hoá đơn đã thu | SA | FR-65 | SCR-26 |
-| EP-10-03 | `GET` | `/api/admin/reports/revenue/export` | Xuất báo cáo doanh thu — 3 trang tính | SA | FR-67, FR-65 | SCR-26 |
-| EP-10-04 | `GET` | `/api/admin/reports/growth` | Báo cáo tăng trưởng tenant | SA | FR-66 | SCR-27 |
-| EP-10-05 | `GET` | `/api/admin/reports/growth/export` | Xuất báo cáo tăng trưởng | SA | FR-67, FR-66 | SCR-27 |
-| EP-10-06 | `GET` | `/api/t/dashboard` | Bảng điều khiển tenant — khối cộng dồn theo quyền | AUTH · lọc theo `TICKET_VIEW_OWN`, `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL`, `REPORT_VIEW` | FR-62, FR-61 | SCR-29 |
-| EP-10-07 | `GET` | `/api/t/reports/tickets` | Báo cáo đơn theo đơn vị, lĩnh vực, trạng thái | `REPORT_VIEW` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-63 | SCR-59 |
-| EP-10-08 | `GET` | `/api/t/reports/tickets/export` | Xuất báo cáo đơn — 4 trang tính | `REPORT_EXPORT` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-67 | SCR-59 |
-| EP-10-09 | `GET` | `/api/t/reports/processing-time` | Báo cáo thời gian xử lý theo người và theo tổng thời gian đơn | `REPORT_VIEW` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-64 | SCR-60 |
-| EP-10-10 | `GET` | `/api/t/reports/processing-time/export` | Xuất báo cáo thời gian xử lý — 3 trang tính | `REPORT_EXPORT` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-67 | SCR-60 |
+| EP-10-01 | `GET` | `/api/v1/reports/admin/dashboard` | Bảng điều khiển nền tảng | SA | FR-62, FR-07 | SCR-10 |
+| EP-10-02 | `GET` | `/api/v1/reports/admin/revenue` | Báo cáo doanh thu — chỉ tính hoá đơn đã thu | SA | FR-65 | SCR-26 |
+| EP-10-03 | `GET` | `/api/v1/reports/admin/revenue/export` | Xuất báo cáo doanh thu — 3 trang tính | SA | FR-67, FR-65 | SCR-26 |
+| EP-10-04 | `GET` | `/api/v1/reports/admin/growth` | Báo cáo tăng trưởng tenant | SA | FR-66 | SCR-27 |
+| EP-10-05 | `GET` | `/api/v1/reports/admin/growth/export` | Xuất báo cáo tăng trưởng | SA | FR-67, FR-66 | SCR-27 |
+| EP-10-06 | `GET` | `/api/v1/reports/dashboard` | Bảng điều khiển tenant — khối cộng dồn theo quyền | AUTH · lọc theo `TICKET_VIEW_OWN`, `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL`, `REPORT_VIEW` | FR-62, FR-61 | SCR-29 |
+| EP-10-07 | `GET` | `/api/v1/reports/tickets` | Báo cáo đơn theo đơn vị, lĩnh vực, trạng thái | `REPORT_VIEW` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-63 | SCR-59 |
+| EP-10-08 | `GET` | `/api/v1/reports/tickets/export` | Xuất báo cáo đơn — 4 trang tính | `REPORT_EXPORT` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-67 | SCR-59 |
+| EP-10-09 | `GET` | `/api/v1/reports/processing-time` | Báo cáo thời gian xử lý theo người và theo tổng thời gian đơn | `REPORT_VIEW` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-64 | SCR-60 |
+| EP-10-10 | `GET` | `/api/v1/reports/processing-time/export` | Xuất báo cáo thời gian xử lý — 3 trang tính | `REPORT_EXPORT` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL` | FR-67 | SCR-60 |
 
 ### MOD-11 · Assistant — 19 điểm cuối
 
 | Mã | Phương thức | Đường dẫn | Mục đích | Quyền | FR | SCR |
 |---|---|---|---|---|---|---|
-| EP-11-01 | `GET` | `/api/t/knowledge/documents` | Kho tài liệu tri thức | `KNOWLEDGE_MANAGE` | FR-68 | SCR-61 |
-| EP-11-02 | `POST` | `/api/t/knowledge/documents` | Tải lên và đánh chỉ mục vào collection của đúng tenant | `KNOWLEDGE_MANAGE` | FR-68, FR-69, FR-74 | SCR-62, SCR-61 |
-| EP-11-03 | `GET` | `/api/t/knowledge/documents/{id}` | Một tài liệu kèm phạm vi và trạng thái | `KNOWLEDGE_MANAGE` | FR-68, FR-69 | SCR-62 |
-| EP-11-04 | `PUT` | `/api/t/knowledge/documents/{id}` | Sửa tên, mô tả tài liệu | `KNOWLEDGE_MANAGE` | FR-68 | SCR-62 |
-| EP-11-05 | `PUT` | `/api/t/knowledge/documents/{id}/scope` | Đổi phạm vi truy cập — hiệu lực ở câu hỏi kế tiếp | `KNOWLEDGE_MANAGE` | FR-69 | SCR-62 |
-| EP-11-06 | `PUT` | `/api/t/knowledge/documents/{id}/file` | Thay tệp và đánh chỉ mục lại | `KNOWLEDGE_MANAGE` | FR-68, FR-74 | SCR-61 |
-| EP-11-07 | `POST` | `/api/t/knowledge/documents/{id}/reindex` | Đánh chỉ mục lại tài liệu lỗi | `KNOWLEDGE_MANAGE` | FR-68 | SCR-61 |
-| EP-11-08 | `GET` | `/api/t/knowledge/documents/{id}/file` | Tải tệp gốc — cả khi mở trích dẫn nguồn | `KNOWLEDGE_MANAGE` hoặc `KNOWLEDGE_QUERY` ⚙ SCOPE_DOC | FR-68, FR-69, FR-71 | SCR-61, SCR-64 |
-| EP-11-09 | `DELETE` | `/api/t/knowledge/documents/{id}` | Xoá tài liệu và gỡ khỏi kho véc-tơ | `KNOWLEDGE_MANAGE` | FR-68 | SCR-61 |
-| EP-11-10 | `GET` | `/api/t/ai/config` | Trạng thái khoá mô hình ngôn ngữ — chỉ hiện dạng che | `KNOWLEDGE_MANAGE` | FR-70 | SCR-63 |
-| EP-11-11 | `PUT` | `/api/t/ai/config` | Lưu khoá riêng của tenant, mã hoá AES-256-GCM | `KNOWLEDGE_MANAGE` | FR-70 | SCR-63 |
-| EP-11-12 | `DELETE` | `/api/t/ai/config` | Gỡ khoá riêng, quay về khoá nền tảng | `KNOWLEDGE_MANAGE` | FR-70 | SCR-63 |
-| EP-11-13 | `POST` | `/api/t/ai/config/test` | Kiểm khoá bằng một yêu cầu thử | `KNOWLEDGE_MANAGE` | FR-70 | SCR-63 |
-| EP-11-14 | `GET` | `/api/t/ai/sessions` | Các phiên hỏi đáp của chính mình | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71 | SCR-64 |
-| EP-11-15 | `POST` | `/api/t/ai/sessions` | Tạo phiên hỏi đáp mới | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71 | SCR-64 |
-| EP-11-16 | `DELETE` | `/api/t/ai/sessions/{id}` | Xoá một phiên và tin nhắn của nó | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71 | SCR-64 |
-| EP-11-17 | `GET` | `/api/t/ai/sessions/{id}/messages` | Tin nhắn của một phiên | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71, FR-73 | SCR-64 |
-| EP-11-18 | `POST` | `/api/t/ai/sessions/{id}/messages` | Hỏi trợ lý — danh tính từ phiên, 4 hàm tra cứu chỉ đọc | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71, FR-72, FR-74 | SCR-64 |
-| EP-11-19 | `PUT` | `/api/t/ai/messages/{id}/rating` | Đánh giá câu trả lời | `KNOWLEDGE_QUERY` ⚙ SELF | FR-73 | SCR-64 |
+| EP-11-01 | `GET` | `/api/v1/assistant/knowledge/documents` | Kho tài liệu tri thức | `KNOWLEDGE_MANAGE` | FR-68 | SCR-61 |
+| EP-11-02 | `POST` | `/api/v1/assistant/knowledge/documents` | Tải lên và đánh chỉ mục vào collection của đúng tenant | `KNOWLEDGE_MANAGE` | FR-68, FR-69, FR-74 | SCR-62, SCR-61 |
+| EP-11-03 | `GET` | `/api/v1/assistant/knowledge/documents/{id}` | Một tài liệu kèm phạm vi và trạng thái | `KNOWLEDGE_MANAGE` | FR-68, FR-69 | SCR-62 |
+| EP-11-04 | `PUT` | `/api/v1/assistant/knowledge/documents/{id}` | Sửa tên, mô tả tài liệu | `KNOWLEDGE_MANAGE` | FR-68 | SCR-62 |
+| EP-11-05 | `PUT` | `/api/v1/assistant/knowledge/documents/{id}/scope` | Đổi phạm vi truy cập — hiệu lực ở câu hỏi kế tiếp | `KNOWLEDGE_MANAGE` | FR-69 | SCR-62 |
+| EP-11-06 | `PUT` | `/api/v1/assistant/knowledge/documents/{id}/file` | Thay tệp và đánh chỉ mục lại | `KNOWLEDGE_MANAGE` | FR-68, FR-74 | SCR-61 |
+| EP-11-07 | `POST` | `/api/v1/assistant/knowledge/documents/{id}/reindex` | Đánh chỉ mục lại tài liệu lỗi | `KNOWLEDGE_MANAGE` | FR-68 | SCR-61 |
+| EP-11-08 | `GET` | `/api/v1/assistant/knowledge/documents/{id}/file` | Tải tệp gốc — cả khi mở trích dẫn nguồn | `KNOWLEDGE_MANAGE` hoặc `KNOWLEDGE_QUERY` ⚙ SCOPE_DOC | FR-68, FR-69, FR-71 | SCR-61, SCR-64 |
+| EP-11-09 | `DELETE` | `/api/v1/assistant/knowledge/documents/{id}` | Xoá tài liệu và gỡ khỏi kho véc-tơ | `KNOWLEDGE_MANAGE` | FR-68 | SCR-61 |
+| EP-11-10 | `GET` | `/api/v1/assistant/config` | Trạng thái khoá mô hình ngôn ngữ — chỉ hiện dạng che | `KNOWLEDGE_MANAGE` | FR-70 | SCR-63 |
+| EP-11-11 | `PUT` | `/api/v1/assistant/config` | Lưu khoá riêng của tenant, mã hoá AES-256-GCM | `KNOWLEDGE_MANAGE` | FR-70 | SCR-63 |
+| EP-11-12 | `DELETE` | `/api/v1/assistant/config` | Gỡ khoá riêng, quay về khoá nền tảng | `KNOWLEDGE_MANAGE` | FR-70 | SCR-63 |
+| EP-11-13 | `POST` | `/api/v1/assistant/config/test` | Kiểm khoá bằng một yêu cầu thử | `KNOWLEDGE_MANAGE` | FR-70 | SCR-63 |
+| EP-11-14 | `GET` | `/api/v1/assistant/sessions` | Các phiên hỏi đáp của chính mình | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71 | SCR-64 |
+| EP-11-15 | `POST` | `/api/v1/assistant/sessions` | Tạo phiên hỏi đáp mới | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71 | SCR-64 |
+| EP-11-16 | `DELETE` | `/api/v1/assistant/sessions/{id}` | Xoá một phiên và tin nhắn của nó | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71 | SCR-64 |
+| EP-11-17 | `GET` | `/api/v1/assistant/sessions/{id}/messages` | Tin nhắn của một phiên | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71, FR-73 | SCR-64 |
+| EP-11-18 | `POST` | `/api/v1/assistant/sessions/{id}/messages` | Hỏi trợ lý — danh tính từ phiên, 4 hàm tra cứu chỉ đọc | `KNOWLEDGE_QUERY` ⚙ SELF | FR-71, FR-72, FR-74 | SCR-64 |
+| EP-11-19 | `PUT` | `/api/v1/assistant/messages/{id}/rating` | Đánh giá câu trả lời | `KNOWLEDGE_QUERY` ⚙ SELF | FR-73 | SCR-64 |
 
 ## 2.3. Ghi chú thiết kế đường dẫn
 
 - **IPN của cổng thanh toán dùng `GET`**, tham số trên chuỗi truy vấn — tài liệu tích hợp của VNPay quy định *"Phương thức: GET"*; khai `POST` thì cổng gọi vào sẽ nhận 405 (§7.9).
-- **Lập hoá đơn ở `POST /api/admin/invoices`**, không lồng dưới tenant: hoá đơn lập từ `SCR-17-M1`, nơi chọn doanh nghiệp ngay trong hộp thoại.
+- **Lập hoá đơn ở `POST /api/v1/admin/invoices`**, không lồng dưới tenant: hoá đơn lập từ `SCR-17-M1`, nơi chọn doanh nghiệp ngay trong hộp thoại.
 - **Bước quy trình có năm điểm cuối theo bước** thay vì ghi cả danh sách: `SCR-47` lưu từng bước, `SCR-46` đổi thứ tự, `SCR-48` lưu điều kiện của một bước; luật chọn tách riêng ở `EP-07-16` — một điểm cuối một quyền.
 - **Danh sách đơn có bốn điểm cuối** `/mine`, `/assigned`, `/related`, `/department` — bốn tab và bốn phạm vi xem của `SCR-53`, **mỗi phạm vi một quyền** (`BR-58`).
 - **Xuất báo cáo có hai điểm cuối**, mỗi cái nhận đúng bộ lọc của báo cáo tương ứng (`FR-67` kịch bản 1).
-- **Câu hỏi trợ lý thuộc một phiên**: `POST /api/t/ai/sessions/{id}/messages` (`chat_sessions`).
+- **Câu hỏi trợ lý thuộc một phiên**: `POST /api/v1/assistant/sessions/{id}/messages` (`chat_sessions`).
 - **Đánh giá câu trả lời dùng `PUT`** — ghi đè được, gọi lại cho cùng kết quả.
 - **Đăng xuất có điểm cuối riêng** (`EP-04-02`, `EP-04-10`): `FR-14` kịch bản 2 đòi bản ghi nhật ký đăng xuất, nên trình duyệt vừa xoá mã thông báo vừa gọi máy chủ.
 
@@ -603,7 +626,7 @@ MOD-01 là cơ chế, không phải nghiệp vụ: nó không sở hữu bảng 
 | ③ Sửa mã trên địa chỉ | Mã trên đường dẫn **bị bỏ qua** khi đã có mã thông báo | `EP-01-03` |
 | ④ Trùng tên giữa hai tenant | Cùng mã đơn vị, cùng tên đăng nhập ở hai tenant **cùng tồn tại, không xung đột** | `EP-01-05` |
 
-## EP-01-01 · `GET /api/t/system/isolation-check` — vùng dữ liệu đang phục vụ phiên
+## EP-01-01 · `GET /api/v1/tenancy/isolation-check` — vùng dữ liệu đang phục vụ phiên
 
 **Điều kiện.** Giữ vai trò hệ thống của chính tenant trong mã thông báo (`02` SCR-28 mục a). Không phụ thuộc gói dịch vụ.
 
@@ -627,7 +650,7 @@ MOD-01 là cơ chế, không phải nghiệp vụ: nó không sở hữu bảng 
 }
 ```
 
-## EP-01-02 · `GET /api/t/system/isolation-check/probe` — thử đọc định danh của tenant khác
+## EP-01-02 · `GET /api/v1/tenancy/isolation-check/probe` — thử đọc định danh của tenant khác
 
 | Tham số | Kiểu | Ràng buộc |
 |---|---|---|
@@ -654,7 +677,7 @@ MOD-01 là cơ chế, không phải nghiệp vụ: nó không sở hữu bảng 
 
 Định danh tình cờ tồn tại trong chính tenant này → `found: true`, kèm `ownTenant: true` và tóm tắt đối tượng — giao diện ghi *"Định danh này thuộc chính doanh nghiệp của bạn"*. `otherDatabasesTouched` là số đếm thật: `TenantDataSourceRegistry` ghi nhận bể nào được xin kết nối trong yêu cầu này.
 
-## EP-01-03 · `GET /api/t/{code}/system/isolation-check` — mã tenant trên đường dẫn bị bỏ qua
+## EP-01-03 · `GET /api/v1/tenancy/{code}/isolation-check` — mã tenant trên đường dẫn bị bỏ qua
 
 **Vì sao đường dẫn có `{code}`.** Để trình diễn `BR-16` phải có một yêu cầu **thật sự mang mã tenant khác trên đường dẫn** đi qua `TenantResolver`. Bộ phân giải xét ba mức *mã thông báo → tên miền con → đường dẫn* (`04` §4.3); có mã thông báo thì mức thứ ba không bao giờ được xét. Điểm cuối này chỉ **trả lại** `{code}` để giao diện đặt cạnh mã trong mã thông báo — **không dùng nó cho việc gì khác**. Phép kiểm 4 ghi nhận đây là đường dẫn phạm vi tenant duy nhất có `{code}` mà vẫn nhận mã thông báo.
 
@@ -673,11 +696,11 @@ MOD-01 là cơ chế, không phải nghiệp vụ: nó không sở hữu bảng 
 }
 ```
 
-## EP-01-04 · `GET /api/admin/isolation/pools` — bể kết nối tenant đang mở
+## EP-01-04 · `GET /api/v1/admin/isolation/pools` — bể kết nối tenant đang mở
 
 Đọc `TenantDataSourceRegistry` — không truy vấn cơ sở dữ liệu nào. Mỗi dòng: `tenantCode`, `activeConnections`, `idleConnections`, `maxConnections` (luôn 3 — `RB-06`), `lastUsedAt`, `evictAfter` (mốc bị thu hồi nếu vẫn nhàn rỗi — 30 phút, `NFR-06`). Cách trình diễn ở `04` §4.7: mở màn này **trước và sau** khi tenant thứ hai đăng nhập — một bể mới xuất hiện, đúng cơ chế dựng lười. Cùng dữ liệu với chỉ báo `tenantPools` của `EP-01-06` khi gọi bằng tài khoản SA.
 
-## EP-01-05 · `GET /api/admin/isolation/name-collision` — trùng tên giữa các tenant
+## EP-01-05 · `GET /api/v1/admin/isolation/name-collision` — trùng tên giữa các tenant
 
 | Tham số | Kiểu | Ràng buộc |
 |---|---|---|
@@ -720,7 +743,7 @@ Bốn điểm cuối, **chỉ đọc và đánh dấu đã đọc** — mọi d�
 
 # 7. MOD-03 PLATFORM — QUẢN TRỊ NỀN TẢNG VÀ THANH TOÁN
 
-Ranh giới MOD-03 trùng ranh giới Master DB (`05` §2). Năm mươi sáu điểm cuối chia ba nhóm đường dẫn: `/api/admin/**` cho System Admin, `/api/t/billing/**` cho Tenant Admin **xem** hợp đồng và hoá đơn của chính mình (`02` §11.2 nhóm A — *"chỉ xem, không tạo, không sửa, không huỷ"*), và `/api/payment/**` công khai cho trang thanh toán. Mọi điểm cuối `/api/admin/**` chỉ cần tài khoản SA đang hoạt động; hệ phân quyền 38 mã của tenant **không áp** ở đây (`BR-13`, `01` Phụ lục A.1 *"Phạm vi nền tảng — kiểm soát bằng tài khoản System Admin"*).
+Ranh giới MOD-03 trùng ranh giới Master DB (`05` §2). Năm mươi sáu điểm cuối chia ba nhóm đường dẫn: `/api/v1/admin/**` cho System Admin, `/api/v1/billing/**` cho Tenant Admin **xem** hợp đồng và hoá đơn của chính mình (`02` §11.2 nhóm A — *"chỉ xem, không tạo, không sửa, không huỷ"*), và `/api/v1/payment/**` công khai cho trang thanh toán. Mọi điểm cuối `/api/v1/admin/**` chỉ cần tài khoản SA đang hoạt động; hệ phân quyền 38 mã của tenant **không áp** ở đây (`BR-13`, `01` Phụ lục A.1 *"Phạm vi nền tảng — kiểm soát bằng tài khoản System Admin"*).
 
 ## 7.1. Gói dịch vụ — `SCR-11`, `SCR-12`
 
@@ -771,7 +794,7 @@ Thêm từ `02` SCR-12 mục d: `packageCode` 2–30 ký tự `^[A-Z0-9_]+$`, **
 
 **Không có điểm cuối xoá cứng tenant**: `BR-02` cấm xoá cứng tenant và `06` §8.1 không có thao tác xoá `tenants`.
 
-### EP-03-10 · `POST /api/admin/tenants` — khởi tạo doanh nghiệp, cấp phát vùng dữ liệu lúc chạy
+### EP-03-10 · `POST /api/v1/admin/tenants` — khởi tạo doanh nghiệp, cấp phát vùng dữ liệu lúc chạy
 
 **Đây là điểm cuối minh hoạ trọng tâm học thuật số một**: một yêu cầu HTTP tạo ra một cơ sở dữ liệu mới, không cần khởi động lại ứng dụng (`NFR-48`). Sơ đồ tuần tự ở `04` §6.2.2.
 
@@ -809,7 +832,7 @@ Ngày hiệu lực ở tương lai (`02` UC-A02 A2): khởi tạo vẫn chạy n
 ```json
 {
   "success": true,
-  "data": { "id": 7, "tenantCode": "anphat", "status": "PENDING", "progressUrl": "/api/admin/tenants/7/provisioning" },
+  "data": { "id": 7, "tenantCode": "anphat", "status": "PENDING", "progressUrl": "/api/v1/admin/tenants/7/provisioning" },
   "meta": null,
   "error": null
 }
@@ -821,7 +844,7 @@ Ngày hiệu lực ở tương lai (`02` UC-A02 A2): khởi tạo vẫn chạy n
 | 422 | `MSG-62` | Không còn gói nào đang bán |
 | — | `MSG-64` | Lỗi ở bước con: **không trả qua điểm cuối này** vì nó đã trả `202`; `EP-03-13` báo `FAILED` kèm thông điệp |
 
-### EP-03-16 · `PATCH /api/admin/tenants/{id}/status` — tạm khoá, mở khoá, chấm dứt
+### EP-03-16 · `PATCH /api/v1/admin/tenants/{id}/status` — tạm khoá, mở khoá, chấm dứt
 
 | Trường | Kiểu | Bắt buộc | Ràng buộc |
 |---|---|:---:|---|
@@ -831,7 +854,7 @@ Ngày hiệu lực ở tương lai (`02` UC-A02 A2): khởi tạo vẫn chạy n
 
 Chỉ nhận ba chuyển tiếp có thật của máy trạng thái tenant (`02` §4.1, `06` §5.1): `ACTIVE → SUSPENDED` (`TENANT_SUSPEND`), `SUSPENDED → ACTIVE` (`TENANT_RESUME`), `ACTIVE`/`SUSPENDED`/`EXPIRED → TERMINATED` (`TENANT_TERMINATE`, ghi `terminated_at` — gốc tính 90 ngày). Chuyển tiếp khác → **409 `MSG-34`**. **Hiệu lực ở yêu cầu kế tiếp** của mọi người dùng tenant đó, vì `TenantFilter` kiểm trạng thái **ở mỗi yêu cầu** (`04` §6.1.2) — đây là thứ bù cho việc mã thông báo không thu hồi được.
 
-### EP-03-17 · `DELETE /api/admin/tenants/{id}/data` — xoá vùng dữ liệu đã chấm dứt
+### EP-03-17 · `DELETE /api/v1/admin/tenants/{id}/data` — xoá vùng dữ liệu đã chấm dứt
 
 | Trường | Kiểu | Bắt buộc | Ràng buộc |
 |---|---|:---:|---|
@@ -848,7 +871,7 @@ Chỉ nhận ba chuyển tiếp có thật của máy trạng thái tenant (`02`
 | **EP-03-22** | `packageId` | `{ "fits": false, "exceeded": [ { "limit": "maxUsers", "used": 40, "newLimit": 20 } ] }` — rỗng thì đổi được ngay; khác rỗng thì giao diện mở `SCR-16-M1` | — |
 | **EP-03-23** | — | Gói nhỏ nhất còn bán đáp ứng đủ sáu mức đang dùng, hoặc `null` — giao diện hiện `MSG-69` | — |
 
-### EP-03-21 · `POST /api/admin/tenants/{id}/subscriptions` — tạo kỳ hợp đồng mới
+### EP-03-21 · `POST /api/v1/admin/tenants/{id}/subscriptions` — tạo kỳ hợp đồng mới
 
 | Trường | Kiểu | Bắt buộc | Ràng buộc |
 |---|---|:---:|---|
@@ -883,7 +906,7 @@ Ghi `system_audit_logs` `PACKAGE_CHANGE`. **Lỗi:** 400 `MSG-66` khoảng ngày
 
 **`EP-03-30` là đối soát thủ công của `02` UC-A05 E4.** Có `txnRef` thì máy chủ **hỏi lại cổng** trạng thái giao dịch đó (API truy vấn giao dịch của VNPay, thời hạn chờ 5 giây) và ghi câu trả lời vào `raw_response`; dù cổng trả gì, việc đánh dấu đã thu vẫn là **quyết định có chủ đích của SA kèm ghi chú bắt buộc** (`02` SCR-18). Cùng một giao dịch: hoá đơn `PAID`, giao dịch `SUSPICIOUS`/`INITIATED` → `SUCCESS` (`06` §5.4), đẩy `tenants.expire_date` đúng một chu kỳ, `EXPIRED` → `ACTIVE`, ghi `PAYMENT_RECONCILE`.
 
-### EP-03-25 · `POST /api/admin/invoices` — lập hoá đơn cho một kỳ hợp đồng
+### EP-03-25 · `POST /api/v1/admin/invoices` — lập hoá đơn cho một kỳ hợp đồng
 
 | Trường | Kiểu JSON | Bắt buộc | Ràng buộc | Cột |
 |---|---|:---:|---|---|
@@ -911,11 +934,11 @@ Ghi `system_audit_logs` `PACKAGE_CHANGE`. **Lỗi:** 400 `MSG-66` khoảng ngày
 | **EP-03-39** | — | Tệp `.sql.gz` | 422 `MSG-56` — tệp đã bị dọn theo chính sách giữ 7 bản (`NFR-41`) |
 | **EP-03-40** | `multipart`, phần `file` — `.sql` hoặc `.zip`, ≤ 2 GB | `{ "uploadId": "…", "tenantCodeInFile": "anphat", "backedUpAt": "…", "schemaVersion": "V2", "matchesTarget": true }`. Tệp giữ tạm 30 phút | 400 `MSG-54` sai định dạng · 422 `MSG-55` mã tenant trong tệp khác tenant đích |
 
-### EP-03-35 · `POST /api/admin/schema/upgrades` — nâng cấp cấu trúc hàng loạt, lỗi không lan
+### EP-03-35 · `POST /api/v1/admin/schema/upgrades` — nâng cấp cấu trúc hàng loạt, lỗi không lan
 
 `{ "tenantIds": [3, 5, 7] }` — một phần tử là *chạy lại một tenant lỗi* (`02` SCR-22). Trả **`202`** với `{ "runCode": "…" }` — UUID gom các dòng của lần chạy (`06` §3.2.9). Chạy **tuần tự từng tenant, mỗi tenant một ngữ cảnh riêng, bắt lỗi riêng**: ghi dòng `tenant_schema_upgrades` `RUNNING` → `SchemaMigrationService.migrate` của MOD-01 → `SUCCESS` cập nhật `tenants.schema_version`, hoặc `FAILED` ghi `failed_script`, `error_message` và **giữ nguyên phiên bản cũ** (`BR-06`, `NFR-24`). Chạy lại luôn **thêm dòng mới**, không sửa dòng lỗi cũ. Ghi một dòng `SCHEMA_UPGRADE` cho cả lần chạy. Tenant không ở `ACTIVE`/`SUSPENDED`/`EXPIRED` → bỏ qua và ghi vào kết quả, không chặn các tenant khác.
 
-### EP-03-41 · `POST /api/admin/tenants/{id}/restore` — phục hồi, xác nhận hai bước
+### EP-03-41 · `POST /api/v1/admin/tenants/{id}/restore` — phục hồi, xác nhận hai bước
 
 | Trường | Kiểu | Bắt buộc | Ràng buộc |
 |---|---|:---:|---|
@@ -954,17 +977,17 @@ Ba điểm cuối **phạm vi tenant, chỉ đọc Master**, lọc cứng `tenan
 
 ## 7.8. Thanh toán công khai — `SCR-19`, `SCR-20`
 
-**Liên kết thanh toán có chữ ký.** Dạng `…/pay/{invoiceNo}?exp={epoch}&sig={chữ ký}` — `sig` = HMAC-SHA256 trên `invoiceNo|exp` bằng khoá bí mật ở biến môi trường (`NFR-15`); `exp` = `due_date` + 30 ngày. Sai chữ ký, quá hạn, hoặc số hoá đơn không có → **404 `MSG-32`** giống hệt nhau: `02` SCR-19 đòi *"không nêu hoá đơn có tồn tại hay không"*. Nhóm `/api/payment/**` **không có `TenantContext`** — mọi thứ ở Master.
+**Liên kết thanh toán có chữ ký.** Dạng `…/pay/{invoiceNo}?exp={epoch}&sig={chữ ký}` — `sig` = HMAC-SHA256 trên `invoiceNo|exp` bằng khoá bí mật ở biến môi trường (`NFR-15`); `exp` = `due_date` + 30 ngày. Sai chữ ký, quá hạn, hoặc số hoá đơn không có → **404 `MSG-32`** giống hệt nhau: `02` SCR-19 đòi *"không nêu hoá đơn có tồn tại hay không"*. Nhóm `/api/v1/payment/**` **không có `TenantContext`** — mọi thứ ở Master.
 
 | Mã | Tham số / thân | Phản hồi | Lỗi riêng |
 |---|---|---|---|
 | **EP-03-53** | `exp`, `sig` | `invoiceNo`, `tenantName`, `packageName`, kỳ, `amount`, `dueDate`, `status`. **Chỉ một hoá đơn**, không đi tiếp vào đâu (`04` §6.2.8). Đã `PAID` → vẫn 200, giao diện chuyển `SCR-20` biến thể đã thanh toán | 422 `MSG-68` hoá đơn đã huỷ |
 
-### EP-03-54 · `POST /api/payment/invoices/{invoiceNo}/create-url` — sinh địa chỉ sang cổng
+### EP-03-54 · `POST /api/v1/payment/invoices/{invoiceNo}/create-url` — sinh địa chỉ sang cổng
 
 Thân: `{ "exp": …, "sig": "…", "bankCode": "NCB" }` — `bankCode` tuỳ chọn. **Xử lý trong một giao dịch:** kiểm chữ ký liên kết → hoá đơn phải `PENDING` hoặc `FAILED` — **hoặc `PROCESSING` mà giao dịch `INITIATED` gần nhất đã quá `vnp_ExpireDate`** không có IPN: đóng giao dịch đó thành `FAILED` trong cùng giao dịch CSDL, để người bỏ dở ở trang cổng thanh toán lại được (`02` UC-A05 E5) → sinh `txn_ref` duy nhất → ghi `payment_transactions` `INITIATED` → hoá đơn `PROCESSING` → dựng tham số VNPay (`vnp_TxnRef`, `vnp_Amount` = số tiền × 100, `vnp_OrderInfo`, `vnp_ReturnUrl` trỏ trang `SCR-20`, `vnp_ExpireDate` = 15 phút) → sắp xếp theo tên rồi ký **HMAC-SHA512** (`04` §7.1). Trả `{ "paymentUrl": "https://sandbox.vnpayment.vn/…" }`; trình duyệt tự chuyển hướng. **Lỗi:** 422 `MSG-68` đã huỷ · 409 `MSG-34` đã thu, hoặc giao dịch trước còn trong thời hạn · 503 `MSG-53` không dựng được yêu cầu — hoá đơn **giữ nguyên** trạng thái cũ, cho thử lại.
 
-### EP-03-55 · `GET /api/payment/vnpay-return` — người dùng quay về
+### EP-03-55 · `GET /api/v1/payment/vnpay-return` — người dùng quay về
 
 Trình duyệt chuyển **nguyên chuỗi tham số `vnp_*`** mà cổng đưa về. Máy chủ kiểm chữ ký để chống giả, rồi **đọc trạng thái từ cơ sở dữ liệu theo `vnp_TxnRef`** — **tuyệt đối không ghi sổ theo tham số này**, vì người dùng sửa được thanh địa chỉ (`04` §6.2.8). Trả một trong ba biến thể của `SCR-20`:
 
@@ -981,7 +1004,7 @@ Trình duyệt chuyển **nguyên chuỗi tham số `vnp_*`** mà cổng đưa v
 
 ## 7.9. Cổng gọi ngược IPN
 
-### EP-03-56 · `GET /api/payment/vnpay-ipn` — nguồn chân lý duy nhất, chịu gọi lặp
+### EP-03-56 · `GET /api/v1/payment/vnpay-ipn` — nguồn chân lý duy nhất, chịu gọi lặp
 
 **Vì sao GET.** Tài liệu tích hợp của VNPay quy định máy chủ cổng gọi địa chỉ IPN bằng **GET, tham số trên chuỗi truy vấn**. Không cần mã thông báo; **chỉ tin chữ ký** HMAC-SHA512 trên các tham số `vnp_*` đã sắp xếp. Có giới hạn tần suất (§1.8).
 
@@ -1115,7 +1138,7 @@ Thêm từ `02` SCR-36: `username` 3–50 `^[a-zA-Z0-9._-]+$`, duy nhất **tron
 | **EP-05-28** | — | Đặt `locked_until = null`, `failed_login_attempts = 0` | — |
 | **EP-05-30** | `{ "reason": "…" }` 5–500 | `data: null`. **Xoá mềm**: `deleted_at`, `status = INACTIVE` — mọi đơn và nhật ký cũ vẫn hiện đúng tên (`BR-28`) | 422 `MSG-81` · 422 `MSG-83` đang là trưởng đơn vị |
 
-### EP-05-25 · `POST /api/t/users` — tạo tài khoản nhân viên
+### EP-05-25 · `POST /api/v1/users` — tạo tài khoản nhân viên
 
 **Xử lý trong một giao dịch:** `QuotaService.check(SỐ_NGƯỜI_DÙNG, 1)` **trước tiên** (`FR-74`, `02` §5.7) → kiểm trùng `username`, `email` → sinh mật khẩu ban đầu ngẫu nhiên, băm BCrypt → ghi `users` → ghi `user_roles` (vai trò chọn, hoặc mặc định theo chức danh) → ghi thông báo `ACCOUNT_CREATED` → ghi `USER_CREATE`. **Sau khi giao dịch xong** mới gửi `MAIL-07` bất đồng bộ kèm mật khẩu tạm, bằng `language` của người nhận (`BR-69`) — MOD-05 tự truyền địa chỉ và ngôn ngữ cho MOD-09 (`05` §2). Mật khẩu tạm **không bao giờ có trong phản hồi**.
 
@@ -1126,7 +1149,7 @@ Thêm từ `02` SCR-36: `username` 3–50 `^[a-zA-Z0-9._-]+$`, duy nhất **tron
 | 429 | `MSG-40` | Đã đạt hạn mức số người dùng — nêu hạn mức, số hiện tại, cách xử lý (`NT-22`) |
 | 400 | `MSG-61` | Trùng tên đăng nhập hoặc thư trong tenant |
 
-### EP-05-29 · `POST /api/t/users/{id}/reset-password` — đặt lại mật khẩu cho nhân viên
+### EP-05-29 · `POST /api/v1/users/{id}/reset-password` — đặt lại mật khẩu cho nhân viên
 
 | Trường | Kiểu | Bắt buộc | Ràng buộc |
 |---|---|:---:|---|
@@ -1136,7 +1159,7 @@ Thêm từ `02` SCR-36: `username` 3–50 `^[a-zA-Z0-9._-]+$`, duy nhất **tron
 
 Băm mật khẩu mới, đặt `failed_login_attempts = 0`, `locked_until = null`, ghi `USER_RESET_PASSWORD`, gửi `MAIL-07`. Phản hồi `{ "mailSent": true }` — **không trả lại mật khẩu**: ở chế độ `SPECIFIC` người quản trị đã tự gõ, giao diện hiện nó đúng một lần từ chính ô nhập (`02` SCR-36-M2). Lỗi: 400 `MSG-25` mật khẩu yếu.
 
-### EP-05-31 · `PUT /api/t/users/{id}/roles` — gán vai trò, kèm cách gán hàng loạt của `EP-05-32`
+### EP-05-31 · `PUT /api/v1/users/{id}/roles` — gán vai trò, kèm cách gán hàng loạt của `EP-05-32`
 
 Thân `{ "roleIds": [1, 4] }` — **ghi lại toàn bộ** vai trò của một người. `EP-05-32` nhận `{ "userIds": [..], "roleIds": [..], "mode": "ADD" }` với `mode` ∈ `ADD` *(thêm vào vai trò hiện có)* · `REPLACE` *(thay toàn bộ)* — gán hàng loạt từ `SCR-35`, **cả lô trong một giao dịch**: một người vi phạm thì không ai đổi.
 
@@ -1155,11 +1178,11 @@ Ghi `ROLE_CHANGE` kèm vai trò *trước → sau*; xoá bộ đệm quyền c�
 
 ## 8.6. Dữ liệu cá nhân — `SCR-36-M4`, `SCR-36-M5`
 
-### EP-05-33 · `GET /api/t/users/{id}/personal-data` — xuất dữ liệu cá nhân
+### EP-05-33 · `GET /api/v1/users/{id}/personal-data` — xuất dữ liệu cá nhân
 
 Tham số `format` ∈ `xlsx` · `json`. **`FR-79` gom dữ liệu của module khác qua cổng `PersonalDataContributorPort`** (`05` §3.3) — MOD-05 không truy vấn `tickets`: MOD-08 đóng góp đơn đã gửi và bước đã xử lý, MOD-09 thông báo, MOD-11 phiên hỏi đáp. `xlsx` trả tệp một trang tính mỗi nhóm; `json` trả cùng nội dung để **trình duyệt tự sinh PDF** khi người dùng chọn PDF ở `SCR-36-M4` (§1.10). Mỗi lần gọi ghi `USER_EXPORT_DATA` kèm người thực hiện và người bị xuất. Chỉ tiêu `NFR-45`: tệp về tay trong ≤ 5 thao tác từ danh sách nhân viên.
 
-### EP-05-34 · `POST /api/t/users/{id}/anonymize` — ẩn danh tại chỗ
+### EP-05-34 · `POST /api/v1/users/{id}/anonymize` — ẩn danh tại chỗ
 
 | Trường | Kiểu | Bắt buộc | Ràng buộc |
 |---|---|:---:|---|
@@ -1182,7 +1205,7 @@ Tham số `format` ∈ `xlsx` · `json`. **`FR-79` gom dữ liệu của module 
 
 Tệp bảng tính là **bề mặt tấn công** (`05` §2 MOD-05, `RR-15`): máy chủ **tắt giải thực thể ngoài**, đặt trần **500 dòng** và **2 MB**, trần tỷ lệ giải nén, và đọc bằng chế độ luồng của Apache POI.
 
-### EP-05-36 · `POST /api/t/users/import/preview` — đọc và kiểm, chưa ghi gì
+### EP-05-36 · `POST /api/v1/users/import/preview` — đọc và kiểm, chưa ghi gì
 
 `multipart`, phần `file`. Kiểm cấu trúc cột trước — sai thì **dừng, không xử lý dòng nào** (`FR-80` kịch bản 4). Sau đó kiểm **từng dòng** đúng ràng buộc của `EP-05-25`, cộng trùng lặp **ngay trong tệp**. Phản hồi:
 
@@ -1206,7 +1229,7 @@ Tệp bảng tính là **bề mặt tấn công** (`05` §2 MOD-05, `RR-15`): m�
 
 Giao diện thấy trước `validCount` 47 > `remaining` 38 và báo ngay, không đợi bước xác nhận. **Lỗi:** 400 `MSG-110` sai cấu trúc cột, chỉ rõ cột thiếu và thừa · 400 `MSG-111` quá 500 dòng hoặc quá 2 MB.
 
-### EP-05-37 · `POST /api/t/users/import` — xác nhận nhập
+### EP-05-37 · `POST /api/v1/users/import` — xác nhận nhập
 
 Gửi **lại chính tệp đó** — máy chủ không giữ trạng thái giữa hai bước, nên đọc và kiểm lại từ đầu. **Kiểm hạn mức cho cả lô trước khi tạo bất kỳ tài khoản nào** (`ADR-23`, `04` §6.1.1): số dòng hợp lệ vượt phần còn lại → **429 `MSG-112`, không tạo tài khoản nào** (`FR-80` kịch bản 3). Đủ hạn mức thì tạo mọi dòng hợp lệ trong **một giao dịch**, dòng lỗi bỏ qua; ghi **một** dòng `USER_IMPORT` tổng hợp kèm số dòng và tên tệp; gửi `MAIL-07` cho từng người **sau khi giao dịch xong**. Phản hồi `{ "created": 47, "skipped": 2, "mailFailed": 0 }`.
 
@@ -1242,7 +1265,7 @@ MOD-04 **sở hữu chính sách, không sở hữu danh tính** (`05` §2): c�
 
 ## 9.2. Phạm vi nền tảng — `SCR-01`, `SCR-03` → `SCR-05`, `SCR-08`
 
-### EP-04-01 · `POST /api/admin/auth/login` — đăng nhập nền tảng
+### EP-04-01 · `POST /api/v1/admin/auth/login` — đăng nhập nền tảng
 
 Thân `{ "username": "…", "password": "…" }` — `username` 3–50, `password` 8–100. Tra `system_admins` **ở Master**, không đụng Tenant DB nào. Thành công: đặt `failed_login_attempts = 0`, ghi `last_login_at`, ghi `system_audit_logs` `LOGIN`, trả mã thông báo **không có claim `tenant`**.
 
@@ -1275,7 +1298,7 @@ Thân `{ "username": "…", "password": "…" }` — `username` 3–50, `passwor
 | **EP-04-06** | `{ "currentPassword": "…", "newPassword": "…", "confirmPassword": "…" }` | `MSG-24`; ghi `system_audit_logs` | 400 `MSG-27` sai mật khẩu hiện tại — không tiết lộ mật khẩu đúng · `MSG-25` · `MSG-26` |
 | **EP-04-07** | — | `{ "id", "username", "fullName", "email", "scope": "PLATFORM", "mustChangePassword" }` cho khung ứng dụng. `mustChangePassword = true` → chuyển `SCR-05` biến thể bắt buộc, và mọi điểm cuối nền tảng khác trả 403 `MSG-30` cho tới khi đổi — cùng cách với `EP-04-14`. **Ngôn ngữ của System Admin chỉ lưu ở trình duyệt** — `system_admins` không có cột ngôn ngữ; thư gửi SA dùng tiếng Việt — giới hạn đã biết, chưa có nhu cầu thêm cột | — |
 
-## 9.3. Trước đăng nhập — nhóm `/api/t/{code}/auth/*`
+## 9.3. Trước đăng nhập — nhóm `/api/v1/auth/tenants/{code}/*`
 
 Bốn điểm cuối duy nhất đọc mã tenant từ đường dẫn (§1.1). **Mọi điểm cuối trong nhóm bỏ qua tiêu đề `Authorization`**: người đã đăng nhập tenant A mở trang đăng nhập của tenant B thì vẫn đăng nhập vào B đúng như địa chỉ nói — đây là đúng ý, không phải lỗ hổng, vì kết quả là một mã thông báo **mới** của B, không phải quyền truy cập B bằng mã thông báo của A.
 
@@ -1288,7 +1311,7 @@ Bốn điểm cuối duy nhất đọc mã tenant từ đường dẫn (§1.1). 
 | **EP-04-12** | `{ "token": "…" }` | Như `EP-04-04` | 400 `MSG-21`, `MSG-22`, `MSG-23` |
 | **EP-04-13** | Như `EP-04-05` | Như `EP-04-05`; cộng đặt `must_change_password = false` (`02` SCR-04) | Như `EP-04-05` |
 
-### EP-04-09 · `POST /api/t/{code}/auth/login` — đăng nhập tenant và xác lập ngữ cảnh
+### EP-04-09 · `POST /api/v1/auth/tenants/{code}/login` — đăng nhập tenant và xác lập ngữ cảnh
 
 **Điểm cuối minh hoạ trọng tâm học thuật số hai**: nơi duy nhất mã tenant đi từ đường dẫn vào `TenantContext`. Sơ đồ tuần tự ở `04` §6.2.1.
 
@@ -1335,7 +1358,7 @@ Thân `{ "username": "…", "password": "…" }` — `username` 3–50 `^[a-zA-Z
 
 ## 9.4. Sau đăng nhập — phiên và hồ sơ cá nhân
 
-### EP-04-15 · `GET /api/t/me` — danh tính, tập quyền, mô-đun, nhận diện
+### EP-04-15 · `GET /api/v1/auth/me` — danh tính, tập quyền, mô-đun, nhận diện
 
 Vì mã thông báo **không mang quyền**, trình duyệt cần một chỗ để lấy tập quyền mà dựng menu (`04` §5.2, `11` §7.1 `sessionStore`). Gọi ngay sau đăng nhập, sau mỗi lần tải lại trang, và khi một lời gọi bị 403 bất ngờ — dấu hiệu quyền vừa đổi.
 
@@ -1405,7 +1428,7 @@ Thêm từ `02` SCR-45: `workflowCode` 2–30 `^[A-Z0-9_-]+$`, không sửa sau 
 | **EP-07-08** | — | `[{ formId, formCode, formName, status, version }]` — mẫu đơn đang gán quy trình này | — |
 | **EP-07-11** | — | Mô hình hiển thị cho sơ đồ **tự sinh, chỉ xem** (`FR-41`, `OS-02`): `nodes[]` *(bước, loại, tóm tắt hai chiều phân công, tóm tắt điều kiện)*, `edges[]` *(nối tiếp theo `stepOrder`; bước có điều kiện vẽ thêm cạnh vòng qua)*. Bố cục do trình duyệt tính bằng dagre; xuất PNG, PDF ở trình duyệt (§1.10) | — |
 
-### EP-07-09 · `GET /api/t/workflows/{id}/validation` — bảy mục kiểm trước khi xuất bản
+### EP-07-09 · `GET /api/v1/workflows/{id}/validation` — bảy mục kiểm trước khi xuất bản
 
 Chạy đúng bảy mục của `02` SCR-46-M1, **không ghi gì** — giao diện gọi khi mở hộp xuất bản. Nhận cả `WORKFLOW_EDIT` để người soạn tự kiểm trước khi nhờ người có quyền xuất bản.
 
@@ -1432,7 +1455,7 @@ Chạy đúng bảy mục của `02` SCR-46-M1, **không ghi gì** — giao di�
 
 Mục 4 cần biết bước **có thể** giải ra nhiều người: `SPECIFIC_USER` luôn một người; `DEPARTMENT_MANAGER` luôn một người *(trưởng đơn vị của người gửi hoặc cấp trên)*; ba cách còn lại — `RANK_THRESHOLD`, `SPECIFIC_ROLE`, `DEPARTMENT_POOL` — **coi là có thể nhiều**, kể cả khi hôm nay chỉ có một người thoả, vì nhóm đổi theo nhân sự. `summary` cho câu *"đơn sẽ sinh từ {min} tới {max} bước"*: `min` = số bước không điều kiện, `max` = tổng số bước.
 
-### EP-07-10 · `POST /api/t/workflows/{id}/publish` — xuất bản quy trình
+### EP-07-10 · `POST /api/v1/workflows/{id}/publish` — xuất bản quy trình
 
 Chạy lại **đúng** bảy mục của `EP-07-09` trong giao dịch — không tin kết quả giao diện gửi lên. Đạt hết → `status = PUBLISHED`, ghi `WORKFLOW_CHANGE`; mẫu đơn gán quy trình này đủ điều kiện xuất bản về mặt quy trình (`FR-42` kịch bản 3). Không đạt → **422 `MSG-113`**, `error.fields` là các mục không đạt với khoá `check-<số>`. Không ở `DRAFT` → 409 `MSG-34`.
 
@@ -1471,7 +1494,7 @@ Thêm từ `02` SCR-47: `stepName` 2–150 · `stepCode` 2–30 `^[A-Z0-9_]+$`, 
 | **EP-07-15** | `{ "orderedStepIds": [21, 19, 20] }` — đủ mọi bước, đúng một lần | Danh sách bước sau khi đánh lại 1 → n. Đơn đang chạy không đổi (`FR-45` kịch bản 2) | 400 thiếu hoặc thừa bước |
 | **EP-07-17** | `{ "approverType", "approverRankLevel", "approverUserId", "approverRoleId", "handlingDepartmentId", "sampleRequesterId" }` — cấu hình **đang soạn**, chưa lưu; `sampleRequesterId` tuỳ chọn, cần cho `DEPARTMENT_MANAGER` | `{ "candidates": [{ userId, fullName, departmentName, positionName }], "multiple": true, "delegationsApplied": [] }` — chạy **giai đoạn 1 và 2** của `BR-44` (giải nhóm, thay người đang uỷ quyền). Rỗng → giao diện cảnh báo *"không giải ra ứng viên nào, đơn sẽ chuyển cho người dự phòng"* | — |
 
-### EP-07-16 · `PUT /api/t/workflows/{id}/steps/{stepId}/assignment-rule` — luật chọn (FR-39 chiều 2)
+### EP-07-16 · `PUT /api/v1/workflows/{id}/steps/{stepId}/assignment-rule` — luật chọn (FR-39 chiều 2)
 
 Thân `{ "assignmentRuleType": "ROUND_ROBIN" }` — một trong bốn giá trị, **hoặc `null`** để bỏ chọn.
 
@@ -1493,7 +1516,7 @@ Luật **chỉ chạy khi giai đoạn 1–3 của `BR-44` còn hơn một ngư�
 | **EP-07-18** | — | Trường dùng được: `[{ fieldKey, fieldLabel, fieldType, options[], operators[] }]` — **giao** của trường ở **mọi** mẫu đơn đang gán quy trình (`02` SCR-48: nhiều mẫu đơn → chỉ trường có mặt ở tất cả). `operators` lọc theo kiểu: `NUMBER`, `DATE` không có `CONTAINS`; `CHECKBOX` chỉ `EQ`, `NE`. Chưa mẫu đơn nào gán → mảng rỗng, giao diện báo *"chưa biết chọn trường từ mẫu đơn nào"* | — |
 | **EP-07-20** | `{ "conditions": [ … như thân EP-07-19 … ], "values": { "so_ngay": 10 } }` | `{ "applies": true, "trace": [ { "orderIndex": 1, "fieldKey": "so_ngay", "operator": "GT", "value": "3", "actual": 10, "result": true } ] }` — chạy **đúng hàm đánh giá** mà `EP-08-07` dùng khi gửi đơn (`02` §5.1), nên *"thử"* và *"thật"* không thể lệch | 400 `MSG-58` giá trị thử sai ràng buộc của trường |
 
-### EP-07-19 · `PUT /api/t/workflows/{id}/steps/{stepId}/conditions` — ghi lại toàn bộ điều kiện của một bước
+### EP-07-19 · `PUT /api/v1/workflows/{id}/steps/{stepId}/conditions` — ghi lại toàn bộ điều kiện của một bước
 
 | Trường | Kiểu JSON | Bắt buộc | Ràng buộc | Cột |
 |---|---|:---:|---|---|
@@ -1572,7 +1595,7 @@ Thêm từ `02` SCR-41: `formCode` 2–30 `^[A-Z0-9_-]+$`, duy nhất trong tena
 
 ## 11.3. Trình dựng bố cục — `SCR-42`
 
-### EP-06-12 · `PUT /api/t/forms/{id}/fields` — ghi toàn bộ trường và ràng buộc
+### EP-06-12 · `PUT /api/v1/forms/{id}/fields` — ghi toàn bộ trường và ràng buộc
 
 **Ghi cả bố cục một lần**, không theo từng trường: `SCR-42` có một nút *Lưu* cho cả bố cục, kéo thả đổi thứ tự trên nhiều trường cùng lúc, và `order_index` phải liên tục (`02` SCR-42). Áp sao chép khi sửa của §11.0.
 
@@ -1614,7 +1637,7 @@ Thứ tự trong mảng thành `order_index` 1 → n — **thứ tự người d
 
 **Lỗi:** 400 `MSG-88` trùng mã trường, `error.fields` khoá `fields[3].fieldKey` · 400 `MSG-58` ràng buộc sai, trỏ đúng thẻ trường.
 
-### EP-06-15 · `POST /api/t/forms/{id}/publish` — xuất bản
+### EP-06-15 · `POST /api/v1/forms/{id}/publish` — xuất bản
 
 Thân trống. **Chạy lại năm điều kiện** của `EP-06-14` trong giao dịch. Đạt hết thì:
 
@@ -1662,7 +1685,7 @@ Module lớn nhất — 17 FR, 9 bảng, 45 điểm cuối — và là nơi **m�
 | **EP-08-05** | — | `data: null` — chỉ `DRAFT`; tệp đính kèm và giá trị xoá dây chuyền | Không ở `DRAFT` → 409 `MSG-34` |
 | **EP-08-06** | `{ "formId": 12, "values": { … }, "ticketId": null }` — `ticketId` có khi đang hiệu chỉnh | `{ "steps": [ { "stepOrder": 1, "stepName": "Trưởng đơn vị duyệt", "applies": true, "expectedAssignee": "Trần Thị B" }, { "stepOrder": 3, "stepName": "Nhân sự lưu hồ sơ", "applies": false } ], "stepCount": 2, "exceedsLimit": false }` — chạy **đúng thuật toán `02` §5.1** mà không ghi gì; `expectedAssignee` chỉ có khi nhóm ứng viên ra đúng một người. Ở chế độ hiệu chỉnh chỉ tính lại **các bước chưa xử lý** (`02` §5.5) | — |
 
-### EP-08-07 · `POST /api/t/tickets/{id}/submit` — gửi đơn
+### EP-08-07 · `POST /api/v1/tickets/{id}/submit` — gửi đơn
 
 **Nơi mọi tuỳ biến của tenant hội tụ.** Sơ đồ tuần tự ở `04` §6.2.6. Chỉ tiêu **≤ 3 giây** (`NFR-02`).
 
@@ -1729,7 +1752,7 @@ Năm danh sách, **mỗi phạm vi xem một điểm cuối và một quyền** 
 
 Điều kiện chung của `EP-08-16` → `EP-08-18`, `EP-08-20`: **có quyền và là người được giao bước hiện tại** (`FR-50` kịch bản 4). Người khác gọi thẳng → **403 `MSG-30`**. Bước đang ở hàng đợi chung chưa ai nhận → phải `EP-08-29` trước.
 
-### EP-08-16 · `POST /api/t/tickets/{id}/approve` — duyệt hoặc hoàn tất bước
+### EP-08-16 · `POST /api/v1/tickets/{id}/approve` — duyệt hoặc hoàn tất bước
 
 Thân `{ "version": 4, "comment": "…" }` — `comment` ≤ 2000, **không bắt buộc** với duyệt. Quyền: `TICKET_APPROVE` với bước `APPROVAL`, `TICKET_PROCESS` với bước `TASK`. Sơ đồ ở `04` §6.2.7.
 
@@ -1746,7 +1769,7 @@ Phản hồi: đơn sau xử lý như `EP-08-14`. **Lỗi:** 409 **`MSG-96`** �
 | **EP-08-18** | `{ "version", "reason" }` — `reason` **bắt buộc** 5–2000, phải nêu rõ cần sửa ô nào — hệ thống **không tô sáng ô** (`CH-18`) | `revision_count` < 3 → đơn `REVISION_REQUESTED`, tăng `revision_count`, **bước hiện tại giữ nguyên, không đóng** (`BR-63`); người gửi được `TICKET_REVISION` + `MAIL-06`. `revision_count` = 3 → **đơn tự chuyển `REJECTED`** với lý do vượt số lần hiệu chỉnh — không trả lỗi (`BR-62`) | 409 `MSG-96` |
 | **EP-08-19** | — | Người nhận chuyển tiếp **thoả cả ba**: chưa từng xử lý đơn này · là cấp trên trong cây tổ chức **hoặc** có thứ bậc cao hơn hoặc bằng người chuyển · `ACTIVE`, chưa xoá mềm. `mode` ∈ `ESCALATE` *(chỉ cấp trên)* · `ANY`. Phân trang, `q` | — |
 
-### EP-08-20 · `POST /api/t/tickets/{id}/forward` — chuyển tiếp hoặc trình cấp trên
+### EP-08-20 · `POST /api/v1/tickets/{id}/forward` — chuyển tiếp hoặc trình cấp trên
 
 | Trường | Kiểu | Bắt buộc | Ràng buộc |
 |---|---|:---:|---|
@@ -1780,7 +1803,7 @@ Phản hồi: đơn sau xử lý như `EP-08-14`. **Lỗi:** 409 **`MSG-96`** �
 
 ## 12.5. Hiệu chỉnh và gửi lại — `SCR-55`
 
-### EP-08-27 · `POST /api/t/tickets/{id}/resubmit` — gửi lại, quay đúng bước đã yêu cầu
+### EP-08-27 · `POST /api/v1/tickets/{id}/resubmit` — gửi lại, quay đúng bước đã yêu cầu
 
 Thân `{ "version": 5, "values": { … } }`. Điều kiện: người gửi, đơn `REVISION_REQUESTED`.
 
@@ -1800,7 +1823,7 @@ Trường hợp minh hoạ ở `02` §9.2: đơn nghỉ 10 ngày bị yêu cầu
 | 400 | `MSG-58` | Sai ràng buộc |
 | 409 | `MSG-104` | Đơn không còn `REVISION_REQUESTED`, hoặc lệch `version` |
 
-### EP-08-46 · `POST /api/t/tickets/{id}/cancel` — người gửi tự huỷ đơn đang chờ hiệu chỉnh
+### EP-08-46 · `POST /api/v1/tickets/{id}/cancel` — người gửi tự huỷ đơn đang chờ hiệu chỉnh
 
 `02` UC-F08 A2 và nút *Huỷ đơn* ở SCR-55. Ở `REVISION_REQUESTED` người gửi **không** thu hồi được (`EP-08-23` đòi `PENDING`) và **không** đề nghị huỷ được (`EP-08-24` đòi `PENDING`) — thiếu điểm cuối này thì lối ra duy nhất là gửi lại.
 
@@ -1887,7 +1910,7 @@ Bộ khoảng thời gian sai — ngày đầu sau ngày cuối, hoặc quá 24 
 
 ## 13.2. Phạm vi tenant — `SCR-29`, `SCR-59`, `SCR-60`
 
-### EP-10-06 · `GET /api/t/dashboard` — bảng điều khiển cộng dồn theo quyền
+### EP-10-06 · `GET /api/v1/reports/dashboard` — bảng điều khiển cộng dồn theo quyền
 
 Mọi người đã đăng nhập gọi được; **nội dung là tổng các khối người gọi có quyền**, không có biến thể cứng theo tên vai trò (`BR-74`, `02` SCR-29). Tham số `departmentId` — chọn đơn vị đang xem khi phụ trách nhiều đơn vị.
 
@@ -1947,7 +1970,7 @@ Bốn điều bất biến đi thẳng vào điểm cuối hỏi đáp:
 | **EP-11-08** | — | Tệp gốc. Người có `KNOWLEDGE_MANAGE` tải mọi tài liệu; người chỉ có `KNOWLEDGE_QUERY` — mở từ trích dẫn ở `SCR-64` — chỉ tải tài liệu **trong phạm vi của mình** (`SCOPE_DOC`) | Ngoài phạm vi → **403 `MSG-30`** (`02` SCR-64) |
 | **EP-11-09** | — | `data: null`; xoá tệp và **gỡ mọi đoạn khỏi kho véc-tơ** — câu hỏi sau đó không còn trích dẫn tài liệu này (`FR-68` kịch bản 2) | — |
 
-### EP-11-02 · `POST /api/t/knowledge/documents` — tải lên và đánh chỉ mục
+### EP-11-02 · `POST /api/v1/assistant/knowledge/documents` — tải lên và đánh chỉ mục
 
 `multipart`: phần `file`, và phần `meta` JSON theo bảng trường trên. **Xử lý:** kiểm đuôi, kiểu thật, dung lượng → `QuotaService.check(DUNG_LƯỢNG, kích thước)` — phần tài liệu tri thức của hạn mức dung lượng, MOD-11 đếm (`05` §3.3) → lưu tệp, ghi `knowledge_documents` `UPLOADED`, `vector_collection` = bộ sưu tập của tenant → trả **`202`** → chạy nền: bóc văn bản, cắt đoạn, sinh véc-tơ, nạp vào **bộ sưu tập của đúng tenant** kèm phạm vi trong tải trọng → `INDEXED` với `chunk_count`, hoặc `FAILED` với `error_message`. Giao diện hỏi `EP-11-03` để theo dõi. **Lỗi:** 400 `MSG-84` · 429 `MSG-41` (`FR-68` kịch bản 1, `BR-78`).
 
@@ -1970,7 +1993,7 @@ Bốn điều bất biến đi thẳng vào điểm cuối hỏi đáp:
 | **EP-11-17** | Phân trang, cũ nhất trước | Tin nhắn: `senderType`, `content`, `sources[]` *(tên tài liệu, `documentId`, đoạn trích)*, `functionCalled`, `rating`, `createdAt` | Như `EP-11-16` |
 | **EP-11-19** | `{ "rating": "HELPFUL" }` hoặc `NOT_HELPFUL`, hoặc `null` để bỏ | Tin nhắn sau khi đánh giá — **ghi đè được**, nên dùng `PUT`. Chỉ đánh giá tin nhắn `ASSISTANT` trong phiên của mình (`FR-73`) | — |
 
-### EP-11-18 · `POST /api/t/ai/sessions/{id}/messages` — hỏi trợ lý
+### EP-11-18 · `POST /api/v1/assistant/sessions/{id}/messages` — hỏi trợ lý
 
 Thân `{ "question": "…" }` — 1–2000 ký tự. Sơ đồ tuần tự ở `04` §6.2.9. **Xử lý:**
 
@@ -2102,7 +2125,7 @@ Những điểm dưới đây không có sẵn ở `01` → `06`; tài liệu n�
 
 | # | Quyết định | Ở đâu |
 |---|---|---|
-| 1 | **Nhóm trước đăng nhập `/api/t/{code}/auth/*`** gồm 4 điểm cuối đọc mã tenant từ đường dẫn, không nhận mã thông báo — `BR-16` chỉ điều chỉnh yêu cầu *sau* đăng nhập | §1.1, §9.3 |
+| 1 | **Nhóm trước đăng nhập `/api/v1/auth/tenants/{code}/*`** gồm 4 điểm cuối đọc mã tenant từ đường dẫn, không nhận mã thông báo — `BR-16` chỉ điều chỉnh yêu cầu *sau* đăng nhập | §1.1, §9.3 |
 | 2 | Một điểm cuối trình diễn `EP-01-03` có `{code}` trên đường dẫn mà vẫn nhận mã thông báo — để chứng minh mã bị bỏ qua | §4 |
 | 3 | Mã HTTP **503** cho dịch vụ ngoài không phản hồi — thêm vào bảy mã của `04` | §1.4 |
 | 4 | Ba ngoại lệ của envelope: IPN theo khuôn VNPay, điểm kiểm tra sức khoẻ theo định dạng Actuator, và luồng tệp; lỗi vẫn trả envelope | §1.3 |
@@ -2124,7 +2147,7 @@ Những điểm dưới đây không có sẵn ở `01` → `06`; tài liệu n�
 | 20 | **Sao chép khi sửa** mẫu đơn đang dùng | §11.0 |
 | 21 | `EP-08-22` phục vụ cả bước luật *giao tay* chưa có người | §12.3 |
 | 22 | Tách luật chọn khỏi thân bước (`EP-07-16`) — một điểm cuối một quyền | §10.2 |
-| 23 | Tenant Admin xem hợp đồng, hoá đơn qua `/api/t/billing/**`, kiểm theo **vai trò hệ thống** | §7.7 |
+| 23 | Tenant Admin xem hợp đồng, hoá đơn qua `/api/v1/billing/**`, kiểm theo **vai trò hệ thống** | §7.7 |
 
 ---
 

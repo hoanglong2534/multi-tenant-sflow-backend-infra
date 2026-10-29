@@ -1,0 +1,199 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: auth-service }
+  template:
+    metadata:
+      labels: { app: auth-service }
+    spec:
+      containers:
+        - name: auth-service
+          image: ghcr.io/doan/sflow-auth-service:0.0.1
+          imagePullPolicy: IfNotPresent
+          ports: [{ name: http, containerPort: 8081 }]
+          env:
+            - { name: SERVER_PORT, value: "8081" }
+            - { name: SFLOW_AUTH_DB_USERNAME, value: sflow_auth_app }
+            - { name: SFLOW_AUTH_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_AUTH_DB_PASSWORD } } }
+            - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+          envFrom: [{ configMapRef: { name: sflow-backend-config } }]
+          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: auth-service }
+spec:
+  selector: { app: auth-service }
+  ports: [{ name: http, port: 8081, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: org-service
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: org-service } }
+  template:
+    metadata: { labels: { app: org-service } }
+    spec:
+      containers:
+        - name: org-service
+          image: ghcr.io/doan/sflow-org-service:0.0.1
+          imagePullPolicy: IfNotPresent
+          ports: [{ name: http, containerPort: 8082 }]
+          env:
+            - { name: SERVER_PORT, value: "8082" }
+            - { name: SFLOW_ORG_DB_USERNAME, value: sflow_org_app }
+            - { name: SFLOW_ORG_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_ORG_DB_PASSWORD } } }
+            - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+          envFrom: [{ configMapRef: { name: sflow-backend-config } }]
+          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: org-service }
+spec:
+  selector: { app: org-service }
+  ports: [{ name: http, port: 8082, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: form-service
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: form-service } }
+  template:
+    metadata: { labels: { app: form-service } }
+    spec:
+      containers:
+        - name: form-service
+          image: ghcr.io/doan/sflow-form-service:0.0.1
+          ports: [{ name: http, containerPort: 8083 }]
+          env:
+            - { name: SERVER_PORT, value: "8083" }
+            - { name: SFLOW_FORM_DB_USERNAME, value: sflow_form_app }
+            - { name: SFLOW_FORM_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_FORM_DB_PASSWORD } } }
+            - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+          envFrom: [{ configMapRef: { name: sflow-backend-config } }]
+          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: form-service }
+spec:
+  selector: { app: form-service }
+  ports: [{ name: http, port: 8083, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: workflow-service
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: workflow-service } }
+  template:
+    metadata: { labels: { app: workflow-service } }
+    spec:
+      containers:
+        - name: workflow-service
+          image: ghcr.io/doan/sflow-workflow-service:0.0.1
+          ports: [{ name: http, containerPort: 8084 }]
+          env:
+            - { name: SERVER_PORT, value: "8084" }
+            - { name: SFLOW_WORKFLOW_DB_USERNAME, value: sflow_workflow_app }
+            - { name: SFLOW_WORKFLOW_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_WORKFLOW_DB_PASSWORD } } }
+            - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+          envFrom: [{ configMapRef: { name: sflow-backend-config } }]
+          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: workflow-service }
+spec:
+  selector: { app: workflow-service }
+  ports: [{ name: http, port: 8084, targetPort: http }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ticket-service
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: ticket-service } }
+  template:
+    metadata: { labels: { app: ticket-service } }
+    spec:
+      containers:
+        - name: ticket-service
+          image: ghcr.io/doan/sflow-ticket-service:0.0.1
+          ports: [{ name: http, containerPort: 8085 }]
+          env:
+            - { name: SERVER_PORT, value: "8085" }
+            - { name: SFLOW_TICKET_DB_USERNAME, value: sflow_ticket_app }
+            - { name: SFLOW_TICKET_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_TICKET_DB_PASSWORD } } }
+            - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+            - { name: SFLOW_FILE_STORAGE_PATH, value: /var/lib/sflow/files }
+          envFrom: [{ configMapRef: { name: sflow-backend-config } }]
+          volumeMounts: [{ name: ticket-files, mountPath: /var/lib/sflow/files }]
+          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+      volumes: [{ name: ticket-files, persistentVolumeClaim: { claimName: ticket-files } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: ticket-service }
+spec:
+  selector: { app: ticket-service }
+  ports: [{ name: http, port: 8085, targetPort: http }]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: { name: ticket-files }
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: { requests: { storage: 5Gi } }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-service
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: rag-service } }
+  template:
+    metadata: { labels: { app: rag-service } }
+    spec:
+      containers:
+        - name: rag-service
+          image: ghcr.io/doan/sflow-rag-service:0.0.1
+          ports: [{ name: http, containerPort: 8086 }]
+          env:
+            - { name: SERVER_PORT, value: "8086" }
+            - { name: SFLOW_RAG_DB_USERNAME, value: sflow_rag_app }
+            - { name: SFLOW_RAG_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_RAG_DB_PASSWORD } } }
+            - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+          envFrom: [{ configMapRef: { name: sflow-backend-config } }]
+          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: rag-service }
+spec:
+  selector: { app: rag-service }
+  ports: [{ name: http, port: 8086, targetPort: http }]

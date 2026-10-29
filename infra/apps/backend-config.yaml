@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sflow-backend-config
+data:
+  SFLOW_DB_URL: jdbc:postgresql://cluster-postgres-rw.sflow-postgres-namespace.svc.cluster.local:5432/sflow
+  SFLOW_REDIS_HOST: redis-service.sflow-shared-infra.svc.cluster.local
+  SFLOW_REDIS_PORT: "6379"
+  SFLOW_DB_POOL_SIZE: "10"
+  SFLOW_TENANCY_SCHEMA_PREFIX: tenant_
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info
+# Create Secret sflow-backend-secrets out-of-band before applying the Deployments:
+# kubectl -n sflow-app create secret generic sflow-backend-secrets \
+#   --from-literal=SFLOW_JWT_SECRET_BASE64=... \
+#   --from-literal=SFLOW_AUTH_DB_PASSWORD=... \
+#   --from-literal=SFLOW_ORG_DB_PASSWORD=... \
+#   --from-literal=SFLOW_FORM_DB_PASSWORD=... \
+#   --from-literal=SFLOW_WORKFLOW_DB_PASSWORD=... \
+#   --from-literal=SFLOW_TICKET_DB_PASSWORD=... \
+#   --from-literal=SFLOW_RAG_DB_PASSWORD=...

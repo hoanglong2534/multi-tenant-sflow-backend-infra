@@ -247,7 +247,10 @@ public class OrganizationService {
     String q = filters.get("q"), active = filters.get("active");
     Boolean activeFilter = active == null ? null : Boolean.valueOf(active);
     String like = q == null ? null : "%" + q + "%";
-    String sort = filters.getOrDefault("sort", "createdAt,desc").split(",")[0];
+    String[] sortParts = Objects.toString(filters.get("sort"), "createdAt,desc").split(",", 2);
+    String sort = sortParts[0];
+    String direction =
+        sortParts.length > 1 && "asc".equalsIgnoreCase(sortParts[1]) ? "asc" : "desc";
     Map<String, String> sortCols =
         Map.of("packageCode", "package_code", "price", "price", "createdAt", "created_at");
     String col = sortCols.get(sort);
@@ -261,13 +264,7 @@ public class OrganizationService {
                 + " p."
                 + col
                 + " "
-                + ("asc"
-                        .equalsIgnoreCase(
-                            filters.getOrDefault("sort", "createdAt,desc").split(",").length > 1
-                                ? filters.get("sort").split(",")[1]
-                                : "desc")
-                    ? "asc"
-                    : "desc")
+                + direction
                 + " limit ? offset ?",
             activeFilter,
             activeFilter,

@@ -1,4 +1,7 @@
 .env
+.env.backend
+.env.backend.*
+*.secrets.env
 .idea/
 .vscode/
 **/target/

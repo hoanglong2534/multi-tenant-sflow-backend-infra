@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sflow-frontend
+  namespace: sflow-app
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sflow-frontend
+  template:
+    metadata:
+      labels:
+        app: sflow-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: ghcr.io/doan/sflow-frontend:0.0.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /login
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /login
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sflow-frontend
+  namespace: sflow-app
+spec:
+  selector:
+    app: sflow-frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

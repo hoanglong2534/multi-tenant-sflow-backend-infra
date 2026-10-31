@@ -4,6 +4,7 @@ import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.export.XlsxWorkbookWriter;
 import com.doan.sflow.response.PageMeta;
 import com.doan.sflow.tenancy.TenantContext;
+import com.doan.sflow.tenancy.TenantSchemaMigrationRunner;
 import com.zaxxer.hikari.HikariDataSource;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -21,6 +22,7 @@ import javax.imageio.ImageIO;
 import javax.sql.DataSource;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,6 +31,8 @@ import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.ObjectMapper;
 
@@ -37,6 +41,7 @@ public class OrganizationService {
   private final JdbcTemplate jdbc;
   private final DataSource dataSource;
   private final ObjectMapper objectMapper;
+  private final ObjectProvider<TenantSchemaMigrationRunner> tenantSchemaMigrationRunnerProvider;
   private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
   @Value("${sflow.payment.vnpay-secret:}")
@@ -51,10 +56,15 @@ public class OrganizationService {
   @Value("${SFLOW_DB_NAME:sflow}")
   private String databaseName;
 
-  public OrganizationService(JdbcTemplate jdbc, DataSource dataSource, ObjectMapper objectMapper) {
+  public OrganizationService(
+      JdbcTemplate jdbc,
+      DataSource dataSource,
+      ObjectMapper objectMapper,
+      ObjectProvider<TenantSchemaMigrationRunner> tenantSchemaMigrationRunnerProvider) {
     this.jdbc = jdbc;
     this.dataSource = dataSource;
     this.objectMapper = objectMapper;
+    this.tenantSchemaMigrationRunnerProvider = tenantSchemaMigrationRunnerProvider;
   }
 
   public Map<String, Object> tenantIsolation(long actor) {
@@ -1393,7 +1403,7 @@ public class OrganizationService {
     return Map.of(
         "data",
         jdbc.queryForList(
-            "select date_trunc('month',paid_at) month,sum(amount) revenue,count(*) invoice_count"
+            "select date_trunc('month',paid_at) as \"month\",sum(amount) revenue,count(*) invoice_count"
                 + " from public.invoices where status='PAID' group by 1 order by 1 desc"));
   }
 
@@ -1415,7 +1425,7 @@ public class OrganizationService {
     return Map.of(
         "data",
         jdbc.queryForList(
-            "select date_trunc('month',created_at) month,count(*) tenant_count from public.tenants"
+            "select date_trunc('month',created_at) as \"month\",count(*) tenant_count from public.tenants"
                 + " group by 1 order by 1 desc"));
   }
 
@@ -1477,7 +1487,18 @@ public class OrganizationService {
             body.get("primaryColor"),
             body.getOrDefault("defaultLanguage", "vi"),
             packageId);
-    jdbc.execute("create schema if not exists tenant_" + code);
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            TenantSchemaMigrationRunner runner =
+                tenantSchemaMigrationRunnerProvider.getIfAvailable();
+            if (runner == null) {
+              throw new IllegalStateException("Tenant schema migration runner is unavailable");
+            }
+            runner.provisionTenantSchema(code);
+          }
+        });
     platformAudit(actor, "TENANT_CREATE", id, Map.of("code", code));
     return tenantDetail(actor, id);
   }

@@ -27,6 +27,7 @@ spec:
   routes:
     - match: Host(`sflow.io.vn`) && (PathPrefix(`/api/admin/auth`) || Path(`/api/admin/me`) || PathPrefix(`/api/t/auth`) || Path(`/api/t/me`) || PathPrefix(`/api/t/profile`) || PathRegexp(`^/api/t/[^/]+/auth/.*$`))
       kind: Rule
+      priority: 1000
       services:
         - name: auth-service
           port: 8081

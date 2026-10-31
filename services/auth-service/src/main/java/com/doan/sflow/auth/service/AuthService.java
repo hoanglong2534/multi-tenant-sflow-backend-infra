@@ -153,7 +153,8 @@ public class AuthService {
     long id = subject(jwt);
     List<Map<String, Object>> rows =
         jdbc.queryForList(
-            "select id,username,full_name,email,must_change_password,status from"
+            "select id,username,full_name as \"fullName\",email,'PLATFORM' as scope,"
+                + "must_change_password as \"mustChangePassword\",status from"
                 + " public.system_admins where id=?",
             id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy quản trị viên", HttpStatus.NOT_FOUND);

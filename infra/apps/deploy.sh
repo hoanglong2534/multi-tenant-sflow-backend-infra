@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REGISTRY="${REGISTRY:?Set REGISTRY, for example ghcr.io/your-org}"
+REGISTRY="${REGISTRY:?Set REGISTRY, for example docker.io/your-dockerhub-user}"
 TAG="${TAG:-0.0.1}"
 NAMESPACE="${NAMESPACE:-sflow-app}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -15,4 +15,6 @@ kubectl kustomize "${ROOT}/infra/apps" \
       -e "s#ghcr.io/doan/sflow-rag-service:0.0.1#${REGISTRY}/sflow-rag-service:${TAG}#g" \
   | kubectl apply -f -
 
-kubectl -n "${NAMESPACE}" rollout status deployment --timeout=180s
+for deployment in auth-service org-service form-service workflow-service ticket-service rag-service; do
+  kubectl -n "${NAMESPACE}" rollout status "deployment/${deployment}" --timeout=180s
+done

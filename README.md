@@ -73,45 +73,58 @@ Các manifest triển khai nằm trong `infra/`. Trạng thái vận hành và g
 
 ### Triển khai backend lên K3s
 
-Các tài nguyên sáu service backend được gom trong Kustomize tại
-[`infra/apps`](infra/apps). Manifest dùng namespace riêng `sflow-app` và tag image
-phát hành `0.0.1`, không dùng `latest`.
+Cụm của bạn đã có K3s, PostgreSQL, Redis, Redpanda, Traefik và Cloudflare Tunnel.
+Backend chưa được triển khai: namespace `sflow-app` và route API chưa tồn tại.
+Các tài nguyên sáu service nằm trong Kustomize tại [`infra/apps`](infra/apps).
 
-Tạo namespace và secret ngoài Git trước khi triển khai:
-
-```bash
-kubectl apply -f infra/apps/namespace.yaml
-kubectl -n sflow-app create secret generic sflow-backend-secrets \
-  --from-literal=SFLOW_JWT_SECRET_BASE64='...' \
-  --from-literal=SFLOW_AUTH_DB_PASSWORD='...' \
-  --from-literal=SFLOW_ORG_DB_PASSWORD='...' \
-  --from-literal=SFLOW_FORM_DB_PASSWORD='...' \
-  --from-literal=SFLOW_WORKFLOW_DB_PASSWORD='...' \
-  --from-literal=SFLOW_TICKET_DB_PASSWORD='...' \
-  --from-literal=SFLOW_RAG_DB_PASSWORD='...'
-kubectl apply -k infra/apps
-```
-
-Thay `0.0.1` bằng tag đã build và push lên registry trước khi rollout. Có thể
-kiểm tra manifest mà không thay đổi cluster bằng:
+**Bước 1 — tạo credentials cục bộ.** Script sinh JWT secret và sáu mật khẩu ngẫu
+nhiên vào `.env.backend`, file này đã được Git ignore:
 
 ```bash
-kubectl apply --dry-run=client -k infra/apps
+bash infra/apps/create-dev-secrets-env.sh
 ```
 
-Để build đúng một bộ image từ Maven reactor và deploy bằng registry của bạn:
+Không commit hay gửi file này qua chat.
+
+**Bước 2 — build và deploy.** Cài Docker, đăng nhập Docker Hub. Dùng tag mới
+mỗi lần phát hành. Nếu các repository trên Docker Hub để private, truyền tên
+`imagePullSecret` để K3s tải image:
 
 ```bash
-export REGISTRY=ghcr.io/<github-user-or-org>
-export TAG=0.0.1
-chmod +x infra/apps/build-images.sh infra/apps/deploy.sh
-infra/apps/build-images.sh
-infra/apps/deploy.sh
+docker login -u hoanglong2534
+REGISTRY=docker.io/hoanglong2534 TAG=dev-003 IMAGE_PULL_SECRET=dockerhub-pull bash infra/apps/release.sh
 ```
 
-Script thay image placeholder trong manifest mà không sửa file trong repository.
-Trước khi deploy, secret `sflow-backend-secrets` phải tồn tại trong namespace
-`sflow-app`; không đưa mật khẩu hoặc JWT secret vào manifest.
+Script tạo sáu DB role qua tính năng quản lý role của CloudNativePG, cấp quyền schema
+migration, tạo Secret cho app, build/push sáu image, deploy Kustomize rồi đợi từng
+service Ready. Nó dừng để bạn xác nhận trước khi bắt đầu. Không cần bật PostgreSQL
+superuser access cho việc này.
+
+**Bước 3 — kiểm tra API:**
+
+```bash
+kubectl -n sflow-app get pods
+kubectl get ingressroute -A
+curl -i https://sflow.io.vn/api/admin/me
+```
+
+API trả `401` khi chưa đăng nhập là dấu hiệu request đã vào backend; `404` từ nginx
+thường nghĩa là route chưa được áp dụng. FE chạy tại máy dev bằng `npm run dev:http`
+trong repo frontend. Tài khoản mock không có trong database thật; cần tạo tenant và
+tài khoản thật sau khi migration chạy.
+
+### Xoay Cloudflare Tunnel token
+
+Token đã từng nằm trong manifest nên cần rotate trên Cloudflare. Sau khi Cloudflare
+cấp token mới, chạy lệnh dưới đây để nhập kín token, cập nhật Secret `tunnel-token`
+và restart `cloudflared`:
+
+```bash
+bash infra/rotate-cloudflare-token.sh
+```
+
+Manifest `infra/cloudflare-tunnel.yaml` chỉ chứa Deployment; Secret không lưu trong
+Git.
 
 ## Cấu trúc thư mục
 

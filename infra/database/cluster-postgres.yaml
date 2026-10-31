@@ -6,6 +6,71 @@ metadata:
 spec:
   instances: 2
 
+  managed:
+    roles:
+      - name: sflow_auth_app
+        ensure: present
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        passwordSecret: { name: sflow-auth-db-login }
+      - name: sflow_org_app
+        ensure: present
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        passwordSecret: { name: sflow-org-db-login }
+      - name: sflow_form_app
+        ensure: present
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        passwordSecret: { name: sflow-form-db-login }
+      - name: sflow_workflow_app
+        ensure: present
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        passwordSecret: { name: sflow-workflow-db-login }
+      - name: sflow_ticket_app
+        ensure: present
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        passwordSecret: { name: sflow-ticket-db-login }
+      - name: sflow_rag_app
+        ensure: present
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        passwordSecret: { name: sflow-rag-db-login }
+      - name: longpxh
+        ensure: present
+        login: true
+        superuser: true
+        createdb: true
+        createrole: true
+        passwordSecret: { name: longpxh-db-login }
+    services:
+      additional:
+        - selectorType: rw
+          serviceTemplate:
+            metadata:
+              name: cluster-postgres-dbeaver
+            spec:
+              type: NodePort
+              ports:
+                - name: postgresql
+                  port: 5432
+                  targetPort: 5432
+                  nodePort: 30432
+
   primaryUpdateStrategy: unsupervised
 
   storage:

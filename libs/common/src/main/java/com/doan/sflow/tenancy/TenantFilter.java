@@ -29,8 +29,10 @@ public class TenantFilter extends OncePerRequestFilter {
     String tenantCode = tenantCodeFromPreLoginPath(request);
     if (isPlatformApi(request) && !isPublicPlatformAuthentication(request)) {
       Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-      if (!(authentication instanceof JwtAuthenticationToken jwtAuthentication)
-          || hasTenantClaim(jwtAuthentication)) {
+      // Let Spring Security return 401 when no valid bearer token was supplied. This filter only
+      // rejects a tenant-scoped token used against a platform endpoint.
+      if (authentication instanceof JwtAuthenticationToken jwtAuthentication
+          && hasTenantClaim(jwtAuthentication)) {
         writeForbidden(response);
         return;
       }

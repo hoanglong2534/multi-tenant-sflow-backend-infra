@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REGISTRY="${REGISTRY:?Set REGISTRY, for example ghcr.io/your-org}"
+REGISTRY="${REGISTRY:?Set REGISTRY, for example docker.io/your-dockerhub-user}"
 TAG="${TAG:-0.0.1}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 

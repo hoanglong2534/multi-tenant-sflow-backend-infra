@@ -91,7 +91,17 @@ public class TenantSchemaMigrationRunner implements ApplicationRunner {
           "Tenant must exist in the master registry before schema provisioning");
     String schema = schemaPrefix + tenantCode;
     jdbc.execute("create schema if not exists \"" + schema.replace("\"", "\"\"") + "\"");
+    grantTenantSchemaPrivileges(schema);
     migrateTenant(tenantCode);
+  }
+
+  private void grantTenantSchemaPrivileges(String schema) {
+    String quotedSchema = "\"" + schema.replace("\"", "\"\"") + "\"";
+    jdbc.execute(
+        "GRANT USAGE, CREATE ON SCHEMA "
+            + quotedSchema
+            + " TO sflow_auth_app, sflow_org_app, sflow_form_app, sflow_workflow_app,"
+            + " sflow_ticket_app, sflow_rag_app");
   }
 
   private boolean masterTenantRegistryExists() {

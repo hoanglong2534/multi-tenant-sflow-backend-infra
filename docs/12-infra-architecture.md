@@ -382,7 +382,7 @@ multi-tenant-sflow-backend-infra/
 ├── infra/                         # K8s manifests — GitOps source of truth
 │   ├── namespace/
 │   │   └── namespaces.yaml        # sflow-postgres-namespace, sflow-shared-infra, sflow-app
-│   ├── cloudflare-tunnel.yaml     # Cloudflared Deployment + Secret
+│   ├── cloudflare-tunnel.yaml     # Cloudflared Deployment (token Secret tạo ngoài Git)
 │   ├── database/
 │   │   └── cluster-postgres.yaml  # CloudNativePG Cluster CRD (2 instances + pgvector)
 │   ├── redis/

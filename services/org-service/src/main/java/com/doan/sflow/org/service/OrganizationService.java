@@ -429,24 +429,68 @@ public class OrganizationService {
             "select exists(select 1 from information_schema.schemata where schema_name=?)",
             Boolean.class,
             "tenant_" + code);
-    return Map.of(
-        "tenantId",
-        id,
-        "tenantCode",
-        code,
-        "status",
-        Boolean.TRUE.equals(schema) ? "READY" : "PENDING",
-        "schemaExists",
-        Boolean.TRUE.equals(schema));
+    boolean schemaExists = Boolean.TRUE.equals(schema);
+    List<Map<String, Object>> steps = new ArrayList<>();
+    steps.add(provisionStep(1, "CREATE_DATABASE", schemaExists ? "DONE" : "FAILED"));
+    steps.add(provisionStep(2, "CREATE_DB_USER", schemaExists ? "DONE" : "PENDING"));
+    steps.add(provisionStep(3, "MIGRATE", schemaExists ? "DONE" : "PENDING"));
+    steps.add(provisionStep(4, "SEED_CATALOG", schemaExists ? "DONE" : "PENDING"));
+    // Tenant creation currently creates and migrates the schema only. It does not yet create the
+    // initial tenant administrator, so report that gap instead of returning a shape that crashes FE.
+    steps.add(provisionStep(5, "CREATE_ADMIN", schemaExists ? "FAILED" : "PENDING"));
+    steps.add(provisionStep(6, "ACTIVATE", "PENDING"));
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("status", "PROVISION_FAILED");
+    result.put("steps", steps);
+    result.put("error", schemaExists
+        ? "CREATE_ADMIN: Backend chưa tạo tài khoản quản trị tenant đầu tiên."
+        : "CREATE_DATABASE: Chưa tạo được schema tenant.");
+    return result;
+  }
+
+  private Map<String, Object> provisionStep(int no, String name, String state) {
+    Map<String, Object> step = new LinkedHashMap<>();
+    step.put("no", no);
+    step.put("name", name);
+    step.put("state", state);
+    step.put("durationMs", null);
+    return step;
   }
 
   @Transactional
-  public Map<String, Object> setTenantStatus(long actor, long id, String status) {
+  public Map<String, Object> setTenantStatus(
+      long actor, long id, String targetStatus, String reason, String confirmCode) {
     requireSystemAdmin(actor);
-    if (!Set.of("ACTIVE", "SUSPENDED", "DELETED").contains(status))
+    if (!Set.of("ACTIVE", "SUSPENDED", "TERMINATED").contains(targetStatus))
       throw error("MSG-58", "Trạng thái tenant không hợp lệ", HttpStatus.BAD_REQUEST);
-    jdbc.update("update public.tenants set status=?,updated_at=now() where id=?", status, id);
-    return tenantDetail(actor, id);
+    Map<String, Object> tenant = tenantDetail(actor, id);
+    if (!"ACTIVE".equals(targetStatus)
+        && (reason == null || reason.trim().length() < 5 || reason.trim().length() > 500))
+      throw error("MSG-58", "Lý do phải có từ 5 đến 500 ký tự", HttpStatus.BAD_REQUEST);
+    if ("TERMINATED".equals(targetStatus)
+        && !Objects.equals(Objects.toString(tenant.get("code")), confirmCode))
+      throw error("MSG-58", "Mã tenant xác nhận không khớp", HttpStatus.BAD_REQUEST);
+    String databaseStatus = "TERMINATED".equals(targetStatus) ? "DELETED" : targetStatus;
+    jdbc.update("update public.tenants set status=?,updated_at=now() where id=?", databaseStatus, id);
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("id", id);
+    result.put("tenantCode", tenant.get("code"));
+    result.put("tenantName", tenant.get("display_name"));
+    result.put("status", targetStatus);
+    result.put("taxCode", tenant.get("tax_code"));
+    result.put("adminEmail", tenant.get("admin_email"));
+    result.put("phone", tenant.get("phone"));
+    result.put("address", tenant.get("address"));
+    result.put("defaultLanguage", tenant.get("default_language"));
+    result.put("package", Map.of(
+        "id", tenant.get("package_id"),
+        "packageName", Objects.toString(tenant.get("package_name"), "")));
+    result.put("createdAt", tenant.get("created_at"));
+    result.put("effectiveDate", tenant.get("effective_date"));
+    result.put("expireDate", tenant.get("expire_date"));
+    result.put("terminatedAt", "TERMINATED".equals(targetStatus) ? java.time.Instant.now() : null);
+    result.put("provisionError", null);
+    return result;
   }
 
   public Map<String, Object> tenantConnectionTest(long actor, long id) {
@@ -1032,13 +1076,53 @@ public class OrganizationService {
         "select * from public.tenant_backups where tenant_id=? order by created_at desc", tenantId);
   }
 
-  public Map<String, Object> platformNotifications(long actor) {
+  public List<Map<String, Object>> platformNotifications(long actor, int days) {
     requireSystemAdmin(actor);
-    List<Map<String, Object>> items =
-        jdbc.queryForList(
-            "select id,code,display_name,status from public.tenants where status<>'ACTIVE' order by"
-                + " updated_at desc");
-    return Map.of("data", items, "unreadCount", items.size());
+    List<Map<String, Object>> alerts = new ArrayList<>();
+    for (Map<String, Object> row : jdbc.queryForList(
+        "select pt.invoice_id,i.invoice_number,coalesce(pt.pay_date,pt.created_at) occurred_at"
+            + " from public.payment_transactions pt join public.invoices i on i.id=pt.invoice_id"
+            + " where pt.status='SUSPICIOUS' and coalesce(pt.pay_date,pt.created_at)>=now()-(? * interval '1 day')",
+        days)) {
+      alerts.add(platformAlert(
+          "PAYMENT_SUSPICIOUS",
+          "Giao dịch thanh toán nghi vấn: " + row.get("invoice_number"),
+          row.get("occurred_at"),
+          "/invoices/" + row.get("invoice_id")));
+    }
+    for (Map<String, Object> row : jdbc.queryForList(
+        "select id,created_at from public.platform_audit_logs where action='SECURITY_ALERT'"
+            + " and created_at>=now()-(? * interval '1 day')",
+        days)) {
+      alerts.add(platformAlert(
+          "SECURITY_ALERT",
+          "Cảnh báo bảo mật #" + row.get("id"),
+          row.get("created_at"),
+          "/audit-logs"));
+    }
+    for (Map<String, Object> row : jdbc.queryForList(
+        "select b.tenant_id,t.code,b.created_at from public.tenant_backups b"
+            + " join public.tenants t on t.id=b.tenant_id where b.status='FAILED'"
+            + " and b.created_at>=now()-(? * interval '1 day')",
+        days)) {
+      alerts.add(platformAlert(
+          "BACKUP_FAILED",
+          "Sao lưu thất bại: " + row.get("code"),
+          row.get("created_at"),
+          "/backups?tenantId=" + row.get("tenant_id")));
+    }
+    alerts.sort(Comparator.comparing(
+        row -> Objects.toString(row.get("occurredAt"), ""), Comparator.reverseOrder()));
+    return alerts;
+  }
+
+  private Map<String, Object> platformAlert(String type, String title, Object occurredAt, String link) {
+    Map<String, Object> alert = new LinkedHashMap<>();
+    alert.put("type", type);
+    alert.put("title", title);
+    alert.put("occurredAt", occurredAt);
+    alert.put("link", link);
+    return alert;
   }
 
   public Map<String, Object> tenantBillingSubscriptions(long actor) {
@@ -1786,9 +1870,12 @@ public class OrganizationService {
   @Transactional
   public Map<String, Object> createTenant(long actor, Map<String, Object> body) {
     requireSystemAdmin(actor);
-    String code = Objects.toString(body.get("code"), "").trim().toLowerCase(Locale.ROOT);
-    String name = Objects.toString(body.get("displayName"), "").trim();
-    if (!code.matches("[a-z0-9][a-z0-9-]{1,29}") || name.isBlank() || name.length() > 200)
+    // Accept the frontend API contract (tenantCode/tenantName) and legacy aliases.
+    String code = Objects.toString(body.get("tenantCode"), Objects.toString(body.get("code"), ""))
+        .trim().toLowerCase(Locale.ROOT);
+    String name = Objects.toString(body.get("tenantName"), Objects.toString(body.get("displayName"), ""))
+        .trim();
+    if (!code.matches("[a-z0-9][a-z0-9-]{2,29}") || name.isBlank() || name.length() > 200)
       throw error("MSG-58", "code hoặc displayName không hợp lệ", HttpStatus.BAD_REQUEST);
     if (Boolean.TRUE.equals(
         jdbc.queryForObject(
@@ -1973,7 +2060,9 @@ public class OrganizationService {
     result.put("id", row.get("id"));
     result.put("tenantCode", row.get("code"));
     result.put("tenantName", row.get("display_name"));
-    result.put("status", row.get("status"));
+    result.put(
+        "status",
+        "DELETED".equals(row.get("status")) ? "TERMINATED" : row.get("status"));
 
     Map<String, Object> packageRef = new LinkedHashMap<>();
     packageRef.put("id", row.get("package_id"));

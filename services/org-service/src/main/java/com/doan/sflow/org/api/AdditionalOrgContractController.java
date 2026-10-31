@@ -336,11 +336,15 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_03_16(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    if (request == null || request.get("status") == null)
-      throw new BusinessException("MSG-58", "Thiếu status", HttpStatus.BAD_REQUEST);
+    if (request == null || request.get("targetStatus") == null)
+      throw new BusinessException("MSG-58", "Thiếu targetStatus", HttpStatus.BAD_REQUEST);
     return ApiResponse.ok(
         organizationService.setTenantStatus(
-            currentPlatformAdmin(), Long.parseLong(id), request.get("status").toString()));
+            currentPlatformAdmin(),
+            Long.parseLong(id),
+            request.get("targetStatus").toString(),
+            Objects.toString(request.get("reason"), null),
+            Objects.toString(request.get("confirmCode"), null)));
   }
 
   @DeleteMapping("/api/admin/tenants/{id}/data")
@@ -782,9 +786,10 @@ public class AdditionalOrgContractController {
               + " đọc",
       description = "EP-03-49 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_49(
+  public ApiResponse<List<Map<String, Object>>> ep_03_49(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.platformNotifications(currentPlatformAdmin()));
+    int days = Math.max(1, Math.min(30, parseInt(queryParameters, "days", 7)));
+    return ApiResponse.ok(organizationService.platformNotifications(currentPlatformAdmin(), days));
   }
 
   @GetMapping("/api/billing/subscriptions")

@@ -76,9 +76,9 @@ public class AdditionalOrgContractController {
       summary = "Khối ① phạm vi nền tảng — bể kết nối tenant đang mở",
       description = "EP-01-04 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_01_04(
+  public ApiResponse<List<Map<String, Object>>> ep_01_04(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(Map.of("pools", organizationService.tenantPoolStatus(currentUser())));
+    return ApiResponse.ok(organizationService.tenantPoolStatus(currentUser()));
   }
 
   @GetMapping("/api/admin/isolation/name-collision")
@@ -89,11 +89,9 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_01_05(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        organizationService.tenantNameCollision(
-            currentUser(),
-            queryParameters.getFirst("deptCode"),
-            queryParameters.getFirst("username")));
+    Map<String, Object> result = organizationService.tenantNameCollision(
+        currentUser(), queryParameters.getFirst("deptCode"), queryParameters.getFirst("username"));
+    return ApiResponse.ok(Map.of("items", result.get("tenants"), "conclusion", result.get("conclusion")));
   }
 
   @GetMapping("/api/audit-logs")
@@ -120,12 +118,9 @@ public class AdditionalOrgContractController {
       summary = "Xuất nhật ký tenant đúng bộ lọc",
       description = "EP-02-02 · Quyền: `AUDIT_VIEW`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_02_02(
+  public ResponseEntity<byte[]> ep_02_02(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    Map<String, Object> result =
-        organizationService.auditLogs(currentUser(), 0, 200, queryParameters.toSingleValueMap());
-    return ApiResponse.ok(
-        Map.of("items", result.get("data"), "count", ((List<?>) result.get("data")).size()));
+    return xlsx(organizationService.tenantAuditLogsExport(currentUser(), queryParameters.toSingleValueMap()), "nhat-ky-tenant.xlsx");
   }
 
   @GetMapping("/api/admin/packages")
@@ -134,9 +129,9 @@ public class AdditionalOrgContractController {
       summary = "Danh sách gói dịch vụ kèm số hợp đồng tham chiếu",
       description = "EP-03-01 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_01(
+  public ApiResponse<List<Map<String, Object>>> ep_03_01(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
+    return pageResponse(
         organizationService.servicePackages(
             currentPlatformAdmin(),
             parseInt(queryParameters, "page", 0),
@@ -231,14 +226,20 @@ public class AdditionalOrgContractController {
       summary = "Danh sách doanh nghiệp",
       description = "EP-03-08 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_08(
+  public ApiResponse<List<Map<String, Object>>> ep_03_08(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
+    return pageResponse(
         organizationService.tenants(
             currentPlatformAdmin(),
             parseInt(queryParameters, "page", 0),
             parseInt(queryParameters, "size", 20),
             queryParameters.toSingleValueMap()));
+  }
+
+  @SuppressWarnings("unchecked")
+  private ApiResponse<List<Map<String, Object>>> pageResponse(Map<String, Object> page) {
+    return ApiResponse.ok(
+        (List<Map<String, Object>>) page.get("data"), (PageMeta) page.get("meta"));
   }
 
   @GetMapping("/api/admin/tenants/code-availability")
@@ -438,9 +439,9 @@ public class AdditionalOrgContractController {
       summary = "Danh sách hoá đơn",
       description = "EP-03-24 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_24(
+  public ApiResponse<List<Map<String, Object>>> ep_03_24(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
+    return pageResponse(
         organizationService.invoices(
             currentPlatformAdmin(),
             parseInt(queryParameters, "page", 0),
@@ -466,13 +467,9 @@ public class AdditionalOrgContractController {
       summary = "Xuất danh sách hoá đơn đúng bộ lọc",
       description = "EP-03-26 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_26(
+  public ResponseEntity<byte[]> ep_03_26(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        organizationService.invoices(
-            currentPlatformAdmin(),
-            parseInt(queryParameters, "page", 0),
-            parseInt(queryParameters, "size", 20)));
+    return xlsx(organizationService.invoiceExport(currentPlatformAdmin(), queryParameters.toSingleValueMap()), "hoa-don.xlsx");
   }
 
   @GetMapping("/api/admin/invoices/{id}")
@@ -494,7 +491,8 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_03_28(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(organizationService.invoice(currentPlatformAdmin(), Long.parseLong(id)));
+    organizationService.invoice(currentPlatformAdmin(), Long.parseLong(id));
+    return ApiResponse.ok(Map.of("mailTo", ""));
   }
 
   @PostMapping("/api/admin/invoices/{id}/cancel")
@@ -503,10 +501,13 @@ public class AdditionalOrgContractController {
       summary = "Huỷ hoá đơn chưa thu",
       description = "EP-03-29 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_29(
+  public ApiResponse<Void> ep_03_29(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(
-        organizationService.invoiceStatus(currentPlatformAdmin(), Long.parseLong(id), "CANCELLED"));
+    String reason = request == null ? null : Objects.toString(request.get("reason"), null);
+    if (reason == null || reason.trim().length() < 5 || reason.trim().length() > 500)
+      throw new BusinessException("MSG-58", "Lý do huỷ phải có từ 5 đến 500 ký tự", HttpStatus.BAD_REQUEST);
+    organizationService.invoiceStatus(currentPlatformAdmin(), Long.parseLong(id), "CANCELLED");
+    return ApiResponse.ok(null);
   }
 
   @PostMapping("/api/admin/invoices/{id}/mark-paid")
@@ -518,7 +519,8 @@ public class AdditionalOrgContractController {
   public ApiResponse<Map<String, Object>> ep_03_30(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
     return ApiResponse.ok(
-        organizationService.invoiceStatus(currentPlatformAdmin(), Long.parseLong(id), "PAID"));
+        organizationService.markInvoicePaid(currentPlatformAdmin(), Long.parseLong(id),
+            request == null ? null : Objects.toString(request.get("note"), null)));
   }
 
   @GetMapping("/api/admin/invoices/{id}/payment-link")
@@ -529,8 +531,7 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_03_31(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        Map.of("invoiceId", Long.parseLong(id), "paymentUrl", "/api/payment/invoices/" + id));
+    return ApiResponse.ok(Map.of("url", "/api/payment/invoices/" + id));
   }
 
   @GetMapping("/api/admin/usages")
@@ -539,9 +540,11 @@ public class AdditionalOrgContractController {
       summary = "Sáu hạn mức cạnh mức đã dùng của mọi tenant",
       description = "EP-03-32 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_32(
+  public ApiResponse<List<Map<String, Object>>> ep_03_32(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.usages(currentPlatformAdmin()));
+    return pageResponse(organizationService.usages(
+        currentPlatformAdmin(), parseInt(queryParameters, "page", 0),
+        parseInt(queryParameters, "size", 20), queryParameters.toSingleValueMap()));
   }
 
   @GetMapping("/api/admin/usages/export")
@@ -550,9 +553,9 @@ public class AdditionalOrgContractController {
       summary = "Xuất bảng mức sử dụng đúng bộ lọc",
       description = "EP-03-33 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_33(
+  public ResponseEntity<byte[]> ep_03_33(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.usages(currentPlatformAdmin()));
+    return xlsx(organizationService.usageExport(currentPlatformAdmin(), queryParameters.toSingleValueMap()), "muc-su-dung.xlsx");
   }
 
   @GetMapping("/api/admin/schema/versions")
@@ -676,9 +679,12 @@ public class AdditionalOrgContractController {
       summary = "Tra cứu nhật ký nền tảng",
       description = "EP-03-42 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_42(
+  public ApiResponse<List<Map<String, Object>>> ep_03_42(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.auditLogs(currentPlatformAdmin()));
+    Map<String, Object> result = organizationService.platformAuditLogs(
+        currentPlatformAdmin(), parseInt(queryParameters, "page", 0),
+        parseInt(queryParameters, "size", 20), queryParameters.toSingleValueMap());
+    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
 
   @GetMapping("/api/admin/audit-logs/export")
@@ -1411,7 +1417,8 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_10_01(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.reportsDashboard(currentPlatformAdmin()));
+    return ApiResponse.ok(organizationService.reportsDashboard(currentPlatformAdmin(),
+        queryParameters.getFirst("from"), queryParameters.getFirst("to")));
   }
 
   @GetMapping("/api/reports/admin/revenue")
@@ -1422,7 +1429,8 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_10_02(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.revenueReport(currentPlatformAdmin()));
+    return ApiResponse.ok(organizationService.revenueReport(currentPlatformAdmin(),
+        queryParameters.getFirst("from"), queryParameters.getFirst("to"), queryParameters.getFirst("month")));
   }
 
   @GetMapping("/api/reports/admin/revenue/export")
@@ -1438,7 +1446,8 @@ public class AdditionalOrgContractController {
         .contentType(
             org.springframework.http.MediaType.parseMediaType(
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-        .body(organizationService.revenueExport(currentPlatformAdmin()));
+        .body(organizationService.revenueExport(currentPlatformAdmin(), queryParameters.getFirst("from"),
+            queryParameters.getFirst("to"), queryParameters.getFirst("month")));
   }
 
   @GetMapping("/api/reports/admin/growth")
@@ -1449,7 +1458,8 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_10_04(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.growthReport(currentPlatformAdmin()));
+    return ApiResponse.ok(organizationService.growthReport(currentPlatformAdmin(),
+        queryParameters.getFirst("from"), queryParameters.getFirst("to")));
   }
 
   @GetMapping("/api/reports/admin/growth/export")
@@ -1458,9 +1468,19 @@ public class AdditionalOrgContractController {
       summary = "Xuất báo cáo tăng trưởng",
       description = "EP-10-05 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_10_05(
+  public ResponseEntity<byte[]> ep_10_05(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.usages(currentPlatformAdmin()));
+    return xlsx(organizationService.growthExport(currentPlatformAdmin(), queryParameters.getFirst("from"),
+        queryParameters.getFirst("to")), "tang-truong.xlsx");
+  }
+
+  private ResponseEntity<byte[]> xlsx(byte[] content, String filename) {
+    return ResponseEntity.ok()
+        .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+            "attachment; filename=\"" + filename + "\"")
+        .contentType(org.springframework.http.MediaType.parseMediaType(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+        .body(content);
   }
 
   private long currentUser() {

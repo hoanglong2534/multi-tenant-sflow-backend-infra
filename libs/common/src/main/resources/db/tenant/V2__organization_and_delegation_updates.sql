@@ -7,14 +7,22 @@ CREATE TABLE IF NOT EXISTS org_levels (
 );
 
 INSERT INTO org_levels (level_name, level_order)
-VALUES ('Công ty', 1), ('Phòng ban', 2), ('Nhóm', 3)
-ON CONFLICT (level_order) DO NOTHING;
+SELECT seed.level_name, seed.level_order
+FROM (VALUES ('Công ty', 1), ('Phòng ban', 2), ('Nhóm', 3)) AS seed(level_name, level_order)
+WHERE NOT EXISTS (
+    SELECT 1 FROM org_levels existing WHERE existing.level_order = seed.level_order
+);
 
 INSERT INTO org_levels (level_name, level_order)
-SELECT 'Cấp ' || level_order, level_order
-FROM generate_series(4, (SELECT greatest(coalesce(max(level), 3), 3) FROM departments)) AS level_order
-WHERE level_order <= 5
-ON CONFLICT (level_order) DO NOTHING;
+SELECT 'Cấp ' || generated.level_order, generated.level_order
+FROM generate_series(
+    4,
+    (SELECT greatest(coalesce(max(level), 3), 3) FROM departments)
+) AS generated(level_order)
+WHERE generated.level_order <= 5
+  AND NOT EXISTS (
+      SELECT 1 FROM org_levels existing WHERE existing.level_order = generated.level_order
+  );
 
 ALTER TABLE departments ADD COLUMN IF NOT EXISTS level_id BIGINT;
 ALTER TABLE departments ADD COLUMN IF NOT EXISTS deputy_manager_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL;

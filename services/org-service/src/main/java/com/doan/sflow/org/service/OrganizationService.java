@@ -148,6 +148,7 @@ public class OrganizationService {
     Map<String, Object> pool =
         jdbc.queryForMap(
             "select current_database() as \"database\", current_schema() as \"schema\"");
+    java.time.Instant now = java.time.Instant.now();
     return List.of(
         Map.of(
             "tenantCode",
@@ -159,13 +160,9 @@ public class OrganizationService {
             "maxConnections",
             poolMaximum(),
             "lastUsedAt",
-            java.time.Instant.now().toString(),
-            "database",
-            pool.get("database"),
-            "schema",
-            pool.get("schema"),
-            "note",
-            "PostgreSQL Hikari pool dùng chung; tenant được cô lập theo schema"));
+            now.toString(),
+            "evictAfter",
+            now.plusSeconds(1800).toString()));
   }
 
   public Map<String, Object> tenantNameCollision(long actor, String deptCode, String username) {
@@ -258,7 +255,8 @@ public class OrganizationService {
     List<Map<String, Object>> rows =
         jdbc.queryForList(
             "select p.*, (select count(*) from public.tenant_subscriptions s where"
-                + " s.package_id=p.id and s.status='ACTIVE') as \"activeSubscriptionCount\" from"
+                + " s.package_id=p.id and s.status='ACTIVE') as \"activeSubscriptionCount\","
+                + " (select count(*) from public.tenants t where t.package_id=p.id) as \"tenantCount\" from"
                 + " public.service_packages p where (?::boolean is null or p.is_active=?) and"
                 + " (?::text is null or p.package_code ilike ? or p.package_name ilike ?) order by"
                 + " p."
@@ -284,8 +282,7 @@ public class OrganizationService {
             q,
             like,
             like);
-    for (Map<String, Object> row : rows)
-      row.put("features", parseFeatures(row.remove("features_json")));
+    rows.replaceAll(this::packageApiItem);
     return Map.of(
         "data",
         rows,
@@ -353,14 +350,19 @@ public class OrganizationService {
     String like = q == null ? null : "%" + q + "%";
     List<Map<String, Object>> rows =
         jdbc.queryForList(
-            "select t.*,p.package_code,p.package_name from public.tenants t left join"
-                + " public.service_packages p on p.id=t.package_id where (?::text is null or t.code"
+            "select t.*,p.package_name,p.max_users,active_subscription.start_date,"
+                + "active_subscription.end_date from public.tenants t left join"
+                + " public.service_packages p on p.id=t.package_id left join lateral (select"
+                + " s.start_date,s.end_date from public.tenant_subscriptions s where"
+                + " s.tenant_id=t.id and s.status='ACTIVE' order by s.created_at desc limit 1)"
+                + " active_subscription on true where (?::text is null or t.code"
                 + " ilike ? or t.display_name ilike ?) order by t.created_at desc limit ? offset ?",
             like,
             like,
             like,
             size,
             page * size);
+    rows.replaceAll(this::tenantApiItem);
     Long total =
         jdbc.queryForObject(
             "select count(*) from public.tenants t where (?::text is null or t.code ilike ? or"
@@ -478,7 +480,7 @@ public class OrganizationService {
       Map<String, Object> usage = new LinkedHashMap<>();
       usage.put("users", jdbc.queryForObject("select count(*) from users", Long.class));
       usage.put("departments", jdbc.queryForObject("select count(*) from departments", Long.class));
-      usage.put("forms", jdbc.queryForObject("select count(*) from forms", Long.class));
+      usage.put("forms", jdbc.queryForObject("select count(*) from form_templates", Long.class));
       usage.put("tickets", jdbc.queryForObject("select count(*) from tickets", Long.class));
       usage.put("tenantId", id);
       usage.put("tenantCode", code);
@@ -588,69 +590,145 @@ public class OrganizationService {
 
   public Map<String, Object> invoices(long actor, int page, int size) {
     requireSystemAdmin(actor);
-    List<Map<String, Object>> rows =
+    List<Map<String, Object>> rawRows =
         jdbc.queryForList(
-            "select i.*,t.code tenant_code,t.display_name from public.invoices i join"
-                + " public.tenants t on t.id=i.tenant_id order by i.created_at desc limit ? offset"
-                + " ?",
+            "select i.id,i.invoice_number,i.amount,i.due_date,i.paid_at,i.status,i.created_at,"
+                + "i.subscription_id,i.tenant_id,t.code tenant_code,t.display_name,"
+                + "s.start_date,s.end_date,p.package_name from public.invoices i join"
+                + " public.tenants t on t.id=i.tenant_id left join public.tenant_subscriptions s"
+                + " on s.id=i.subscription_id left join public.service_packages p on p.id=s.package_id"
+                + " order by i.created_at desc limit ? offset ?",
             size,
             page * size);
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (Map<String, Object> raw : rawRows) {
+      Map<String, Object> period = new LinkedHashMap<>();
+      period.put("subscriptionId", raw.get("subscription_id"));
+      period.put("startDate", apiDate(raw.get("start_date")));
+      period.put("endDate", apiDate(raw.get("end_date")));
+      period.put("packageName", raw.get("package_name"));
+      Map<String, Object> tenant = new LinkedHashMap<>();
+      tenant.put("id", raw.get("tenant_id"));
+      tenant.put("tenantCode", raw.get("tenant_code"));
+      tenant.put("tenantName", raw.get("display_name"));
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("id", raw.get("id"));
+      item.put("invoiceNo", raw.get("invoice_number"));
+      item.put("amount", raw.get("amount"));
+      item.put("issueDate", apiDate(raw.get("created_at")));
+      item.put("dueDate", apiDate(raw.get("due_date")));
+      item.put("status", raw.get("status"));
+      item.put("paidAt", raw.get("paid_at"));
+      item.put("period", period);
+      item.put("tenant", tenant);
+      rows.add(item);
+    }
     Long total = jdbc.queryForObject("select count(*) from public.invoices", Long.class);
+    Map<String, Object> summary = jdbc.queryForMap(
+        "select coalesce(sum(amount) filter(where status='PAID'),0) paid_amount,"
+            + "coalesce(sum(amount) filter(where status in ('PENDING','PROCESSING','FAILED')),0) unpaid_amount,"
+            + "count(*) filter(where status in ('PENDING','PROCESSING','FAILED') and due_date<current_date) overdue_count,"
+            + "count(*) filter(where status='FAILED') failed_count from public.invoices");
     return Map.of(
-        "data",
-        rows,
-        "meta",
-        PageMeta.builder()
+        "data", rows,
+        "meta", PageMeta.builder()
             .page(page)
             .size(size)
             .totalElements(total == null ? 0 : total)
             .totalPages((int) Math.ceil((total == null ? 0 : total) / (double) size))
+            .summary(Map.of(
+                "paidAmount", summary.get("paid_amount"),
+                "unpaidAmount", summary.get("unpaid_amount"),
+                "overdueCount", summary.get("overdue_count"),
+                "failedCount", summary.get("failed_count")))
             .build());
   }
 
   @Transactional
   public Map<String, Object> createInvoice(long actor, Map<String, Object> body) {
     requireSystemAdmin(actor);
-    long tenantId = Long.parseLong(Objects.toString(body.get("tenantId")));
-    tenantDetail(actor, tenantId);
     long subscriptionId = Long.parseLong(Objects.toString(body.get("subscriptionId")));
     Map<String, Object> sub =
         jdbc.queryForMap(
-            "select * from public.tenant_subscriptions where id=? and tenant_id=?",
-            subscriptionId,
-            tenantId);
+            "select * from public.tenant_subscriptions where id=?", subscriptionId);
+    long tenantId = ((Number) sub.get("tenant_id")).longValue();
+    tenantDetail(actor, tenantId);
+    java.time.LocalDate issueDate = body.get("issueDate") == null
+        ? java.time.LocalDate.now() : java.time.LocalDate.parse(body.get("issueDate").toString());
+    java.time.LocalDate dueDate = body.get("dueDate") == null
+        ? issueDate.plusDays(15) : java.time.LocalDate.parse(body.get("dueDate").toString());
+    java.math.BigDecimal amount = body.get("amount") == null
+        ? new java.math.BigDecimal(sub.get("price").toString())
+        : new java.math.BigDecimal(body.get("amount").toString());
     String number =
         "INV-"
-            + java.time.LocalDate.now().toString().replace("-", "")
+            + issueDate.toString().replace("-", "")
             + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
     Long id =
         jdbc.queryForObject(
-            "insert into public.invoices(tenant_id,subscription_id,invoice_number,amount,due_date)"
-                + " values(?,?,?,?,?) returning id",
+            "insert into public.invoices(tenant_id,subscription_id,invoice_number,amount,due_date,created_at)"
+                + " values(?,?,?,?,?,?) returning id",
             Long.class,
             tenantId,
             subscriptionId,
             number,
-            sub.get("price"),
-            body.get("dueDate"));
-    return invoice(actor, id);
+            amount,
+            dueDate,
+            java.sql.Timestamp.valueOf(issueDate.atStartOfDay()));
+    return Map.of("id", id, "invoiceNo", number, "status", "PENDING", "mailSent", false, "mailTo", "");
   }
 
   public Map<String, Object> invoice(long actor, long id) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> rows =
         jdbc.queryForList(
-            "select i.*,t.code tenant_code,t.display_name from public.invoices i join"
-                + " public.tenants t on t.id=i.tenant_id where i.id=?",
+            "select i.id,i.invoice_number,i.amount,i.due_date,i.paid_at,i.status,i.created_at,"
+                + "i.subscription_id,i.tenant_id,t.code tenant_code,t.display_name,"
+                + "s.start_date,s.end_date,p.package_name from public.invoices i join"
+                + " public.tenants t on t.id=i.tenant_id left join public.tenant_subscriptions s"
+                + " on s.id=i.subscription_id left join public.service_packages p on p.id=s.package_id"
+                + " where i.id=?",
             id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
-    Map<String, Object> r = new LinkedHashMap<>(rows.getFirst());
-    r.put(
-        "paymentTransactions",
-        jdbc.queryForList(
-            "select * from public.payment_transactions where invoice_id=? order by created_at desc",
-            id));
-    return r;
+    Map<String, Object> raw = rows.getFirst();
+    Map<String, Object> period = new LinkedHashMap<>();
+    period.put("subscriptionId", raw.get("subscription_id"));
+    period.put("startDate", apiDate(raw.get("start_date")));
+    period.put("endDate", apiDate(raw.get("end_date")));
+    period.put("packageName", raw.get("package_name"));
+    Map<String, Object> tenant = new LinkedHashMap<>();
+    tenant.put("id", raw.get("tenant_id"));
+    tenant.put("tenantCode", raw.get("tenant_code"));
+    tenant.put("tenantName", raw.get("display_name"));
+    List<Map<String, Object>> transactions = new ArrayList<>();
+    for (Map<String, Object> txn : jdbc.queryForList(
+        "select id,txn_ref,gateway_txn_no,amount,bank_code,response_code,status,pay_date,created_at,raw_response"
+            + " from public.payment_transactions where invoice_id=? order by created_at desc", id)) {
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("txnRef", txn.get("txn_ref"));
+      item.put("gatewayTxnNo", txn.get("gateway_txn_no"));
+      item.put("amount", txn.get("amount"));
+      item.put("bankCode", txn.get("bank_code"));
+      item.put("responseCode", txn.get("response_code"));
+      item.put("status", txn.get("status"));
+      item.put("payDate", txn.get("pay_date"));
+      item.put("createdAt", txn.get("created_at"));
+      item.put("rawResponse", txn.get("raw_response"));
+      transactions.add(item);
+    }
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("id", raw.get("id"));
+    result.put("invoiceNo", raw.get("invoice_number"));
+    result.put("amount", raw.get("amount"));
+    result.put("issueDate", apiDate(raw.get("created_at")));
+    result.put("dueDate", apiDate(raw.get("due_date")));
+    result.put("status", raw.get("status"));
+    result.put("paidAt", raw.get("paid_at"));
+    result.put("period", period);
+    result.put("tenant", tenant);
+    result.put("taxCode", null);
+    result.put("transactions", transactions);
+    return result;
   }
 
   @Transactional
@@ -665,6 +743,18 @@ public class OrganizationService {
         status,
         id);
     return invoice(actor, id);
+  }
+
+  public Map<String, Object> markInvoicePaid(long actor, long id, String note) {
+    if (note == null || note.trim().length() < 5 || note.trim().length() > 500)
+      throw error("MSG-58", "Ghi chú đối soát phải có từ 5 đến 500 ký tự", HttpStatus.BAD_REQUEST);
+    Map<String, Object> detail = invoiceStatus(actor, id, "PAID");
+    Map<?, ?> period = (Map<?, ?>) detail.get("period");
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("paidAt", detail.get("paidAt"));
+    result.put("newExpireDate", period.get("endDate"));
+    result.put("gatewayCheck", "SKIPPED");
+    return result;
   }
 
   @Transactional
@@ -855,7 +945,7 @@ public class OrganizationService {
     }
   }
 
-  public Map<String, Object> usages(long actor) {
+  public Map<String, Object> usages(long actor, int page, int size, Map<String, String> filters) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> rows = new ArrayList<>();
     for (Map<String, Object> t :
@@ -863,35 +953,77 @@ public class OrganizationService {
             "select id,code,display_name from public.tenants where status<>'DELETED' order by"
                 + " code")) {
       Map<String, Object> u = tenantUsage(actor, ((Number) t.get("id")).longValue());
-      Map<String, Object> row = new LinkedHashMap<>(t);
-      row.putAll(u);
+      Map<String, Object> packageRow = jdbc.queryForMap(
+          "select p.* from public.tenants x join public.service_packages p on p.id=x.package_id where x.id=?",
+          ((Number)t.get("id")).longValue());
+      Map<String, Object> counts = new LinkedHashMap<>();
+      counts.put("maxUsers", u.get("users"));
+      counts.put("maxDepartments", u.get("departments"));
+      counts.put("storageLimitGb", 0L);
+      counts.put("maxFormTemplates", u.get("forms"));
+      counts.put("maxTicketsPerMonth", u.get("tickets"));
+      counts.put("maxAiCallsPerMonth", 0L);
+      counts.put("maxKnowledgeChunks", 0L);
+      Map<String, Object> metrics = new LinkedHashMap<>();
+      double maxPercent = 0;
+      for (Map.Entry<String, Object> metric : counts.entrySet()) {
+        String key = metric.getKey();
+        String column = toSnakeCase(key);
+        Number limitValue = (Number) packageRow.get(column);
+        long used = ((Number)metric.getValue()).longValue();
+        Double percent = limitValue == null || limitValue.longValue() == 0 ? null : used * 100.0 / limitValue.longValue();
+        if (percent != null) maxPercent = Math.max(maxPercent, percent);
+        Map<String, Object> metricValue = new LinkedHashMap<>();
+        metricValue.put("limit", limitValue);
+        metricValue.put("used", used);
+        metricValue.put("percent", percent);
+        metrics.put(key, metricValue);
+      }
+      Map<String, Object> row = new LinkedHashMap<>();
+      row.put("tenantId", t.get("id"));
+      row.put("tenantCode", t.get("code"));
+      row.put("tenantName", t.get("display_name"));
+      row.put("packageId", packageRow.get("id"));
+      row.put("packageName", packageRow.get("package_name"));
+      row.put("metrics", metrics);
+      row.put("maxPercent", maxPercent);
+      row.put("updatedAt", java.time.Instant.now().toString());
       rows.add(row);
     }
-    return Map.of("data", rows, "period", java.time.YearMonth.now().toString());
+    long exceeded = rows.stream().filter(r -> ((Number)r.get("maxPercent")).doubleValue() > 100).count();
+    long near = rows.stream().filter(r -> ((Number)r.get("maxPercent")).doubleValue() >= 90 && ((Number)r.get("maxPercent")).doubleValue() <= 100).count();
+    int start = Math.min(page * size, rows.size());
+    int end = Math.min(start + size, rows.size());
+    return Map.of("data", rows.subList(start, end), "meta", PageMeta.builder().page(page).size(size).totalElements(rows.size()).totalPages((int)Math.ceil(rows.size()/(double)size)).summary(Map.of("exceededCount",exceeded,"nearCount",near,"periodHasData",!rows.isEmpty())).build());
+  }
+
+  private String toSnakeCase(String camelCase) {
+    return camelCase.replaceAll("([a-z])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT);
   }
 
   public Map<String, Object> schemaVersions(long actor) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> rows = new ArrayList<>();
-    for (Map<String, Object> t : jdbc.queryForList("select id,code from public.tenants")) {
+    for (Map<String, Object> t : jdbc.queryForList("select id,code,display_name,status from public.tenants order by id")) {
       String schema = "tenant_" + t.get("code");
-      Integer version =
-          jdbc.queryForObject(
-              "select count(*) from information_schema.tables where table_schema=?",
-              Integer.class,
-              schema);
-      rows.add(
-          Map.of(
-              "tenantId",
-              t.get("id"),
-              "tenantCode",
-              t.get("code"),
-              "currentVersion",
-              version == null ? 0 : version,
-              "targetVersion",
-              1));
+      Boolean schemaExists = jdbc.queryForObject(
+          "select exists(select 1 from information_schema.schemata where schema_name=?)", Boolean.class, schema);
+      String version = null;
+      if (Boolean.TRUE.equals(schemaExists)) {
+        Boolean historyExists = jdbc.queryForObject(
+            "select exists(select 1 from information_schema.tables where table_schema=? and table_name='flyway_schema_history')",
+            Boolean.class, schema);
+        if (Boolean.TRUE.equals(historyExists)) {
+          version = jdbc.queryForObject("select version from \"" + schema + "\".flyway_schema_history where success=true and version is not null order by installed_rank desc limit 1", String.class);
+        }
+      }
+      Map<String, Object> row = new LinkedHashMap<>();
+      row.put("tenantId", t.get("id")); row.put("tenantCode", t.get("code"));
+      row.put("tenantName", t.get("display_name")); row.put("tenantStatus", t.get("status"));
+      row.put("schemaVersion", version); row.put("lastRun", null);
+      rows.add(row);
     }
-    return Map.of("data", rows);
+    return Map.of("targetVersion", "6", "tenants", rows);
   }
 
   public List<Map<String, Object>> backups(long actor, long tenantId) {
@@ -1380,28 +1512,107 @@ public class OrganizationService {
   }
 
   public Map<String, Object> reportsDashboard(long actor) {
+    java.time.LocalDate first = java.time.LocalDate.now().withDayOfMonth(1);
+    return reportsDashboard(actor, first.toString(), first.plusMonths(1).minusDays(1).toString());
+  }
+
+  public Map<String, Object> reportsDashboard(long actor, String from, String to) {
+    if (from == null || to == null) {
+      java.time.LocalDate first = java.time.LocalDate.now().withDayOfMonth(1);
+      from = first.toString(); to = first.plusMonths(1).minusDays(1).toString();
+    }
     requireSystemAdmin(actor);
-    return Map.of(
-        "tenants",
-        jdbc.queryForObject("select count(*) from public.tenants", Long.class),
-        "activeTenants",
-        jdbc.queryForObject(
-            "select count(*) from public.tenants where status='ACTIVE'", Long.class),
-        "invoices",
-        jdbc.queryForObject("select count(*) from public.invoices", Long.class),
-        "paidRevenue",
-        jdbc.queryForObject(
-            "select coalesce(sum(amount),0) from public.invoices where status='PAID'",
-            java.math.BigDecimal.class));
+    java.time.LocalDate start = java.time.LocalDate.parse(from);
+    java.time.LocalDate end = java.time.LocalDate.parse(to);
+    long days = java.time.temporal.ChronoUnit.DAYS.between(start, end) + 1;
+    java.time.LocalDate previousStart = start.minusDays(days), previousEnd = start.minusDays(1);
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("firstMonth", jdbc.queryForObject("select to_char(min(created_at),'YYYY-MM') from public.tenants", String.class));
+    result.put("tenantTotal", jdbc.queryForObject("select count(*) from public.tenants where status<>'DELETED'", Long.class));
+    result.put("newInPeriod", jdbc.queryForObject("select count(*) from public.tenants where created_at::date between ? and ?", Long.class, start, end));
+    Map<String, Object> byStatus = new LinkedHashMap<>();
+    for (String status : List.of("PENDING", "PROVISIONING", "PROVISION_FAILED", "ACTIVE", "SUSPENDED", "EXPIRED", "TERMINATED")) {
+      Long count = jdbc.queryForObject("select count(*) from public.tenants where status=?", Long.class, status);
+      byStatus.put(status, count == null ? 0 : count);
+    }
+    result.put("byStatus", byStatus);
+    result.put("revenue", paidRevenue(start, end));
+    result.put("previousRevenue", paidRevenue(previousStart, previousEnd));
+    result.put("outstanding", jdbc.queryForMap(
+        "select count(*) count,coalesce(sum(amount),0) amount from public.invoices where status in ('PENDING','PROCESSING','FAILED')"));
+    List<Map<String, Object>> packageCounts = new ArrayList<>();
+    for (Map<String, Object> row : jdbc.queryForList(
+        "select p.id package_id,p.package_name,count(t.id) tenant_count from public.service_packages p left join public.tenants t on t.package_id=p.id and t.status<>'DELETED' group by p.id,p.package_name order by p.package_name")) {
+      packageCounts.add(Map.of("packageId", row.get("package_id"), "packageName", row.get("package_name"), "count", row.get("tenant_count")));
+    }
+    result.put("tenantsByPackage", packageCounts);
+    Map<String, Object> alerts = new LinkedHashMap<>();
+    alerts.put("provisionFailed", List.of());
+    alerts.put("overQuota", List.of());
+    alerts.put("outdatedSchema", List.of());
+    List<Map<String, Object>> expiring = new ArrayList<>();
+    for (Map<String, Object> row : jdbc.queryForList(
+        "select t.id tenant_id,t.code tenant_code,t.display_name tenant_name,s.end_date expire_date,(s.end_date-current_date) days_left from public.tenants t join public.tenant_subscriptions s on s.tenant_id=t.id and s.status='ACTIVE' where t.status='ACTIVE' and s.end_date between current_date and current_date+30 order by s.end_date")) {
+      expiring.add(Map.of("tenantId", row.get("tenant_id"), "tenantCode", row.get("tenant_code"),
+          "tenantName", row.get("tenant_name"), "expireDate", apiDate(row.get("expire_date")), "daysLeft", row.get("days_left")));
+    }
+    alerts.put("expiringSoon", expiring);
+    result.put("alerts", alerts);
+    return result;
   }
 
   public Map<String, Object> revenueReport(long actor) {
+    java.time.LocalDate end = java.time.LocalDate.now();
+    return revenueReport(actor, end.minusMonths(11).withDayOfMonth(1).toString(), end.toString(), null);
+  }
+
+  public Map<String, Object> revenueReport(long actor, String from, String to, String month) {
+    if (from == null || to == null) {
+      java.time.LocalDate end = java.time.LocalDate.now();
+      from = end.minusMonths(11).withDayOfMonth(1).toString(); to = end.toString();
+    }
     requireSystemAdmin(actor);
-    return Map.of(
-        "data",
-        jdbc.queryForList(
-            "select date_trunc('month',paid_at) as \"month\",sum(amount) revenue,count(*) invoice_count"
-                + " from public.invoices where status='PAID' group by 1 order by 1 desc"));
+    java.time.LocalDate start = java.time.LocalDate.parse(from), end = java.time.LocalDate.parse(to);
+    Map<String, Object> result = new LinkedHashMap<>();
+    Map<String, Object> summary = jdbc.queryForMap(
+        "select coalesce(sum(amount) filter(where status='PAID'),0) collected,"
+            + "count(*) filter(where status='PAID') paid_count,"
+            + "coalesce(sum(amount) filter(where status in ('PENDING','PROCESSING','FAILED')),0) outstanding,"
+            + "count(*) filter(where status in ('PENDING','PROCESSING','FAILED') and due_date<current_date) overdue_count,"
+            + "count(*) invoice_count from public.invoices where created_at::date between ? and ?", start, end);
+    result.put("summary", Map.of("collected", summary.get("collected"), "paidCount", summary.get("paid_count"),
+        "outstanding", summary.get("outstanding"), "overdueCount", summary.get("overdue_count"), "invoiceCount", summary.get("invoice_count")));
+    List<Map<String, Object>> byMonth = new ArrayList<>();
+    for (java.time.YearMonth cursor = java.time.YearMonth.from(start); !cursor.isAfter(java.time.YearMonth.from(end)); cursor = cursor.plusMonths(1)) {
+      java.time.LocalDate monthStart = cursor.atDay(1), monthEnd = cursor.atEndOfMonth();
+      Map<String, Object> agg = jdbc.queryForMap("select coalesce(sum(amount),0) amount,count(*) invoice_count from public.invoices where status='PAID' and paid_at::date between ? and ?", monthStart, monthEnd);
+      byMonth.add(Map.of("month", cursor.toString(), "amount", agg.get("amount"), "count", agg.get("invoice_count")));
+    }
+    result.put("byMonth", byMonth);
+    List<Map<String, Object>> byPackage = new ArrayList<>();
+    for (Map<String, Object> row : jdbc.queryForList(
+        "select p.id package_id,p.package_name,sum(i.amount) amount,count(*) invoice_count from public.invoices i join public.tenant_subscriptions s on s.id=i.subscription_id join public.service_packages p on p.id=s.package_id where i.status='PAID' and i.paid_at::date between ? and ? group by p.id,p.package_name order by sum(i.amount) desc", start, end)) {
+      byPackage.add(Map.of("packageId", row.get("package_id"), "packageName", row.get("package_name"), "amount", row.get("amount"), "count", row.get("invoice_count")));
+    }
+    result.put("byPackage", byPackage);
+    java.time.LocalDate unpaidFrom = month == null ? start : java.time.YearMonth.parse(month).atDay(1);
+    java.time.LocalDate unpaidTo = month == null ? end : java.time.YearMonth.parse(month).atEndOfMonth();
+    List<Map<String, Object>> unpaidInvoices = new ArrayList<>();
+    for (Map<String, Object> row : jdbc.queryForList(
+        "select i.id invoice_id,i.invoice_number invoice_no,t.display_name tenant_name,i.amount,i.due_date,"
+            + "greatest(current_date-coalesce(i.due_date,current_date),0) overdue_days,i.status from public.invoices i join public.tenants t on t.id=i.tenant_id "
+            + "where i.status in ('PENDING','PROCESSING','FAILED') and i.created_at::date between ? and ? order by overdue_days desc,i.due_date", unpaidFrom, unpaidTo)) {
+      unpaidInvoices.add(Map.of("invoiceId", row.get("invoice_id"), "invoiceNo", row.get("invoice_no"),
+          "tenantName", row.get("tenant_name"), "amount", row.get("amount"), "dueDate", apiDate(row.get("due_date")),
+          "overdueDays", row.get("overdue_days"), "status", row.get("status")));
+    }
+    result.put("unpaidInvoices", unpaidInvoices);
+    result.put("packages", jdbc.queryForList("select id,name from (select id,package_name name from public.service_packages) p order by name"));
+    return result;
+  }
+
+  private java.math.BigDecimal paidRevenue(java.time.LocalDate from, java.time.LocalDate to) {
+    return jdbc.queryForObject("select coalesce(sum(amount),0) from public.invoices where status='PAID' and paid_at::date between ? and ?", java.math.BigDecimal.class, from, to);
   }
 
   public Map<String, Object> auditLogs(long actor) {
@@ -1412,18 +1623,88 @@ public class OrganizationService {
             "select * from public.platform_audit_logs order by created_at desc limit 500"));
   }
 
+  public Map<String, Object> platformAuditLogs(
+      long actor, int page, int size, Map<String, String> filters) {
+    requireSystemAdmin(actor);
+    if (page < 0 || size < 1 || size > 200)
+      throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
+    String action = filters.get("action"), from = filters.get("from"), to = filters.get("to");
+    Object tenantId = filters.get("tenantId");
+    String where = " where (?::text is null or l.action=?) and (?::date is null or l.created_at::date>=?::date)"
+        + " and (?::date is null or l.created_at::date<=?::date)"
+        + " and (?::bigint is null or case when l.detail->>'tenantId' ~ '^[0-9]+$' then (l.detail->>'tenantId')::bigint end=?)";
+    Object[] args = {action, action, from, from, to, to, tenantId, tenantId};
+    List<Map<String, Object>> rows = new ArrayList<>();
+    List<Map<String, Object>> rawRows = jdbc.queryForList(
+        "select l.id,l.actor_admin_id,l.action,l.detail,l.created_at,"
+            + "a.full_name actor_name,t.id tenant_id,t.code tenant_code,t.display_name tenant_name "
+            + "from public.platform_audit_logs l left join public.system_admins a on a.id=l.actor_admin_id "
+            + "left join public.tenants t on t.id=case when l.detail->>'tenantId' ~ '^[0-9]+$' then (l.detail->>'tenantId')::bigint end"
+            + where + " order by l.created_at desc,l.id desc limit ? offset ?",
+        append(args, size, page * size));
+    for (Map<String, Object> raw : rawRows) {
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("id", raw.get("id"));
+      item.put("createdAt", raw.get("created_at"));
+      Object actorId = raw.get("actor_admin_id");
+      item.put("actor", actorId == null ? null : Map.of("id", actorId,
+          "fullName", Objects.toString(raw.get("actor_name"), "System Admin")));
+      item.put("action", raw.get("action"));
+      Object tid = raw.get("tenant_id");
+      item.put("tenant", tid == null ? null : Map.of("id", tid,
+          "tenantCode", raw.get("tenant_code"), "tenantName", raw.get("tenant_name"), "deleted", false));
+      Object detail = raw.get("detail");
+      Map<?, ?> detailMap = detail instanceof Map<?, ?> map ? map : Map.of();
+      item.put("targetType", detailMap.get("targetType"));
+      item.put("targetId", Objects.toString(detailMap.get("targetId"), null));
+      item.put("detail", detail == null ? null : detail.toString());
+      item.put("ipAddress", null);
+      rows.add(item);
+    }
+    Long total = jdbc.queryForObject(
+        "select count(*) from public.platform_audit_logs l" + where, Long.class, args);
+    return Map.of("data", rows, "meta", PageMeta.builder().page(page).size(size)
+        .totalElements(total == null ? 0 : total)
+        .totalPages((int)Math.ceil((total == null ? 0 : total)/(double)size))
+        .sort("createdAt,desc").build());
+  }
+
   public Map<String, Object> restoreInspect(long actor, long tenantId) {
     tenantDetail(actor, tenantId);
     return Map.of("tenantId", tenantId, "requiresConfirmation", true, "supported", true);
   }
 
   public Map<String, Object> growthReport(long actor) {
+    java.time.YearMonth end = java.time.YearMonth.now();
+    return growthReport(actor, end.minusMonths(11).toString(), end.toString());
+  }
+
+  public Map<String, Object> growthReport(long actor, String from, String to) {
+    if (from == null || to == null) {
+      java.time.YearMonth end = java.time.YearMonth.now();
+      from = end.minusMonths(11).toString(); to = end.toString();
+    }
     requireSystemAdmin(actor);
-    return Map.of(
-        "data",
-        jdbc.queryForList(
-            "select date_trunc('month',created_at) as \"month\",count(*) tenant_count from public.tenants"
-                + " group by 1 order by 1 desc"));
+    java.time.YearMonth startMonth = java.time.YearMonth.parse(from), endMonth = java.time.YearMonth.parse(to);
+    List<Map<String, Object>> byMonth = new ArrayList<>();
+    long newTotal = 0, expiredTotal = 0, renewedTotal = 0, dueTotal = 0;
+    for (java.time.YearMonth cursor = startMonth; !cursor.isAfter(endMonth); cursor = cursor.plusMonths(1)) {
+      java.time.LocalDate start = cursor.atDay(1), end = cursor.atEndOfMonth();
+      long newCount = jdbc.queryForObject("select count(*) from public.tenants where created_at::date between ? and ?", Long.class, start, end);
+      long expired = jdbc.queryForObject("select count(*) from public.tenant_subscriptions where status='EXPIRED' and end_date between ? and ?", Long.class, start, end);
+      long renewed = jdbc.queryForObject("select count(*) from public.tenant_subscriptions where created_at::date between ? and ? and id not in (select min(id) from public.tenant_subscriptions group by tenant_id)", Long.class, start, end);
+      long due = expired + renewed;
+      long active = jdbc.queryForObject("select count(distinct t.id) from public.tenants t join public.tenant_subscriptions s on s.tenant_id=t.id where t.created_at::date<=? and s.start_date<=? and s.end_date>=? and s.status='ACTIVE'", Long.class, end, end, end);
+      byMonth.add(Map.of("month", cursor.toString(), "newCount", newCount, "expiredCount", expired,
+          "terminatedCount", 0L, "renewedCount", renewed, "activeAtEnd", active));
+      newTotal += newCount; expiredTotal += expired; renewedTotal += renewed; dueTotal += due;
+    }
+    Map<String, Object> summary = new LinkedHashMap<>();
+    summary.put("newCount", newTotal); summary.put("expiredCount", expiredTotal);
+    summary.put("terminatedCount", 0L); summary.put("renewedCount", renewedTotal); summary.put("dueCount", dueTotal);
+    summary.put("retentionRate", dueTotal == 0 ? null : Math.round((double)renewedTotal*1000/dueTotal)/10.0);
+    return Map.of("summary", summary, "byMonth", byMonth, "activeMonths", byMonth.stream().filter(r -> ((Number)r.get("activeAtEnd")).longValue()>0).count(),
+        "packages", jdbc.queryForList("select id,package_name name from public.service_packages order by package_name"));
   }
 
   public byte[] auditLogsExport(long actor) {
@@ -1433,10 +1714,62 @@ public class OrganizationService {
             "Audit logs", table(rows, "id", "actor_admin_id", "action", "detail", "created_at")));
   }
 
+  public byte[] tenantAuditLogsExport(long actor, Map<String, String> filters) {
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) auditLogs(actor, 0, 200, filters).get("data");
+    return XlsxWorkbookWriter.write(Map.of("Audit logs", table(rows,
+        "id", "actorName", "action", "entityType", "targetId", "detail", "ipAddress", "createdAt")));
+  }
+
+  public byte[] invoiceExport(long actor, Map<String, String> filters) {
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) invoices(actor, 0, 10000).get("data");
+    List<List<?>> sheet = new ArrayList<>();
+    sheet.add(List.of("Mã hóa đơn", "Doanh nghiệp", "Mã tenant", "Gói", "Từ ngày", "Đến ngày", "Số tiền", "Trạng thái", "Hạn thanh toán", "Ngày thanh toán"));
+    for (Map<String, Object> row : rows) {
+      Map<?, ?> tenant = (Map<?, ?>) row.get("tenant"), period = (Map<?, ?>) row.get("period");
+      sheet.add(Arrays.asList(row.get("invoiceNo"), tenant.get("tenantName"), tenant.get("tenantCode"),
+          period.get("packageName"), period.get("startDate"), period.get("endDate"), row.get("amount"),
+          row.get("status"), row.get("dueDate"), row.get("paidAt")));
+    }
+    return XlsxWorkbookWriter.write(Map.of("Invoices", sheet));
+  }
+
+  public byte[] usageExport(long actor, Map<String, String> filters) {
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) usages(actor, 0, 10000, filters).get("data");
+    List<List<?>> sheet = new ArrayList<>();
+    sheet.add(List.of("Mã tenant", "Doanh nghiệp", "Gói", "Người dùng", "Giới hạn người dùng",
+        "Phòng ban", "Giới hạn phòng ban", "Mẫu đơn", "Giới hạn mẫu đơn", "Ticket kỳ này",
+        "Giới hạn ticket", "Mức sử dụng cao nhất (%)"));
+    for (Map<String, Object> row : rows) {
+      Map<?, ?> metrics = (Map<?, ?>) row.get("metrics");
+      Map<?, ?> users = (Map<?, ?>) metrics.get("maxUsers"), depts = (Map<?, ?>) metrics.get("maxDepartments");
+      Map<?, ?> forms = (Map<?, ?>) metrics.get("maxFormTemplates"), tickets = (Map<?, ?>) metrics.get("maxTicketsPerMonth");
+      sheet.add(Arrays.asList(row.get("tenantCode"), row.get("tenantName"), row.get("packageName"),
+          users.get("used"), users.get("limit"), depts.get("used"), depts.get("limit"),
+          forms.get("used"), forms.get("limit"), tickets.get("used"), tickets.get("limit"), row.get("maxPercent")));
+    }
+    return XlsxWorkbookWriter.write(Map.of("Usage", sheet));
+  }
+
   public byte[] revenueExport(long actor) {
-    List<Map<String, Object>> rows = (List<Map<String, Object>>) revenueReport(actor).get("data");
-    return XlsxWorkbookWriter.write(
-        Map.of("Revenue", table(rows, "month", "revenue", "invoice_count")));
+    return revenueExport(actor, null, null, null);
+  }
+
+  public byte[] revenueExport(long actor, String from, String to, String month) {
+    Map<String, Object> report = revenueReport(actor, from, to, month);
+    List<Map<String, Object>> months = (List<Map<String, Object>>) report.get("byMonth");
+    List<Map<String, Object>> packages = (List<Map<String, Object>>) report.get("byPackage");
+    List<Map<String, Object>> unpaid = (List<Map<String, Object>>) report.get("unpaidInvoices");
+    return XlsxWorkbookWriter.write(Map.of(
+        "Theo tháng", table(months, "month", "amount", "count"),
+        "Theo gói", table(packages, "packageName", "amount", "count"),
+        "Chưa thanh toán", table(unpaid, "invoiceNo", "tenantName", "amount", "dueDate", "overdueDays", "status")));
+  }
+
+  public byte[] growthExport(long actor, String from, String to) {
+    Map<String, Object> report = growthReport(actor, from, to);
+    List<Map<String, Object>> rows = (List<Map<String, Object>>) report.get("byMonth");
+    return XlsxWorkbookWriter.write(Map.of("Growth", table(rows,
+        "month", "newCount", "expiredCount", "terminatedCount", "renewedCount", "activeAtEnd")));
   }
 
   private List<List<?>> table(List<Map<String, Object>> rows, String... columns) {
@@ -1621,9 +1954,61 @@ public class OrganizationService {
                 + " public.service_packages p where p.id=?",
             id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy gói dịch vụ", HttpStatus.NOT_FOUND);
-    Map<String, Object> row = rows.getFirst();
-    row.put("features", parseFeatures(row.remove("features_json")));
-    return row;
+    return packageApiItem(rows.getFirst());
+  }
+
+  private Map<String, Object> packageApiItem(Map<String, Object> row) {
+    Map<String, Object> result = new LinkedHashMap<>();
+    row.forEach(
+        (key, value) -> {
+          if (!"features_json".equals(key)) result.put(toCamelCase(key), value);
+        });
+    result.put("features", parseFeatures(row.get("features_json")));
+    result.putIfAbsent("maxKnowledgeChunks", null);
+    return result;
+  }
+
+  private Map<String, Object> tenantApiItem(Map<String, Object> row) {
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("id", row.get("id"));
+    result.put("tenantCode", row.get("code"));
+    result.put("tenantName", row.get("display_name"));
+    result.put("status", row.get("status"));
+
+    Map<String, Object> packageRef = new LinkedHashMap<>();
+    packageRef.put("id", row.get("package_id"));
+    packageRef.put("packageName", row.get("package_name"));
+    result.put("package", packageRef);
+
+    result.put("effectiveDate", apiDate(row.get("start_date")));
+    result.put("expireDate", apiDate(row.get("end_date")));
+    result.put("schemaVersion", null);
+    result.put("provisionError", null);
+    result.put("userCount", null);
+    result.put("maxUsers", row.get("max_users"));
+    return result;
+  }
+
+  /** Return SQL DATE values as yyyy-MM-dd; the UI uses this value for date arithmetic. */
+  private String apiDate(Object value) {
+    if (value == null) return null;
+    if (value instanceof java.sql.Date date) return date.toLocalDate().toString();
+    if (value instanceof java.time.LocalDate date) return date.toString();
+    String text = value.toString();
+    return text.length() >= 10 ? text.substring(0, 10) : text;
+  }
+
+  private String toCamelCase(String snakeCase) {
+    StringBuilder result = new StringBuilder(snakeCase.length());
+    boolean uppercaseNext = false;
+    for (char character : snakeCase.toCharArray()) {
+      if (character == '_') uppercaseNext = true;
+      else {
+        result.append(uppercaseNext ? Character.toUpperCase(character) : character);
+        uppercaseNext = false;
+      }
+    }
+    return result.toString();
   }
 
   private int activeSubscriptionCount(long id) {

@@ -12,6 +12,7 @@ fi
 umask 077
 {
   printf 'SFLOW_JWT_SECRET_BASE64=%s\n' "$(openssl rand -base64 32 | tr -d '\n')"
+  printf 'SFLOW_APP_AES_KEY_BASE64=%s\n' "$(openssl rand -base64 32 | tr -d '\n')"
   printf 'SFLOW_AUTH_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)"
   printf 'SFLOW_ORG_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)"
   printf 'SFLOW_FORM_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)"

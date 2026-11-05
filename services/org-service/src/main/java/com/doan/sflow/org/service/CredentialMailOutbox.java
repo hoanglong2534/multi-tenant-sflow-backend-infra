@@ -1,0 +1,187 @@
+package com.doan.sflow.org.service;
+
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.List;
+import java.util.Map;
+import com.doan.sflow.exception.BusinessException;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import jakarta.mail.internet.MimeMessage;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.javamail.MimeMessageHelper;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StreamUtils;
+
+/** Durable, encrypted outbox for tenant credentials; SMTP credentials stay in Kubernetes Secret. */
+@Slf4j
+@Component
+public class CredentialMailOutbox {
+  private static final SecureRandom RANDOM = new SecureRandom();
+  private final JdbcTemplate jdbc;
+  private final JavaMailSender mailSender;
+  private final String from;
+  private final byte[] aesKey;
+  private final boolean enabled;
+
+  public CredentialMailOutbox(JdbcTemplate jdbc, JavaMailSender mailSender,
+      @Value("${sflow.mail.from:lienhe@sflow.io.vn}") String from,
+      @Value("${sflow.mail.app-aes-key-base64:}") String keyBase64,
+      @Value("${sflow.mail.enabled:false}") boolean enabled) {
+    this.jdbc = jdbc;
+    this.mailSender = mailSender;
+    this.from = from;
+    this.enabled = enabled;
+    try { this.aesKey = keyBase64.isBlank() ? null : Base64.getDecoder().decode(keyBase64); }
+    catch (IllegalArgumentException ex) { throw new IllegalStateException("SFLOW_APP_AES_KEY_BASE64 must be valid Base64", ex); }
+    if (aesKey != null && aesKey.length != 32)
+      throw new IllegalStateException("SFLOW_APP_AES_KEY_BASE64 must decode to exactly 32 bytes");
+  }
+
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public void enqueueTenantCredentials(String recipient, String fullName, String tenantName,
+      String tenantCode, String username, String password) {
+    String loginUrl = "https://sflow.io.vn/t/" + tenantCode + "/login";
+    String body = "Xin chào " + fullName + ",\n\n"
+        + "Doanh nghiệp " + tenantName + " đã được khởi tạo trên SFLOW.\n"
+        + "Đường dẫn đăng nhập: " + loginUrl + "\n"
+        + "Mã doanh nghiệp: " + tenantCode + "\n"
+        + "Tên đăng nhập quản trị: " + username + "\n"
+        + "Mật khẩu tạm thời: " + password + "\n\n"
+        + "Vui lòng đổi mật khẩu ngay sau lần đăng nhập đầu tiên.\n"
+        + "Trân trọng,\nSFLOW — lienhe@sflow.io.vn";
+    String html;
+    try (var template = new ClassPathResource("templates/mail/tenant-credentials.html").getInputStream()) {
+      html = StreamUtils.copyToString(template, StandardCharsets.UTF_8)
+          .replace("{{fullName}}", html(fullName))
+          .replace("{{tenantName}}", html(tenantName))
+          .replace("{{tenantCode}}", html(tenantCode))
+          .replace("{{username}}", html(username))
+          .replace("{{password}}", html(password))
+          .replace("{{loginUrl}}", html(loginUrl));
+    } catch (Exception ex) {
+      throw new IllegalStateException("Cannot load tenant credential email template", ex);
+    }
+    jdbc.update("insert into public.mail_outbox(recipient_email,subject,encrypted_body) values(?,?,?)",
+        recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
+        encrypt(body + "\n--SFLOW-HTML--\n" + html));
+  }
+
+  @Scheduled(fixedDelayString = "${SFLOW_MAIL_POLL_DELAY_MS:15000}")
+  public void deliverPendingMessages() {
+    if (!enabled) return;
+    jdbc.update("update public.mail_outbox set status='PENDING',available_at=now() "
+        + "where status='SENDING' and created_at < now() - interval '10 minutes'");
+    List<Map<String, Object>> claimed = jdbc.queryForList(
+        "update public.mail_outbox set status='SENDING',attempts=attempts+1 "
+            + "where id=(select id from public.mail_outbox where status='PENDING' "
+            + "order by id for update skip locked limit 1) "
+            + "returning id,recipient_email,subject,encrypted_body,attempts");
+    if (claimed.isEmpty()) return;
+    deliver(claimed.getFirst());
+  }
+
+  /** Sends one selected pending or failed message synchronously for an authorized admin request. */
+  public Map<String, Object> sendNow(long id) {
+    if (!enabled) throw new BusinessException("MSG-52", "Gửi thư hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
+    List<Map<String, Object>> claimed = jdbc.queryForList(
+        "update public.mail_outbox set status='SENDING',attempts=case when status='FAILED' "
+            + "then 1 else attempts+1 end where id=? and status in ('PENDING','FAILED') "
+            + "returning id,recipient_email,subject,encrypted_body,attempts", id);
+    if (claimed.isEmpty()) {
+      List<String> states = jdbc.queryForList("select status from public.mail_outbox where id=?", String.class, id);
+      if (states.isEmpty()) throw new BusinessException("MSG-32", "Không tìm thấy thư trong hàng đợi", HttpStatus.NOT_FOUND);
+      if ("SENT".equals(states.getFirst())) return Map.of("id", id, "status", "SENT");
+      throw new BusinessException("MSG-58", "Thư đang được gửi hoặc chưa thể gửi lại", HttpStatus.CONFLICT);
+    }
+    deliver(claimed.getFirst());
+    String status = jdbc.queryForObject("select status from public.mail_outbox where id=?", String.class, id);
+    return Map.of("id", id, "status", status);
+  }
+
+  /** Claims and sends the oldest due message immediately, without waiting for the scheduler. */
+  public Map<String, Object> sendNextNow() {
+    if (!enabled) throw new BusinessException("MSG-52", "Gửi thư hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
+    List<Map<String, Object>> claimed = jdbc.queryForList(
+        "update public.mail_outbox set status='SENDING',attempts=attempts+1 "
+            + "where id=(select id from public.mail_outbox where status='PENDING' "
+            + "and available_at<=now() order by id for update skip locked limit 1) "
+            + "returning id,recipient_email,subject,encrypted_body,attempts");
+    if (claimed.isEmpty()) return Map.of("status", "EMPTY", "message", "Không có thư đến hạn gửi");
+    Map<String, Object> row = claimed.getFirst();
+    deliver(row);
+    long id = ((Number) row.get("id")).longValue();
+    String status = jdbc.queryForObject("select status from public.mail_outbox where id=?", String.class, id);
+    return Map.of("id", id, "status", status);
+  }
+
+  private void deliver(Map<String, Object> row) {
+    long id = ((Number) row.get("id")).longValue();
+    try {
+      String content = decrypt(row.get("encrypted_body").toString());
+      int htmlSeparator = content.indexOf("\n--SFLOW-HTML--\n");
+      MimeMessage message = mailSender.createMimeMessage();
+      MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
+      helper.setFrom(from, "SFLOW");
+      helper.setTo(row.get("recipient_email").toString());
+      helper.setSubject(row.get("subject").toString());
+      if (htmlSeparator < 0) helper.setText(content, false);
+      else helper.setText(content.substring(0, htmlSeparator),
+          content.substring(htmlSeparator + "\n--SFLOW-HTML--\n".length()));
+      mailSender.send(message);
+      jdbc.update("update public.mail_outbox set status='SENT',sent_at=now(),last_error=null where id=?", id);
+    } catch (Exception ex) {
+      int attempts = ((Number) row.get("attempts")).intValue();
+      int delaySeconds = Math.min(3600, attempts * 60);
+      String error = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+      if (error.length() > 1000) error = error.substring(0, 1000);
+      jdbc.update("update public.mail_outbox set status=?,available_at=now()+(? * interval '1 second'),"
+              + "last_error=? where id=?", attempts >= 8 ? "FAILED" : "PENDING", delaySeconds, error, id);
+      log.error("Tenant credential mail delivery failed; outboxId={} attempt={}", id, attempts, ex);
+    }
+  }
+
+  private String html(String value) {
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&#39;");
+  }
+
+  private String encrypt(String value) {
+    try {
+      if (aesKey == null) throw new IllegalStateException("SFLOW_APP_AES_KEY_BASE64 is required to queue credential mail");
+      byte[] nonce = new byte[12];
+      RANDOM.nextBytes(nonce);
+      Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+      cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(128, nonce));
+      byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+      return Base64.getEncoder().encodeToString(ByteBuffer.allocate(nonce.length + encrypted.length)
+          .put(nonce).put(encrypted).array());
+    } catch (Exception ex) {
+      throw new IllegalStateException("Cannot encrypt outgoing credential mail", ex);
+    }
+  }
+
+  private String decrypt(String encoded) throws Exception {
+    byte[] payload = Base64.getDecoder().decode(encoded);
+    if (payload.length < 12 + 16) throw new IllegalArgumentException("Invalid encrypted outbox payload");
+    ByteBuffer buffer = ByteBuffer.wrap(payload);
+    byte[] nonce = new byte[12];
+    buffer.get(nonce);
+    byte[] encrypted = new byte[buffer.remaining()];
+    buffer.get(encrypted);
+    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+    cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(128, nonce));
+    return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+  }
+}

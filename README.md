@@ -84,6 +84,11 @@ nhiên vào `.env.backend`, file này đã được Git ignore:
 bash infra/apps/create-dev-secrets-env.sh
 ```
 
+Script cũng sinh `SFLOW_APP_AES_KEY_BASE64` để mã hoá thông tin đăng nhập trong mail outbox.
+Mật khẩu SMTP nằm riêng trong `.env.mail` (mẫu `infra/apps/backend-mail-secrets.env.example`), không đặt trong
+`.env.backend`, ConfigMap hoặc Git. `release.sh` hợp nhất hai file vào Kubernetes Secret. Cấu hình SMTP công khai
+được đặt trong `infra/apps/backend-config.yaml`; địa chỉ gửi là `lienhe@sflow.io.vn`.
+
 Không commit hay gửi file này qua chat.
 
 **Bước 2 — build và deploy.** Cài Docker, đăng nhập Docker Hub. Dùng tag mới
@@ -99,6 +104,15 @@ Script tạo sáu DB role qua tính năng quản lý role của CloudNativePG, c
 migration, tạo Secret cho app, build/push sáu image, deploy Kustomize rồi đợi từng
 service Ready. Nó dừng để bạn xác nhận trước khi bắt đầu. Không cần bật PostgreSQL
 superuser access cho việc này.
+
+Khách gửi form `/api/public/contact-requests` sẽ được lưu trong `public.contact_requests`.
+Quản trị viên tạo tenant từ yêu cầu ở màn Yêu cầu tư vấn; sau khi provisioning thành công,
+thông tin đăng nhập được mã hoá AES-256-GCM trong `public.mail_outbox`. Worker của `org-service`
+gửi thư từ `lienhe@sflow.io.vn` và thử lại tối đa 8 lần. Xem các thư đang chờ hoặc lỗi bằng
+`select id,recipient_email,status,attempts,last_error from public.mail_outbox order by id desc;`.
+Worker tự lấy thư mỗi 15 giây. Quản trị viên nền tảng có thể gửi ngay thư kế tiếp bằng
+`POST /api/admin/mail-outbox/send-next`, hoặc gửi/thử lại một thư theo ID bằng
+`POST /api/admin/mail-outbox/{id}/send-now` với Bearer token nền tảng.
 
 **Bước 3 — kiểm tra API:**
 

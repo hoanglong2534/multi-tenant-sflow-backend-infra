@@ -52,6 +52,9 @@ spec:
             - { name: SFLOW_ORG_DB_USERNAME, value: sflow_org_app }
             - { name: SFLOW_ORG_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_ORG_DB_PASSWORD } } }
             - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+            - { name: SFLOW_APP_AES_KEY_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_APP_AES_KEY_BASE64 } } }
+            - { name: SFLOW_MAIL_USERNAME, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_MAIL_USERNAME, optional: true } } }
+            - { name: SFLOW_MAIL_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_MAIL_PASSWORD, optional: true } } }
           envFrom: [{ configMapRef: { name: sflow-backend-config } }]
           readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }

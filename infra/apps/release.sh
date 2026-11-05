@@ -6,6 +6,7 @@ TAG="${TAG:-dev-$(date +%Y%m%d%H%M)}"
 NAMESPACE="${NAMESPACE:-sflow-app}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SECRET_ENV_FILE="${SECRET_ENV_FILE:-${ROOT}/.env.backend}"
+MAIL_SECRET_ENV_FILE="${MAIL_SECRET_ENV_FILE:-${ROOT}/.env.mail}"
 IMAGE_PULL_SECRET="${IMAGE_PULL_SECRET:-${GHCR_PULL_SECRET:-}}"
 
 if [[ ! -f "${SECRET_ENV_FILE}" ]]; then
@@ -16,6 +17,7 @@ fi
 
 required_keys=(
   SFLOW_JWT_SECRET_BASE64
+  SFLOW_APP_AES_KEY_BASE64
   SFLOW_AUTH_DB_PASSWORD
   SFLOW_ORG_DB_PASSWORD
   SFLOW_FORM_DB_PASSWORD
@@ -60,8 +62,12 @@ if [[ -n "${IMAGE_PULL_SECRET}" ]]; then
   kubectl -n "${NAMESPACE}" patch serviceaccount default \
     --type=merge -p "{\"imagePullSecrets\":[{\"name\":\"${IMAGE_PULL_SECRET}\"}]}"
 fi
+secret_args=(--from-env-file="${SECRET_ENV_FILE}")
+if [[ -f "${MAIL_SECRET_ENV_FILE}" ]]; then
+  secret_args+=(--from-env-file="${MAIL_SECRET_ENV_FILE}")
+fi
 kubectl -n "${NAMESPACE}" create secret generic sflow-backend-secrets \
-  --from-env-file="${SECRET_ENV_FILE}" \
+  "${secret_args[@]}" \
   --dry-run=client -o yaml | kubectl apply -f -
 
 REGISTRY="${REGISTRY}" TAG="${TAG}" bash "${ROOT}/infra/apps/build-images.sh"

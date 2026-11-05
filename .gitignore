@@ -1,6 +1,7 @@
 .env
 .env.backend
 .env.backend.*
+.env.mail
 *.secrets.env
 .idea/
 .vscode/

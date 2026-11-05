@@ -28,8 +28,20 @@ spring:
       host: ${SFLOW_REDIS_HOST:redis-service.sflow-shared-infra.svc.cluster.local}
       port: ${SFLOW_REDIS_PORT:6379}
       password: ${SFLOW_REDIS_PASSWORD:}
+  mail:
+    host: ${SFLOW_MAIL_HOST:localhost}
+    port: ${SFLOW_MAIL_PORT:587}
+    username: ${SFLOW_MAIL_USERNAME:}
+    password: ${SFLOW_MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${SFLOW_MAIL_SMTP_AUTH:true}
+      mail.smtp.starttls.enable: ${SFLOW_MAIL_STARTTLS:true}
 
 sflow:
+  mail:
+    enabled: ${SFLOW_MAIL_ENABLED:false}
+    from: ${SFLOW_MAIL_FROM:lienhe@sflow.io.vn}
+    app-aes-key-base64: ${SFLOW_APP_AES_KEY_BASE64:}
   security:
     jwt-secret-base64: ${SFLOW_JWT_SECRET_BASE64:}
   tenancy:
@@ -40,6 +52,7 @@ sflow:
 
 server:
   port: ${SERVER_PORT:8082}
+  forward-headers-strategy: framework
 
 springdoc:
   api-docs:

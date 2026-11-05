@@ -8,6 +8,10 @@ data:
   SFLOW_REDIS_PORT: "6379"
   SFLOW_DB_POOL_SIZE: "10"
   SFLOW_TENANCY_SCHEMA_PREFIX: tenant_
+  SFLOW_MAIL_ENABLED: "true"
+  SFLOW_MAIL_HOST: smtppro.zoho.com
+  SFLOW_MAIL_PORT: "587"
+  SFLOW_MAIL_FROM: lienhe@sflow.io.vn
   MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info
 # Create Secret sflow-backend-secrets out-of-band before applying the Deployments:
 # kubectl -n sflow-app create secret generic sflow-backend-secrets \

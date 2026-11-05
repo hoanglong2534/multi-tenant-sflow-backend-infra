@@ -78,6 +78,12 @@ spec:
       services:
         - name: org-service
           port: 8082
+    - match: Host(`sflow.io.vn`) && PathPrefix(`/api/public`)
+      kind: Rule
+      priority: 900
+      services:
+        - name: org-service
+          port: 8082
     - match: Host(`sflow.io.vn`) && PathPrefix(`/api/forms`)
       kind: Rule
       services:

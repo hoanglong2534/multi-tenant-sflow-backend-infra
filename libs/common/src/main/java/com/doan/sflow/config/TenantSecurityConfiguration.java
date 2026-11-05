@@ -3,6 +3,7 @@ package com.doan.sflow.config;
 import com.doan.sflow.response.ApiError;
 import com.doan.sflow.response.ApiResponse;
 import com.doan.sflow.tenancy.TenantFilter;
+import com.doan.sflow.response.RequestIdFilter;
 import java.util.Base64;
 import javax.crypto.spec.SecretKeySpec;
 import org.springframework.beans.factory.annotation.Value;
@@ -71,15 +72,16 @@ public class TenantSecurityConfiguration {
                         "/swagger-ui/**",
                         "/swagger-ui.html",
                         "/actuator/health/**",
+                        "/api/public/**",
                         "/api/payment/**")
                     .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/t/*/login-info")
+                    .requestMatchers(HttpMethod.GET, "/api/t/*/auth/login-info")
                     .permitAll()
                     .requestMatchers(
                         HttpMethod.POST,
-                        "/api/t/*/login",
-                        "/api/t/*/forgot-password",
-                        "/api/t/*/reset-password/**")
+                        "/api/t/*/auth/login",
+                        "/api/t/*/auth/forgot-password",
+                        "/api/t/*/auth/reset-password/**")
                     .permitAll()
                     .requestMatchers(
                         HttpMethod.POST,
@@ -123,15 +125,28 @@ public class TenantSecurityConfiguration {
     return registration;
   }
 
+  @Bean
+  FilterRegistrationBean<RequestIdFilter> requestIdFilterRegistration() {
+    FilterRegistrationBean<RequestIdFilter> registration =
+        new FilterRegistrationBean<>(new RequestIdFilter());
+    registration.setOrder(Ordered.HIGHEST_PRECEDENCE);
+    return registration;
+  }
+
   private boolean isPreLogin(String method, String path) {
     if (!path.startsWith("/api/t/")) return false;
-    String suffix = path.substring(path.lastIndexOf('/') + 1);
-    return ("GET".equals(method) && "login-info".equals(suffix))
+    String[] parts = path.split("/");
+    if (parts.length < 6 || !"auth".equals(parts[4])) return false;
+    String route = path.substring(path.indexOf("/api/t/") + "/api/t/".length());
+    String[] routeParts = route.split("/");
+    if (routeParts.length < 3) return false;
+    String endpoint = routeParts[2];
+    return ("GET".equals(method) && "login-info".equals(endpoint) && routeParts.length == 3)
         || ("POST".equals(method)
-            && ("login".equals(suffix)
-                || "forgot-password".equals(suffix)
-                || "verify".equals(suffix)
-                || "reset-password".equals(suffix)));
+            && (("login".equals(endpoint) || "forgot-password".equals(endpoint)
+                    || "reset-password".equals(endpoint))
+                || ("reset-password".equals(endpoint) && routeParts.length == 4
+                    && "verify".equals(routeParts[3]))));
   }
 
   private boolean isPublicPlatformAuthentication(String method, String path) {

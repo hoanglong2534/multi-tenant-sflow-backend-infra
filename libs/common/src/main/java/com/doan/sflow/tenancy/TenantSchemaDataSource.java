@@ -40,7 +40,10 @@ public final class TenantSchemaDataSource extends AbstractDataSource {
     String schema = schemaPrefix + tenantCode;
     String quotedSchema = "\"" + schema.replace("\"", "\"\"") + "\"";
     try (Statement statement = connection.createStatement()) {
-      statement.execute("SET search_path TO " + quotedSchema + ", public");
+      // Keep tenant table lookup inside that tenant schema. Master tables are addressed
+      // explicitly as public.<table>; including public here would silently expose a shared
+      // fallback table whenever a tenant migration is incomplete.
+      statement.execute("SET search_path TO " + quotedSchema);
     } catch (SQLException setupFailure) {
       try {
         connection.close();

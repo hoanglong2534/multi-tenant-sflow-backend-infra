@@ -110,6 +110,7 @@ public class TenantFilter extends OncePerRequestFilter {
     String path = request.getRequestURI();
     return path.startsWith("/api/")
         && !path.startsWith("/api/admin/")
+        && !path.startsWith("/api/public/")
         && !path.startsWith("/api/payment/")
         && !path.startsWith("/api/reports/admin/");
   }

@@ -103,12 +103,16 @@ public class AuthService {
     List<Map<String, Object>> rows =
         jdbc.queryForList("select * from public.system_admins where username=?", username);
     if (rows.isEmpty())
-      throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
+      {
+        platformLoginAudit(null, "LOGIN_FAILED", username);
+        throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
+      }
     Map<String, Object> admin = rows.getFirst();
     Instant locked = instant(admin.get("locked_until"));
     if (locked != null && locked.isAfter(Instant.now()))
       throw error("MSG-13", "Tài khoản đang bị khóa", HttpStatus.FORBIDDEN);
     if (!passwords.matches(password, (String) admin.get("password_hash"))) {
+      platformLoginAudit(((Number) admin.get("id")).longValue(), "LOGIN_FAILED", username);
       int attempts = ((Number) admin.getOrDefault("failed_login_attempts", 0)).intValue() + 1;
       jdbc.update(
           "update public.system_admins set failed_login_attempts=?,locked_until=? where id=?",
@@ -125,6 +129,7 @@ public class AuthService {
     if (!"ACTIVE".equals(admin.get("status")))
       throw error("MSG-13", "Tài khoản không hoạt động", HttpStatus.FORBIDDEN);
     long id = ((Number) admin.get("id")).longValue();
+    platformLoginAudit(id, "LOGIN", username);
     jdbc.update(
         "update public.system_admins set"
             + " failed_login_attempts=0,locked_until=null,last_login_at=now() where id=?",
@@ -146,6 +151,12 @@ public class AuthService {
             "PLATFORM",
             "mustChangePassword",
             Boolean.TRUE.equals(admin.get("must_change_password"))));
+  }
+
+  private void platformLoginAudit(Long actorId, String action, String username) {
+    jdbc.update("insert into public.platform_audit_logs(actor_admin_id,action,detail) "
+            + "values(?,?,jsonb_build_object('username',?))", actorId, action,
+        Objects.toString(username, ""));
   }
 
   public Map<String, Object> platformMe(Jwt jwt) {
@@ -177,7 +188,7 @@ public class AuthService {
                 "select password_hash from public.system_admins where id=?",
                 String.class,
                 admin.get("id"))))
-      throw error("MSG-10", "Mật khẩu hiện tại không đúng", HttpStatus.UNAUTHORIZED);
+      throw error("MSG-27", "Mật khẩu hiện tại không đúng", HttpStatus.BAD_REQUEST);
     jdbc.update(
         "update public.system_admins set password_hash=?,must_change_password=false where id=?",
         passwords.encode(next),
@@ -208,9 +219,13 @@ public class AuthService {
     identity.put("positionId", user.get("position_id"));
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("user", identity);
-    result.put("permissions", permissions.getPermissions(id, tenant));
+    // The API contract serializes permissions as a JSON array; expose a stable List
+    // instead of the Set returned by the permission cache (AuthContractController.toMe
+    // maps this field to List<String>).
+    Set<String> userPermissions = permissions.getPermissions(id, tenant);
+    result.put("permissions", userPermissions.stream().sorted().toList());
     result.put("tenant", loginInfo(tenant));
-    result.put("isTenantAdmin", permissions.getPermissions(id, tenant).contains("TENANT_ADMIN"));
+    result.put("isTenantAdmin", userPermissions.contains("TENANT_ADMIN"));
     result.put("managedDepartmentIds", List.of());
     result.put("modules", Map.of());
     result.put("mustChangePassword", user.get("must_change_password"));
@@ -304,11 +319,11 @@ public class AuthService {
       throw error("MSG-58", "Mật khẩu xác nhận không khớp", HttpStatus.BAD_REQUEST);
     validatePassword(next);
     if (current == null || current.isBlank())
-      throw error("MSG-10", "Mật khẩu hiện tại không đúng", HttpStatus.UNAUTHORIZED);
+      throw error("MSG-27", "Mật khẩu hiện tại không đúng", HttpStatus.BAD_REQUEST);
     long id = subject(jwt);
     Map<String, Object> user = requireUser(id);
     if (!passwords.matches(current, (String) user.get("password_hash")))
-      throw error("MSG-10", "Mật khẩu hiện tại không đúng", HttpStatus.UNAUTHORIZED);
+      throw error("MSG-27", "Mật khẩu hiện tại không đúng", HttpStatus.BAD_REQUEST);
     jdbc.update(
         "update users set password_hash=?, must_change_password=false, updated_at=now() where id=?",
         passwords.encode(next),
@@ -438,12 +453,13 @@ public class AuthService {
 
   private void validatePassword(String raw) {
     if (raw == null
-        || raw.length() < 12
+        || raw.length() < 8
         || raw.length() > 128
-        || raw.chars().anyMatch(Character::isWhitespace))
+        || raw.chars().noneMatch(Character::isLetter)
+        || raw.chars().noneMatch(Character::isDigit))
       throw error(
-          "MSG-58",
-          "Mật khẩu mới phải dài từ 12 đến 128 ký tự và không chứa khoảng trắng",
+          "MSG-25",
+          "Mật khẩu phải có ít nhất 8 ký tự, gồm chữ cái và chữ số",
           HttpStatus.BAD_REQUEST);
   }
 

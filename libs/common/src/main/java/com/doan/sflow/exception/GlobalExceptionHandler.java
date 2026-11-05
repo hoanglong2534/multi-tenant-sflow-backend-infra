@@ -13,6 +13,10 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.slf4j.MDC;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.dao.OptimisticLockingFailureException;
+import java.time.format.DateTimeParseException;
 
 @Slf4j
 @RestControllerAdvice
@@ -21,8 +25,31 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException ex) {
     log.warn("Business Exception [{}]: {}", ex.getCode(), ex.getMessage());
-    ApiError error = ApiError.builder().code(ex.getCode()).message(ex.getMessage()).build();
-    return ResponseEntity.status(ex.getStatus()).body(ApiResponse.fail(error));
+    ApiError error = ApiError.builder().code(ex.getCode()).message(ex.getMessage())
+        .fields(List.of()).action(ex.getStatus().value() == 422 || ex.getStatus().value() == 429
+            ? "Kiểm tra thông tin và thử lại." : null).build();
+    ResponseEntity.BodyBuilder response = ResponseEntity.status(ex.getStatus());
+    if (ex.getStatus() == HttpStatus.TOO_MANY_REQUESTS) response.header("Retry-After", "600");
+    return response.body(ApiResponse.fail(error));
+  }
+
+  @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+  public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+    ApiError error = ApiError.builder().code("MSG-58").message("Tham số " + ex.getName() + " không hợp lệ")
+        .fields(List.of(FieldErrorDetail.builder().key(ex.getName()).message("Giá trị không đúng định dạng").build())).build();
+    return ResponseEntity.badRequest().body(ApiResponse.fail(error));
+  }
+
+  @ExceptionHandler(OptimisticLockingFailureException.class)
+  public ResponseEntity<ApiResponse<Void>> handleOptimisticLock(OptimisticLockingFailureException ex) {
+    ApiError error = ApiError.builder().code("MSG-61").message("Dữ liệu vừa được thay đổi. Hãy tải lại rồi thử lại.").build();
+    return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiResponse.fail(error));
+  }
+
+  @ExceptionHandler({NumberFormatException.class, DateTimeParseException.class})
+  public ResponseEntity<ApiResponse<Void>> handleInvalidParameter(RuntimeException ex) {
+    ApiError error = ApiError.builder().code("MSG-58").message("Tham số yêu cầu không hợp lệ").build();
+    return ResponseEntity.badRequest().body(ApiResponse.fail(error));
   }
 
   // 2. Bắt lỗi Validate Form (@Valid thất bại - HTTP 400 - MSG-58)
@@ -49,7 +76,8 @@ public class GlobalExceptionHandler {
   // 3. Bắt lỗi sập không lường trước (HTTP 500 - MSG-59 kèm mã ref 8 ký tự, giấu chi tiết lỗi)
   @ExceptionHandler(Exception.class)
   public ResponseEntity<ApiResponse<Void>> handleGeneralException(Exception ex) {
-    String referenceCode = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+    String referenceCode = MDC.get("requestId");
+    if (referenceCode == null) referenceCode = UUID.randomUUID().toString();
     log.error("Internal Server Error [Ref: {}]", referenceCode, ex);
     ApiError error =
         ApiError.builder()

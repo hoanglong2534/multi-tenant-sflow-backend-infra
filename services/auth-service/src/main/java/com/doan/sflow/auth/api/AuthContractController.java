@@ -12,7 +12,9 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -202,6 +204,11 @@ public class AuthContractController {
   private Me toMe(Map<String, Object> m) {
     Map<String, Object> u = (Map<String, Object>) m.get("user"),
         t = (Map<String, Object>) m.get("tenant");
+    List<ActingFor> actingFor = ((List<Map<String, Object>>) m.getOrDefault("actingFor", List.of()))
+        .stream()
+        .map(row -> new ActingFor(Objects.toString(row.get("fullName"), ""),
+            Objects.toString(row.get("toDate"), "")))
+        .toList();
     return new Me(
         new MeUser(
             ((Number) u.get("id")).longValue(),
@@ -219,6 +226,7 @@ public class AuthContractController {
         (java.util.List<String>) m.get("permissions"),
         (Boolean) m.get("isTenantAdmin"),
         (java.util.List<Long>) m.get("managedDepartmentIds"),
+        actingFor,
         (java.util.Map<String, Boolean>) m.get("modules"),
         (Boolean) m.get("mustChangePassword"),
         (Boolean) m.get("privacyNoticeRequired"));
@@ -285,9 +293,12 @@ public class AuthContractController {
       java.util.List<String> permissions,
       boolean isTenantAdmin,
       java.util.List<Long> managedDepartmentIds,
+      java.util.List<ActingFor> actingFor,
       java.util.Map<String, Boolean> modules,
       boolean mustChangePassword,
       boolean privacyNoticeRequired) {}
+
+  public record ActingFor(String fullName, String toDate) {}
 
   public record MeUser(
       long id,

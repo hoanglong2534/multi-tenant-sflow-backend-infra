@@ -226,8 +226,22 @@ public class AuthService {
     result.put("permissions", userPermissions.stream().sorted().toList());
     result.put("tenant", loginInfo(tenant));
     result.put("isTenantAdmin", userPermissions.contains("TENANT_ADMIN"));
-    result.put("managedDepartmentIds", List.of());
-    result.put("modules", Map.of());
+    result.put("managedDepartmentIds", jdbc.queryForList(
+        "select id from departments where manager_user_id=? order by id", Long.class, id));
+    result.put("actingFor", jdbc.queryForList(
+        "select u.full_name as \"fullName\",d.end_date as \"toDate\" from delegations d "
+            + "join users u on u.id=d.delegator_id where d.delegate_id=? and d.status='ACTIVE' "
+            + "and current_date between d.start_date and d.end_date order by d.end_date,u.full_name", id));
+    Map<String, Object> featureRow = jdbc.queryForMap(
+        "select coalesce((p.features_json::jsonb->>'tickets')::boolean,true) as tickets,"
+            + "coalesce((p.features_json::jsonb->>'report')::boolean,false) as report,"
+            + "coalesce((p.features_json::jsonb->>'ai')::boolean,false) as ai "
+            + "from public.tenants t left join public.service_packages p on p.id=t.package_id "
+            + "where t.code=?", tenant);
+    result.put("modules", Map.of(
+        "tickets", Boolean.TRUE.equals(featureRow.get("tickets")),
+        "report", Boolean.TRUE.equals(featureRow.get("report")),
+        "ai", Boolean.TRUE.equals(featureRow.get("ai"))));
     result.put("mustChangePassword", user.get("must_change_password"));
     result.put("privacyNoticeRequired", !Boolean.TRUE.equals(user.get("privacy_notice_ack")));
     return result;

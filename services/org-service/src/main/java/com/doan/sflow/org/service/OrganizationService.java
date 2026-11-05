@@ -3453,29 +3453,61 @@ public class OrganizationService {
 
   public List<Map<String, Object>> departmentTree() {
     requireOrgPermission("ORG_VIEW");
-    List<Map<String, Object>> rows =
+    List<Map<String, Object>> sourceRows =
         jdbc.queryForList(
             "select d.id,d.code as \"deptCode\",d.name as \"deptName\",d.description,d.level_id as"
-                + " \"levelId\",l.level_name as \"levelName\",d.parent_id as"
-                + " \"parentId\",d.manager_user_id as \"managerId\",d.deputy_manager_user_id as"
-                + " \"deputyManagerId\",(select count(*) from users u where u.department_id=d.id"
+                + " \"levelId\",l.level_order as \"levelOrder\",l.level_name as \"levelName\","
+                + "d.parent_id as \"parentId\",p.name as \"parentName\","
+                + "d.manager_user_id as \"managerId\",m.full_name as \"managerName\","
+                + "d.deputy_manager_user_id as \"deputyManagerId\",dm.full_name as \"deputyManagerName\","
+                + "(select count(*) from users u where u.department_id=d.id"
                 + " and u.status='ACTIVE') as \"memberCount\",(select count(*) from departments c"
                 + " where c.parent_id=d.id) as \"childCount\",d.sort_order as \"sortOrder\" from"
-                + " departments d left join org_levels l on l.id=d.level_id order by"
-                + " d.sort_order,d.id");
+                + " departments d left join org_levels l on l.id=d.level_id"
+                + " left join departments p on p.id=d.parent_id"
+                + " left join users m on m.id=d.manager_user_id"
+                + " left join users dm on dm.id=d.deputy_manager_user_id"
+                + " order by d.name,d.id");
+    List<Map<String, Object>> rows = new ArrayList<>();
     Map<Long, Map<String, Object>> byId = new LinkedHashMap<>();
-    for (Map<String, Object> row : rows) {
-      row.put("children", new ArrayList<Map<String, Object>>());
-      byId.put(((Number) row.get("id")).longValue(), row);
+    for (Map<String, Object> source : sourceRows) {
+      Map<String, Object> node = new LinkedHashMap<>();
+      node.put("id", source.get("id"));
+      node.put("deptCode", source.get("deptCode"));
+      node.put("deptName", source.get("deptName"));
+      node.put("description", source.get("description"));
+      Map<String, Object> level = new LinkedHashMap<>();
+      level.put("id", source.get("levelId"));
+      level.put("levelOrder", source.get("levelOrder"));
+      level.put("levelName", source.get("levelName"));
+      node.put("level", level);
+      node.put("parent", source.get("parentId") == null ? null : Map.of(
+          "id", source.get("parentId"), "deptName", source.get("parentName")));
+      node.put("manager", personRef(source.get("managerId"), source.get("managerName")));
+      node.put("deputyManager", personRef(source.get("deputyManagerId"), source.get("deputyManagerName")));
+      node.put("memberCount", source.get("memberCount"));
+      node.put("childCount", source.get("childCount"));
+      node.put("children", new ArrayList<Map<String, Object>>());
+      rows.add(node);
+      byId.put(((Number) source.get("id")).longValue(), node);
     }
     List<Map<String, Object>> roots = new ArrayList<>();
-    for (Map<String, Object> row : rows) {
-      Object parent = row.get("parentId");
+    for (int i = 0; i < rows.size(); i++) {
+      Map<String, Object> node = rows.get(i);
+      Object parent = sourceRows.get(i).get("parentId");
       if (parent instanceof Number n && byId.containsKey(n.longValue()))
-        ((List<Map<String, Object>>) byId.get(n.longValue()).get("children")).add(row);
-      else roots.add(row);
+        ((List<Map<String, Object>>) byId.get(n.longValue()).get("children")).add(node);
+      else roots.add(node);
     }
     return roots;
+  }
+
+  private Map<String, Object> personRef(Object id, Object fullName) {
+    if (id == null) return null;
+    Map<String, Object> person = new LinkedHashMap<>();
+    person.put("id", id);
+    person.put("fullName", fullName);
+    return person;
   }
 
   public Map<String, Object> pagedDepartments(

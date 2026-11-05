@@ -796,55 +796,70 @@ public class TicketApplicationService {
   }
 
   public Map<String, Object> reportDashboard(long actor) {
-    boolean all = hasPermission(actor, "TICKET_VIEW_ALL"),
-        dept = hasPermission(actor, "TICKET_VIEW_DEPT");
-    List<Map<String, Object>> counts;
-    if (all)
-      counts =
-          jdbc.queryForList(
-              "select status,count(*) as total from tickets group by status order by status");
-    else if (dept)
-      counts =
-          jdbc.queryForList(
-              "with recursive managed(id) as (select id from departments where manager_user_id=?"
-                  + " union all select d.id from departments d join managed m on d.parent_id=m.id)"
-                  + " select t.status,count(*) as total from tickets t join users u on"
-                  + " u.id=t.submitter_id where u.department_id in(select id from managed) group by"
-                  + " t.status order by t.status",
-              actor);
-    else
-      counts =
-          jdbc.queryForList(
-              "select status,count(*) as total from tickets where submitter_id=? group by status"
-                  + " order by status",
-              actor);
-    Map<String, Long> status = new LinkedHashMap<>();
-    long total = 0;
-    for (Map<String, Object> r : counts) {
-      long n = ((Number) r.get("total")).longValue();
-      status.put(r.get("status").toString(), n);
-      total += n;
+    boolean canViewOwn = hasPermission(actor, "TICKET_VIEW_OWN");
+    long pending = jdbc.queryForObject(
+        "select count(distinct ticket_id) from ticket_steps where assignee_user_id=? and status='PENDING'",
+        Long.class, actor);
+    List<Map<String, Object>> assignedItems = jdbc.queryForList(
+        "select t.id as \"ticketId\",coalesce(t.ticket_code,'T-'||t.id) as \"ticketCode\","
+            + "coalesce(f.name,'') as \"formName\",coalesce(u.full_name,'') as \"creatorName\","
+            + "coalesce(ws.name,'') as \"stepName\" from ticket_steps ts join tickets t on t.id=ts.ticket_id "
+            + "left join form_templates f on f.id=t.form_id left join users u on u.id=t.submitter_id "
+            + "left join workflow_steps ws on ws.id=ts.workflow_step_id "
+            + "where ts.assignee_user_id=? and ts.status='PENDING' order by ts.step_order,t.created_at limit 5",
+        actor);
+    List<Map<String, Object>> mineItems = new ArrayList<>();
+    for (Map<String, Object> row : assignedItems) {
+      Map<String, Object> item = new LinkedHashMap<>(row);
+      item.put("dueDate", null);
+      item.put("deadline", null);
+      mineItems.add(item);
     }
-    Integer drafts =
-        jdbc.queryForObject(
-            "select count(*) from tickets where submitter_id=? and status='DRAFT'",
-            Integer.class,
-            actor);
-    Integer assigned =
-        jdbc.queryForObject(
-            "select count(distinct ticket_id) from ticket_steps where assignee_user_id=? and"
-                + " status='PENDING'",
-            Integer.class,
-            actor);
-    return Map.of(
-        "total",
-        total,
-        "byStatus",
-        status,
-        "drafts",
-        drafts == null ? 0 : drafts,
-        "assignedToMe",
-        assigned == null ? 0 : assigned);
+    Map<String, Object> mine = new LinkedHashMap<>();
+    mine.put("pendingCount", pending);
+    mine.put("overdueCount", 0);
+    mine.put("items", mineItems);
+
+    Map<String, Object> dashboard = new LinkedHashMap<>();
+    dashboard.put("mine", mine);
+    if (canViewOwn) {
+      Long running = jdbc.queryForObject(
+          "select count(*) from tickets where submitter_id=? and status in ('PENDING','REVISION_REQUESTED')",
+          Long.class, actor);
+      Long revisions = jdbc.queryForObject(
+          "select count(*) from tickets where submitter_id=? and status='REVISION_REQUESTED'",
+          Long.class, actor);
+      Long submitted = jdbc.queryForObject(
+          "select count(*) from tickets where submitter_id=? and status<>'DRAFT'", Long.class, actor);
+      List<Map<String, Object>> recent = jdbc.queryForList(
+          "select t.id as \"ticketId\",coalesce(t.ticket_code,'T-'||t.id) as \"ticketCode\","
+              + "coalesce(f.name,'') as \"formName\",t.status,coalesce(t.submitted_at,t.created_at) as \"submittedAt\","
+              + "greatest(0,3-coalesce(t.revision_count,0)) as \"revisionsLeft\","
+              + "(select ws.name from ticket_steps ts left join workflow_steps ws on ws.id=ts.workflow_step_id "
+              + "where ts.ticket_id=t.id and ts.status='PENDING' order by ts.step_order limit 1) as \"stepName\" "
+              + "from tickets t left join form_templates f on f.id=t.form_id "
+              + "where t.submitter_id=? and t.status<>'DRAFT' order by coalesce(t.submitted_at,t.created_at) desc limit 5",
+          actor);
+      Map<String, Object> myTickets = new LinkedHashMap<>();
+      myTickets.put("runningCount", running == null ? 0 : running);
+      myTickets.put("revisionCount", revisions == null ? 0 : revisions);
+      myTickets.put("submittedTotal", submitted == null ? 0 : submitted);
+      myTickets.put("items", recent);
+      dashboard.put("myTickets", myTickets);
+    }
+    if (hasPermission(actor, "TICKET_REASSIGN") || hasPermission(actor, "TICKET_CANCEL")) {
+      dashboard.put("requests", Map.of("total", 0, "items", List.of()));
+    }
+    if (hasPermission(actor, "TENANT_ADMIN")) {
+      Map<String, Object> warnings = new LinkedHashMap<>();
+      warnings.put("unresolvedTickets", List.of());
+      warnings.put("workflowsMissingRule", List.of());
+      warnings.put("quotaExceeded", List.of());
+      warnings.put("setup", List.of());
+      dashboard.put("configWarnings", warnings);
+    }
+    if (hasPermission(actor, "REPORT_VIEW")) dashboard.put("reportLinks", true);
+    return dashboard;
   }
 
   public Map<String, Object> reportTickets(long actor, Map<String, String> filters) {

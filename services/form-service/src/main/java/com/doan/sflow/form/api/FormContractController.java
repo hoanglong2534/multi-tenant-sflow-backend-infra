@@ -32,11 +32,14 @@ public class FormContractController {
   public ApiResponse<List<Map<String, Object>>> forms(
       @RequestParam(defaultValue = "0") int page,
       @RequestParam(defaultValue = "20") int size,
-      @RequestParam(required = false) String status,
+      @RequestParam(required = false) List<String> status,
       @RequestParam(required = false) Long categoryId,
+      @RequestParam(required = false) String formType,
+      @RequestParam(required = false) Long workflowId,
       @RequestParam(required = false) String q,
       @RequestParam(defaultValue = "updatedAt,desc") String sort) {
-    Map<String, Object> result = service.list(page, size, status, categoryId, q, sort);
+    Map<String, Object> result =
+        service.list(page, size, status, categoryId, formType, workflowId, q, sort);
     return ApiResponse.ok(
         (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }

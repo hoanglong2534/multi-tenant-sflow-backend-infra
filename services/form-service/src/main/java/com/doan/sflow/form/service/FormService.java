@@ -2,7 +2,6 @@ package com.doan.sflow.form.service;
 
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.response.PageMeta;
-import java.sql.Statement;
 import java.util.*;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -37,7 +36,10 @@ public class FormService {
   public List<Map<String, Object>> categories() {
     List<Map<String, Object>> rows =
         jdbc.queryForList(
-            "select id,name,parent_id,sort_order from form_categories order by sort_order,id");
+            "select c.id,c.category_code as \"categoryCode\",c.name,c.name as \"categoryName\","
+                + "c.parent_id as \"parentId\",c.sort_order as \"sortOrder\",c.sort_order as \"orderIndex\","
+                + "(select count(*) from form_templates f where f.category_id=c.id) as \"formCount\" "
+                + "from form_categories c order by c.sort_order,c.id");
     Map<Long, Map<String, Object>> index = new LinkedHashMap<>();
     for (var r : rows) {
       r.put("children", new ArrayList<Map<String, Object>>());
@@ -45,7 +47,7 @@ public class FormService {
     }
     List<Map<String, Object>> roots = new ArrayList<>();
     for (var r : rows) {
-      Object p = r.get("parent_id");
+      Object p = r.get("parentId");
       if (p instanceof Number n && index.containsKey(n.longValue()))
         ((List<Map<String, Object>>) index.get(n.longValue()).get("children")).add(r);
       else roots.add(r);
@@ -56,7 +58,16 @@ public class FormService {
   @Transactional
   public Map<String, Object> createCategory(Map<String, Object> req) {
     if (req == null) throw error("MSG-58", "Thiếu nội dung yêu cầu", HttpStatus.BAD_REQUEST);
-    String name = reqString(req, "name");
+    String name = reqStringAlias(req, "name", "categoryName");
+    if (name.length() > 100)
+      throw error("MSG-58", "categoryName không được vượt quá 100 ký tự", HttpStatus.BAD_REQUEST);
+    String code = Objects.toString(req.getOrDefault(
+        "categoryCode", "CAT_" + UUID.randomUUID().toString().substring(0, 8).toUpperCase())).trim();
+    if (!code.matches("[A-Z0-9_-]{2,30}"))
+      throw error("MSG-58", "categoryCode không đúng định dạng", HttpStatus.BAD_REQUEST);
+    if (Boolean.TRUE.equals(jdbc.queryForObject(
+        "select exists(select 1 from form_categories where category_code=?)", Boolean.class, code)))
+      throw error("MSG-61", "Mã lĩnh vực đã tồn tại", HttpStatus.CONFLICT);
     Long parent = id(req.get("parentId"));
     int level = 1;
     if (parent != null) {
@@ -71,12 +82,13 @@ public class FormService {
         c -> {
           var p =
               c.prepareStatement(
-                  "insert into form_categories(name,parent_id,sort_order,level) values(?,?,?,?)",
-                  Statement.RETURN_GENERATED_KEYS);
-          p.setString(1, name);
-          p.setObject(2, parent);
-          p.setInt(3, integer(req.getOrDefault("sortOrder", 0)));
-          p.setInt(4, finalLevel);
+                  "insert into form_categories(category_code,name,parent_id,sort_order,level) values(?,?,?,?,?)",
+                  new String[] {"id"});
+          p.setString(1, code);
+          p.setString(2, name);
+          p.setObject(3, parent);
+          p.setInt(4, integer(req.getOrDefault("sortOrder", 0)));
+          p.setInt(5, finalLevel);
           return p;
         },
         k);
@@ -84,25 +96,37 @@ public class FormService {
   }
 
   public Map<String, Object> category(long id) {
-    return one("select id,name,parent_id,sort_order,level from form_categories where id=?", id);
+    return one(
+        "select id,category_code as \"categoryCode\",name,name as \"categoryName\","
+            + "parent_id as \"parentId\",sort_order as \"sortOrder\",sort_order as \"orderIndex\",level "
+            + "from form_categories where id=?",
+        id);
   }
 
   @Transactional
   public Map<String, Object> updateCategory(long id, Map<String, Object> req) {
     Map<String, Object> c = category(id);
     if (req == null) throw error("MSG-58", "Thiếu nội dung yêu cầu", HttpStatus.BAD_REQUEST);
+    Object requestedName = req.containsKey("name") ? req.get("name") : req.get("categoryName");
+    String name = requestedName == null ? String.valueOf(c.get("name")) : requestedName.toString().trim();
+    if (name.isBlank() || name.length() > 100)
+      throw error("MSG-58", "categoryName phải từ 1 đến 100 ký tự", HttpStatus.BAD_REQUEST);
     jdbc.update(
         "update form_categories set name=?,sort_order=? where id=?",
-        Objects.toString(req.getOrDefault("name", c.get("name"))),
-        integer(req.getOrDefault("sortOrder", c.get("sort_order"))),
+        name,
+        integer(req.getOrDefault("sortOrder", c.get("sortOrder"))),
         id);
     return category(id);
   }
 
   @Transactional
   public void reorderCategories(List<Map<String, Object>> items) {
+    Set<Long> seen = new HashSet<>();
     for (Map<String, Object> x : items) {
       long id = requiredId(x, "id");
+      if (!seen.add(id))
+        throw error("MSG-58", "Danh sách lĩnh vực bị trùng ID", HttpStatus.BAD_REQUEST);
+      category(id);
       int order = integer(x.get("sortOrder"));
       jdbc.update("update form_categories set sort_order=? where id=?", order, id);
     }
@@ -124,51 +148,72 @@ public class FormService {
   }
 
   public Map<String, Object> list(
-      int page, int size, String status, Long categoryId, String q, String sort) {
+      int page,
+      int size,
+      List<String> requestedStatuses,
+      Long categoryId,
+      String formType,
+      Long workflowId,
+      String q,
+      String sort) {
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String[] p = sort == null ? new String[] {"updatedAt", "desc"} : sort.split(",", -1);
     Map<String, String> sortCols =
-        Map.of("id", "id", "name", "name", "updatedAt", "updated_at", "createdAt", "created_at");
+        Map.of(
+            "id", "f.id",
+            "formCode", "f.form_code",
+            "formName", "f.name",
+            "name", "f.name",
+            "updatedAt", "f.updated_at",
+            "createdAt", "f.created_at");
     String col = sortCols.get(p[0]);
     if (col == null || p.length != 2 || !Set.of("asc", "desc").contains(p[1]))
       throw error("MSG-58", "Trường sort không hợp lệ", HttpStatus.BAD_REQUEST);
+    Set<String> statuses =
+        requestedStatuses == null || requestedStatuses.isEmpty()
+            ? new LinkedHashSet<>(List.of("DRAFT", "PUBLISHED"))
+            : new LinkedHashSet<>(requestedStatuses);
+    if (statuses.isEmpty() || !Set.of("DRAFT", "PUBLISHED", "ARCHIVED").containsAll(statuses))
+      throw error("MSG-58", "Trạng thái mẫu đơn không hợp lệ", HttpStatus.BAD_REQUEST);
+    if (formType != null && !formType.isBlank()) formType = formType(formType);
+    String statusPlaceholders = String.join(",", Collections.nCopies(statuses.size(), "?"));
     String where =
-        " where (?::text is null or f.status=?) and (?::bigint is null or f.category_id=?) and"
-            + " (?::text is null or lower(f.name) like lower(?) or lower(coalesce(f.form_code,''))"
-            + " like lower(?))";
-    String like = q == null ? null : "%" + q + "%";
+        " where f.status in (" + statusPlaceholders + ")"
+            + " and (?::bigint is null or f.category_id=?)"
+            + " and (?::text is null or f.form_type=?)"
+            + " and (?::bigint is null or exists(select 1 from workflows w where w.form_id=f.id and w.id=?))"
+            + " and (?::text is null or lower(f.name) like lower(?) or lower(coalesce(f.form_code,'')) like lower(?))";
+    String like = q == null ? null : "%" + q.trim() + "%";
+    List<Object> filterArgs = new ArrayList<>(statuses);
+    filterArgs.add(categoryId);
+    filterArgs.add(categoryId);
+    filterArgs.add(formType);
+    filterArgs.add(formType);
+    filterArgs.add(workflowId);
+    filterArgs.add(workflowId);
+    filterArgs.add(q);
+    filterArgs.add(like);
+    filterArgs.add(like);
+    List<Object> dataArgs = new ArrayList<>(filterArgs);
+    dataArgs.add(size);
+    dataArgs.add(page * size);
     List<Map<String, Object>> data =
         jdbc.queryForList(
             "select f.id,f.form_code as \"formCode\",f.name as \"formName\",f.category_id as"
-                + " \"categoryId\",f.status,f.current_version as version,f.created_at as"
-                + " \"createdAt\",f.updated_at as \"updatedAt\" from form_templates f"
+                + " \"categoryId\",f.form_type as \"formType\","
+                + "(select w.id from workflows w where w.form_id=f.id order by w.id limit 1) as \"workflowId\","
+                + "f.status,f.current_version as version,f.created_at as \"createdAt\",f.updated_at as \"updatedAt\" from form_templates f"
                 + where
                 + " order by "
                 + col
                 + " "
                 + p[1]
                 + " limit ? offset ?",
-            status,
-            status,
-            categoryId,
-            categoryId,
-            q,
-            like,
-            like,
-            size,
-            page * size);
+            dataArgs.toArray());
     Long total =
         jdbc.queryForObject(
-            "select count(*) from form_templates f" + where,
-            Long.class,
-            status,
-            status,
-            categoryId,
-            categoryId,
-            q,
-            like,
-            like);
+            "select count(*) from form_templates f" + where, Long.class, filterArgs.toArray());
     return Map.of(
         "data",
         data,
@@ -185,7 +230,8 @@ public class FormService {
   @Transactional
   public Map<String, Object> create(Map<String, Object> req, long actor) {
     if (req == null) throw error("MSG-58", "Thiếu nội dung yêu cầu", HttpStatus.BAD_REQUEST);
-    String name = reqString(req, "name");
+    String name = reqStringAlias(req, "name", "formName");
+    validateFormName(name);
     Long category = id(req.get("categoryId"));
     if (category != null) category(category);
     String code =
@@ -194,40 +240,51 @@ public class FormService {
                     "formCode", "F-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase()))
             .trim();
     if (code.isBlank()) throw error("MSG-58", "Thiếu trường formCode", HttpStatus.BAD_REQUEST);
+    if (code.length() > 30 || !code.matches("[A-Z0-9_-]{2,30}"))
+      throw error("MSG-58", "formCode không đúng định dạng", HttpStatus.BAD_REQUEST);
+    if (Boolean.TRUE.equals(jdbc.queryForObject(
+        "select exists(select 1 from form_templates where form_code=?)", Boolean.class, code)))
+      throw error("MSG-86", "Mã mẫu đơn đã tồn tại", HttpStatus.BAD_REQUEST);
+    String formType = formType(req.get("formType"));
+    Long workflowId = id(req.get("workflowId"));
     KeyHolder k = new GeneratedKeyHolder();
     jdbc.update(
         c -> {
           var p =
               c.prepareStatement(
-                  "insert into form_templates(form_code,category_id,name,description,created_by)"
-                      + " values(?,?,?,?,?)",
-                  Statement.RETURN_GENERATED_KEYS);
+                  "insert into form_templates(form_code,category_id,name,description,form_type,created_by)"
+                      + " values(?,?,?,?,?,?)",
+                  new String[] {"id"});
           p.setString(1, code);
           p.setObject(2, category);
           p.setString(3, name);
           p.setString(
               4, req.get("description") == null ? null : String.valueOf(req.get("description")));
-          p.setLong(5, actor);
+          p.setString(5, formType);
+          p.setLong(6, actor);
           return p;
         },
         k);
-    return detail(Objects.requireNonNull(k.getKey()).longValue());
+    long formId = Objects.requireNonNull(k.getKey()).longValue();
+    if (workflowId != null) assignWorkflow(formId, workflowId);
+    return detail(formId);
   }
 
   public Map<String, Object> detail(long id) {
     Map<String, Object> f =
         one(
-            "select id,form_code as \"formCode\",category_id as"
-                + " \"categoryId\",name,description,status,current_version as"
-                + " \"currentVersion\",created_by as \"createdBy\",created_at as"
-                + " \"createdAt\",updated_at as \"updatedAt\" from form_templates where id=?",
+            "select f.id,f.form_code as \"formCode\",f.category_id as \"categoryId\","
+                + "f.name,f.name as \"formName\",f.description,f.form_type as \"formType\","
+                + "(select w.id from workflows w where w.form_id=f.id order by w.id limit 1) as \"workflowId\","
+                + "f.status,f.current_version as \"currentVersion\",f.created_by as \"createdBy\","
+                + "f.created_at as \"createdAt\",f.updated_at as \"updatedAt\" from form_templates f where f.id=?",
             id);
     f.put(
         "fields",
         jdbc.queryForList(
             "select id,field_key as \"fieldKey\",field_type as"
-                + " \"fieldType\",label,required,sort_order as \"sortOrder\",validation_rules as"
-                + " \"validationRules\",options from form_fields where form_id=? order by"
+                + " \"fieldType\",label,label as \"fieldLabel\",required,required as \"isRequired\",sort_order as \"sortOrder\",validation_rules as"
+                + " \"validationRules\",validation_rules as validation,options from form_fields where form_id=? order by"
                 + " sort_order,id",
             id));
     return f;
@@ -240,12 +297,18 @@ public class FormService {
     if (req == null) throw error("MSG-58", "Thiếu nội dung yêu cầu", HttpStatus.BAD_REQUEST);
     Long categoryId = id(req.getOrDefault("categoryId", old.get("categoryId")));
     if (categoryId != null) category(categoryId);
+    Object requestedName = req.containsKey("name") ? req.get("name") : req.get("formName");
+    String name = requestedName == null ? String.valueOf(old.get("name")) : requestedName.toString().trim();
+    validateFormName(name);
+    String type = req.containsKey("formType") ? formType(req.get("formType")) : String.valueOf(old.get("formType"));
     jdbc.update(
-        "update form_templates set name=?,category_id=?,description=?,updated_at=now() where id=?",
-        Objects.toString(req.getOrDefault("name", old.get("name"))),
+        "update form_templates set name=?,category_id=?,description=?,form_type=?,updated_at=now() where id=?",
+        name,
         categoryId,
         req.getOrDefault("description", old.get("description")),
+        type,
         id);
+    if (req.containsKey("workflowId")) assignWorkflow(id, id(req.get("workflowId")));
     return detail(id);
   }
 
@@ -270,10 +333,14 @@ public class FormService {
     for (Map<String, Object> x : fields) {
       String key = reqString(x, "fieldKey"),
           type = reqString(x, "fieldType"),
-          label = reqString(x, "label");
-      if (!keys.add(key) || !FIELD_TYPES.contains(type))
+          label = reqStringAlias(x, "label", "fieldLabel");
+      if (!key.matches("[a-z][a-z0-9_]{1,49}") || !keys.add(key) || !FIELD_TYPES.contains(type))
         throw error(
             "MSG-58", "fieldKey bị trùng hoặc fieldType không hợp lệ", HttpStatus.BAD_REQUEST);
+      int sortOrder = x.containsKey("sortOrder") ? integer(x.get("sortOrder")) : ++order;
+      Object validation = x.containsKey("validationRules") ? x.get("validationRules") : x.get("validation");
+      Object required = x.containsKey("required") ? x.get("required") : x.get("isRequired");
+      if (required == null && validation instanceof Map<?, ?> rules) required = rules.get("isRequired");
       jdbc.update(
           "insert into"
               + " form_fields(form_id,field_key,field_type,label,required,sort_order,validation_rules,options)"
@@ -282,9 +349,9 @@ public class FormService {
           key,
           type,
           label,
-          Boolean.TRUE.equals(x.get("required")),
-          integer(x.getOrDefault("sortOrder", order++)),
-          json(x.get("validationRules")),
+          Boolean.TRUE.equals(required),
+          sortOrder,
+          json(validation),
           json(x.get("options")));
     }
     return (List<Map<String, Object>>) detail(id).get("fields");
@@ -343,13 +410,20 @@ public class FormService {
   }
 
   @Transactional
-  public Map<String, Object> duplicate(long id, long actor) {
+  public Map<String, Object> duplicate(long id, long actor, Map<String, Object> request) {
     Map<String, Object> f = detail(id);
     Map<String, Object> req = new HashMap<>();
-    req.put("name", f.get("name") + " (bản sao)");
-    req.put("formCode", "F-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase());
+    Object requestedName = request == null ? null : request.get("formName");
+    req.put("formName", requestedName == null ? f.get("name") + " (bản sao)" : requestedName);
+    Object requestedCode = request == null ? null : request.get("formCode");
+    req.put(
+        "formCode",
+        requestedCode == null
+            ? "F-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase()
+            : requestedCode);
     req.put("categoryId", f.get("categoryId"));
     req.put("description", f.get("description"));
+    req.put("formType", f.get("formType"));
     Map<String, Object> copy = create(req, actor);
     replaceFields(
         ((Number) copy.get("id")).longValue(), (List<Map<String, Object>>) f.get("fields"));
@@ -395,6 +469,18 @@ public class FormService {
     return detail(id);
   }
 
+  @Transactional
+  public Map<String, Object> restoreSourceVersion(long id, long sourceVersionId) {
+    List<Map<String, Object>> rows =
+        jdbc.queryForList(
+            "select version_number as \"versionNumber\" from form_versions where id=? and form_id=?",
+            sourceVersionId,
+            id);
+    if (rows.isEmpty())
+      throw error("MSG-32", "Không tìm thấy phiên bản nguồn", HttpStatus.NOT_FOUND);
+    return restore(id, ((Number) rows.getFirst().get("versionNumber")).intValue());
+  }
+
   private int categoryLevel(long id) {
     return ((Number) category(id).get("level")).intValue();
   }
@@ -416,6 +502,46 @@ public class FormService {
     List<Map<String, Object>> x = jdbc.queryForList(sql, id);
     if (x.isEmpty()) throw error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND);
     return x.getFirst();
+  }
+
+  private String formType(Object value) {
+    if (value == null || value.toString().isBlank()) return "APPROVAL";
+    String type = value.toString().trim().toUpperCase(Locale.ROOT);
+    if (!Set.of("APPROVAL", "SERVICE").contains(type))
+      throw error("MSG-58", "formType không hợp lệ", HttpStatus.BAD_REQUEST);
+    return type;
+  }
+
+  private void validateFormName(String name) {
+    if (name == null || name.length() < 3 || name.length() > 200)
+      throw error("MSG-58", "formName phải từ 3 đến 200 ký tự", HttpStatus.BAD_REQUEST);
+  }
+
+  private void assignWorkflow(long formId, Long workflowId) {
+    if (workflowId == null) {
+      jdbc.update("update workflows set form_id=null where form_id=?", formId);
+      return;
+    }
+    List<Map<String, Object>> workflows =
+        jdbc.queryForList("select id,status,form_id as \"formId\" from workflows where id=?", workflowId);
+    if (workflows.isEmpty())
+      throw error("MSG-32", "Không tìm thấy quy trình", HttpStatus.NOT_FOUND);
+    Map<String, Object> workflow = workflows.getFirst();
+    if (!"PUBLISHED".equals(workflow.get("status")))
+      throw error("MSG-81", "Chỉ được gán quy trình đã xuất bản", HttpStatus.UNPROCESSABLE_ENTITY);
+    Object linkedForm = workflow.get("formId");
+    if (linkedForm instanceof Number n && n.longValue() != formId)
+      throw error("MSG-34", "Quy trình đã được gán cho mẫu đơn khác", HttpStatus.CONFLICT);
+    jdbc.update("update workflows set form_id=null where form_id=? and id<>?", formId, workflowId);
+    jdbc.update("update workflows set form_id=? where id=?", formId, workflowId);
+  }
+
+  private String reqStringAlias(Map<String, Object> r, String primary, String alias) {
+    Object value = r == null ? null : r.get(primary);
+    if (value == null || value.toString().isBlank()) value = r == null ? null : r.get(alias);
+    if (value == null || value.toString().isBlank())
+      throw error("MSG-58", "Thiếu trường " + primary, HttpStatus.BAD_REQUEST);
+    return value.toString().trim();
   }
 
   private String reqString(Map<String, Object> r, String k) {

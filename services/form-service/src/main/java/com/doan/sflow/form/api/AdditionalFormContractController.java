@@ -55,13 +55,32 @@ public class AdditionalFormContractController {
       summary = "Đổi thứ tự lĩnh vực",
       description = "EP-06-04 · Quyền: `CATEGORY_EDIT`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_06_04(
+  public ApiResponse<List<Map<String, Object>>> ep_06_04(
       @RequestBody(required = false) Map<String, Object> request) {
+    Object orderedIds = request == null ? null : request.get("orderedIds");
+    if (orderedIds instanceof List<?> ids) {
+      List<Map<String, Object>> items = new java.util.ArrayList<>();
+      for (int i = 0; i < ids.size(); i++) {
+        if (!(ids.get(i) instanceof Number))
+          throw new BusinessException("MSG-58", "orderedIds chỉ được chứa ID dạng số", HttpStatus.BAD_REQUEST);
+        items.add(Map.of("id", ids.get(i), "sortOrder", i + 1));
+      }
+      service.reorderCategories(items);
+      return ApiResponse.ok(service.categories());
+    }
     Object items = request == null ? null : request.get("items");
     if (!(items instanceof List<?> list))
-      throw new BusinessException("MSG-58", "items phải là mảng", HttpStatus.BAD_REQUEST);
-    service.reorderCategories((List<Map<String, Object>>) list);
-    return ApiResponse.ok(Map.of("updated", list.size()));
+      throw new BusinessException("MSG-58", "orderedIds phải là mảng", HttpStatus.BAD_REQUEST);
+    List<Map<String, Object>> reorderItems = new java.util.ArrayList<>();
+    for (Object item : list) {
+      if (!(item instanceof Map<?, ?> raw))
+        throw new BusinessException("MSG-58", "items phải chứa object", HttpStatus.BAD_REQUEST);
+      Map<String, Object> normalized = new java.util.HashMap<>();
+      raw.forEach((key, value) -> normalized.put(String.valueOf(key), value));
+      reorderItems.add(normalized);
+    }
+    service.reorderCategories(reorderItems);
+    return ApiResponse.ok(service.categories());
   }
 
   @DeleteMapping("/api/forms/categories/{id}")
@@ -209,11 +228,15 @@ public class AdditionalFormContractController {
       summary = "Nhân bản mẫu đơn thành bản nháp mới",
       description = "EP-06-17 · Quyền: `FORM_CREATE`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_06_17(
+  public ResponseEntity<ApiResponse<Map<String, Object>>> ep_06_17(
       @AuthenticationPrincipal Jwt jwt,
       @PathVariable("id") String id,
       @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(service.duplicate(Long.parseLong(id), Long.parseLong(jwt.getSubject())));
+    Map<String, Object> result =
+        service.duplicate(
+            Long.parseLong(id), Long.parseLong(jwt.getSubject()), request);
+    return ResponseEntity.created(URI.create("/api/forms/" + result.get("id")))
+        .body(ApiResponse.ok(result));
   }
 
   @GetMapping("/api/forms/{id}/versions")
@@ -233,10 +256,20 @@ public class AdditionalFormContractController {
       summary = "Chép cấu trúc một phiên bản cũ thành bản nháp mới",
       description = "EP-06-19 · Quyền: `FORM_EDIT`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_06_19(
+  public ResponseEntity<ApiResponse<Map<String, Object>>> ep_06_19(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(
-        service.restore(
-            Long.parseLong(id), Integer.parseInt(String.valueOf(request.get("versionNumber")))));
+    if (request == null)
+      throw new BusinessException("MSG-58", "Thiếu nội dung yêu cầu", HttpStatus.BAD_REQUEST);
+    long formId = Long.parseLong(id);
+    Map<String, Object> result;
+    if (request.get("sourceVersionId") instanceof Number sourceVersionId) {
+      result = service.restoreSourceVersion(formId, sourceVersionId.longValue());
+    } else if (request.get("versionNumber") != null) {
+      result = service.restore(formId, Integer.parseInt(String.valueOf(request.get("versionNumber"))));
+    } else {
+      throw new BusinessException("MSG-58", "Thiếu sourceVersionId", HttpStatus.BAD_REQUEST);
+    }
+    return ResponseEntity.created(URI.create("/api/forms/" + result.get("id")))
+        .body(ApiResponse.ok(result));
   }
 }

@@ -1372,7 +1372,7 @@ public class TicketApplicationService {
     return jdbc.queryForList(
         "select f.id,f.name,f.description,f.category_id as \"categoryId\",f.current_version as"
             + " \"versionId\" from form_templates f where f.status='PUBLISHED' and exists(select 1"
-            + " from workflows w where w.form_id=f.id and w.status='ACTIVE') order by f.name,f.id");
+            + " from workflows w where w.form_id=f.id and w.status='PUBLISHED') order by f.name,f.id");
   }
 
   public Map<String, Object> formCatalogDetail(long formId, long actor) {
@@ -1382,7 +1382,7 @@ public class TicketApplicationService {
         jdbc.queryForList(
             "select id,name,description,current_version as \"versionId\" from form_templates where"
                 + " id=? and status='PUBLISHED' and exists(select 1 from workflows w where"
-                + " w.form_id=form_templates.id and w.status='ACTIVE')",
+                + " w.form_id=form_templates.id and w.status='PUBLISHED')",
             formId);
     if (forms.isEmpty()) throw error("MSG-32", "Không tìm thấy mẫu đơn", HttpStatus.NOT_FOUND);
     Map<String, Object> form = forms.getFirst();
@@ -1760,7 +1760,7 @@ public class TicketApplicationService {
   private Long firstWorkflow(long form) {
     List<Long> r =
         jdbc.query(
-            "select id from workflows where form_id=? and status='ACTIVE' order by id limit 1",
+            "select id from workflows where form_id=? and status='PUBLISHED' order by id limit 1",
             (rs, n) -> rs.getLong(1),
             form);
     return r.isEmpty() ? null : r.getFirst();
@@ -1802,6 +1802,22 @@ public class TicketApplicationService {
         return users.isEmpty() ? null : users.getFirst();
       }
       return null;
+    }
+    if ("DEPARTMENT_POOL".equals(type)) {
+      Object department = data.get("departmentId");
+      if (!(department instanceof Number n)) return null;
+      List<Long> users = jdbc.query(
+          "select id from users where department_id=? and status='ACTIVE' order by id limit 1",
+          (rs, i) -> rs.getLong(1), n.longValue());
+      return users.isEmpty() ? null : users.getFirst();
+    }
+    if ("RANK_THRESHOLD".equals(type)) {
+      Object rank = data.get("rankLevel");
+      if (!(rank instanceof Number n)) return null;
+      List<Long> users = jdbc.query(
+          "select u.id from users u join positions p on p.id=u.position_id where p.rank_level<=? and u.status='ACTIVE' order by p.rank_level,u.id limit 1",
+          (rs, i) -> rs.getLong(1), n.intValue());
+      return users.isEmpty() ? null : users.getFirst();
     }
     if ("DIRECT_MANAGER".equals(type)) {
       List<Long> ids =

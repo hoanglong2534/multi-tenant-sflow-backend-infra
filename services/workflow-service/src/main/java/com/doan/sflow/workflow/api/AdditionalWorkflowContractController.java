@@ -82,7 +82,7 @@ public class AdditionalWorkflowContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_07_06(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(service.duplicate(Long.parseLong(id)));
+    return ApiResponse.ok(service.duplicate(Long.parseLong(id), request));
   }
 
   @PostMapping("/api/workflows/{id}/archive")
@@ -105,9 +105,9 @@ public class AdditionalWorkflowContractController {
   @io.swagger.v3.oas.annotations.responses.ApiResponse(
       responseCode = "200",
       description = "Danh sách mẫu đơn gắn với quy trình")
-  public ApiResponse<Map<String, Object>> ep_07_08(
+  public ApiResponse<List<Map<String, Object>>> ep_07_08(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(Map.of("forms", service.forms(Long.parseLong(id))));
+    return ApiResponse.ok(service.forms(Long.parseLong(id)));
   }
 
   @GetMapping("/api/workflows/{id}/validation")
@@ -193,9 +193,9 @@ public class AdditionalWorkflowContractController {
       summary = "Đổi thứ tự bước",
       description = "EP-07-15 · Quyền: `WORKFLOW_EDIT`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_07_15(
+  public ApiResponse<List<Map<String, Object>>> ep_07_15(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    Object raw = request == null ? null : request.get("steps");
+    Object raw = request == null ? null : request.getOrDefault("orderedStepIds", request.get("steps"));
     if (!(raw instanceof List<?> list))
       throw new BusinessException("MSG-58", "steps phải là mảng", HttpStatus.BAD_REQUEST);
     List<Map<String, Object>> items = new ArrayList<>();
@@ -206,7 +206,7 @@ public class AdditionalWorkflowContractController {
         items.add(v);
       } else if (x instanceof Number n) items.add(Map.of("id", n.longValue()));
     }
-    return ApiResponse.ok(Map.of("steps", service.reorder(Long.parseLong(id), items)));
+    return ApiResponse.ok(service.reorder(Long.parseLong(id), items));
   }
 
   @PutMapping("/api/workflows/{id}/steps/{stepId}/assignment-rule")
@@ -232,10 +232,14 @@ public class AdditionalWorkflowContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_07_17(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
+    List<Map<String, Object>> candidates =
+        service.candidatesPreview(Long.parseLong(id), request == null ? Map.of() : request);
     return ApiResponse.ok(
         Map.of(
-            "candidates",
-            service.candidatesPreview(Long.parseLong(id), request == null ? Map.of() : request)));
+            "candidates", candidates,
+            "multiple", candidates.size() > 1,
+            "delegationsApplied",
+            List.of()));
   }
 
   @GetMapping("/api/workflows/{id}/condition-fields")
@@ -244,9 +248,9 @@ public class AdditionalWorkflowContractController {
       summary = "Trường dùng được trong điều kiện — từ các mẫu đơn gán quy trình",
       description = "EP-07-18 · Quyền: `WORKFLOW_EDIT`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_07_18(
+  public ApiResponse<List<Map<String, Object>>> ep_07_18(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(Map.of("fields", service.conditionFields(Long.parseLong(id))));
+    return ApiResponse.ok(service.conditionFields(Long.parseLong(id)));
   }
 
   @PutMapping("/api/workflows/{id}/steps/{stepId}/conditions")

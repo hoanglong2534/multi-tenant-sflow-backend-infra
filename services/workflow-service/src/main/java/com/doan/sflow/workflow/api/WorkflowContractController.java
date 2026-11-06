@@ -33,9 +33,9 @@ public class WorkflowContractController {
       @RequestParam(defaultValue = "0") int page,
       @RequestParam(defaultValue = "20") int size,
       @RequestParam(required = false) String q,
-      @RequestParam(required = false) String status,
+      @RequestParam(required = false) List<String> status,
       @RequestParam(defaultValue = "createdAt,desc") String sort) {
-    Map<String, Object> result = service.list(page, size, q, status, sort);
+    Map<String, Object> result = service.list(page, size, q, status == null ? null : String.join(",", status), sort);
     return ApiResponse.ok(
         (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }

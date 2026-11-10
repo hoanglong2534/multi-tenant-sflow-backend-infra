@@ -8,15 +8,6 @@ spec:
     replacement: /api/$1$2
 ---
 apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: legacy-tenant-assistant-path
-spec:
-  replacePathRegex:
-    regex: ^/api/t/(knowledge|ai)(/.*)?$
-    replacement: /api/assistant/$1$2
----
-apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
   name: sflow-backend
@@ -66,10 +57,10 @@ spec:
       services:
         - name: ticket-service
           port: 8085
+    # Assistant & knowledge base: rag-service (Python) owns these paths; keep them untouched.
     - match: Host(`sflow.io.vn`) && PathRegexp(`^/api/t/(knowledge|ai)(/.*)?$`)
       kind: Rule
-      middlewares:
-        - name: legacy-tenant-assistant-path
+      priority: 1000
       services:
         - name: rag-service
           port: 8086
@@ -99,13 +90,4 @@ spec:
       services:
         - name: ticket-service
           port: 8085
-    - match: Host(`sflow.io.vn`) && PathPrefix(`/api/assistant`)
-      kind: Rule
-      services:
-        - name: rag-service
-          port: 8086
-    - match: Host(`sflow.io.vn`) && PathPrefix(`/api/t/assistant`)
-      kind: Rule
-      services:
-        - name: rag-service
-          port: 8086
+

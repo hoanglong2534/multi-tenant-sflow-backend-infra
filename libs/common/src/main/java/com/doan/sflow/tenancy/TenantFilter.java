@@ -7,6 +7,9 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -17,16 +20,29 @@ import tools.jackson.databind.ObjectMapper;
 /** Nạp tenant từ JWT đã xác thực; chỉ các route đăng nhập công khai mới lấy mã từ URL. */
 public class TenantFilter extends OncePerRequestFilter {
   private final ObjectMapper objectMapper;
+  private final JdbcTemplate jdbc;
+  private final String internalToken;
 
-  public TenantFilter(ObjectMapper objectMapper) {
+  public TenantFilter(ObjectMapper objectMapper, JdbcTemplate jdbc, String internalToken) {
     this.objectMapper = objectMapper;
+    this.jdbc = jdbc;
+    this.internalToken = internalToken;
   }
 
   @Override
   protected void doFilterInternal(
       HttpServletRequest request, HttpServletResponse response, FilterChain chain)
       throws ServletException, IOException {
-    String tenantCode = tenantCodeFromPreLoginPath(request);
+    boolean internal = isInternalApi(request);
+    if (internal && !validInternalToken(request)) {
+      writeForbidden(response);
+      return;
+    }
+    String tenantCode = internal ? tenantCodeFromInternalPath(request) : tenantCodeFromPreLoginPath(request);
+    if (Boolean.TRUE.equals(request.getAttribute("sflow.internal.tenant-not-found"))) {
+      writeNotFound(response);
+      return;
+    }
     if (isPlatformApi(request) && !isPublicPlatformAuthentication(request)) {
       Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
       // Let Spring Security return 401 when no valid bearer token was supplied. This filter only
@@ -37,11 +53,13 @@ public class TenantFilter extends OncePerRequestFilter {
         return;
       }
     }
-    if (tenantCode == null && isTenantApi(request)) {
+    if (tenantCode == null && (isTenantApi(request) || isInternalUserCall(request))) {
       Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-      if (authentication instanceof JwtAuthenticationToken jwtAuthentication) {
-        tenantCode = jwtAuthentication.getToken().getClaimAsString("tenant");
+      if (!(authentication instanceof JwtAuthenticationToken jwtAuthentication)) {
+        writeUnauthorized(response);
+        return;
       }
+      tenantCode = jwtAuthentication.getToken().getClaimAsString("tenant");
       if (tenantCode == null || tenantCode.isBlank()) {
         writeForbidden(response);
         return;
@@ -52,7 +70,7 @@ public class TenantFilter extends OncePerRequestFilter {
       try {
         TenantContext.set(tenantCode);
       } catch (IllegalArgumentException invalidTenant) {
-        writeForbidden(response);
+        writeNotFound(response);
         return;
       }
     }
@@ -61,6 +79,42 @@ public class TenantFilter extends OncePerRequestFilter {
     } finally {
       TenantContext.clear();
     }
+  }
+
+  private boolean isInternalApi(HttpServletRequest request) {
+    String path = request.getRequestURI();
+    return path.equals("/internal") || path.startsWith("/internal/");
+  }
+
+  private boolean validInternalToken(HttpServletRequest request) {
+    String provided = request.getHeader("X-Internal-Token");
+    return internalToken != null && !internalToken.isBlank() && provided != null
+        && MessageDigest.isEqual(internalToken.getBytes(StandardCharsets.UTF_8),
+            provided.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private String tenantCodeFromInternalPath(HttpServletRequest request) {
+    String path = request.getRequestURI();
+    String prefix = "/internal/tenants/";
+    if (!path.startsWith(prefix)) return null;
+    String tenantCode = path.substring(prefix.length()).split("/", 2)[0];
+    if (!tenantCode.matches("^[a-z0-9-]{3,30}$")) {
+      request.setAttribute("sflow.internal.tenant-not-found", Boolean.TRUE);
+      return null;
+    }
+    Boolean exists = jdbc.queryForObject(
+        "select exists(select 1 from public.tenants where code=?)", Boolean.class, tenantCode);
+    if (!Boolean.TRUE.equals(exists)) {
+      request.setAttribute("sflow.internal.tenant-not-found", Boolean.TRUE);
+      return null;
+    }
+    return tenantCode;
+  }
+
+  private boolean isInternalUserCall(HttpServletRequest request) {
+    String path = request.getRequestURI();
+    return isInternalApi(request) && !path.startsWith("/internal/tenants/")
+        && !path.equals("/internal/tenants");
   }
 
   private String tenantCodeFromPreLoginPath(HttpServletRequest request) {
@@ -140,6 +194,21 @@ public class TenantFilter extends OncePerRequestFilter {
     response.setContentType("application/json");
     ApiError error =
         ApiError.builder().code("MSG-30").message("Tenant context is missing or invalid").build();
+    objectMapper.writeValue(response.getOutputStream(), ApiResponse.fail(error));
+  }
+
+  private void writeUnauthorized(HttpServletResponse response) throws IOException {
+    response.setStatus(HttpStatus.UNAUTHORIZED.value());
+    response.setContentType("application/json");
+    ApiError error = ApiError.builder().code("MSG-16")
+        .message("Cần đăng nhập hoặc mã thông báo không hợp lệ").build();
+    objectMapper.writeValue(response.getOutputStream(), ApiResponse.fail(error));
+  }
+
+  private void writeNotFound(HttpServletResponse response) throws IOException {
+    response.setStatus(HttpStatus.NOT_FOUND.value());
+    response.setContentType("application/json");
+    ApiError error = ApiError.builder().code("MSG-32").message("Không tìm thấy doanh nghiệp").build();
     objectMapper.writeValue(response.getOutputStream(), ApiResponse.fail(error));
   }
 }

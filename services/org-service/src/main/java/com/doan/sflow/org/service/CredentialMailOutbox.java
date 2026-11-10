@@ -50,7 +50,7 @@ public class CredentialMailOutbox {
   }
 
   @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void enqueueTenantCredentials(String recipient, String fullName, String tenantName,
+  public void enqueueTenantCredentials(long tenantId, String recipient, String fullName, String tenantName,
       String tenantCode, String username, String password) {
     String loginUrl = "https://sflow.io.vn/t/" + tenantCode + "/login";
     String body = "Xin chào " + fullName + ",\n\n"
@@ -73,8 +73,8 @@ public class CredentialMailOutbox {
     } catch (Exception ex) {
       throw new IllegalStateException("Cannot load tenant credential email template", ex);
     }
-    jdbc.update("insert into public.mail_outbox(recipient_email,subject,encrypted_body) values(?,?,?)",
-        recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
+    jdbc.update("insert into public.mail_outbox(tenant_id,recipient_email,subject,encrypted_body) values(?,?,?,?)",
+        tenantId, recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
         encrypt(body + "\n--SFLOW-HTML--\n" + html));
   }
 
@@ -82,12 +82,14 @@ public class CredentialMailOutbox {
   public void deliverPendingMessages() {
     if (!enabled) return;
     jdbc.update("update public.mail_outbox set status='PENDING',available_at=now() "
-        + "where status='SENDING' and created_at < now() - interval '10 minutes'");
+        + "where status='SENDING' and available_at <= now()");
     List<Map<String, Object>> claimed = jdbc.queryForList(
-        "update public.mail_outbox set status='SENDING',attempts=attempts+1 "
+        "update public.mail_outbox set status='SENDING',attempts=attempts+1,"
+            + "available_at=now()+interval '10 minutes' "
             + "where id=(select id from public.mail_outbox where status='PENDING' "
+            + "and available_at<=now() "
             + "order by id for update skip locked limit 1) "
-            + "returning id,recipient_email,subject,encrypted_body,attempts");
+            + "returning id,tenant_id,recipient_email,subject,encrypted_body,attempts");
     if (claimed.isEmpty()) return;
     deliver(claimed.getFirst());
   }
@@ -97,14 +99,16 @@ public class CredentialMailOutbox {
     if (!enabled) throw new BusinessException("MSG-52", "Gửi thư hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
     List<Map<String, Object>> claimed = jdbc.queryForList(
         "update public.mail_outbox set status='SENDING',attempts=case when status='FAILED' "
-            + "then 1 else attempts+1 end where id=? and status in ('PENDING','FAILED') "
-            + "returning id,recipient_email,subject,encrypted_body,attempts", id);
+            + "then 1 else attempts+1 end,available_at=now()+interval '10 minutes' "
+            + "where id=? and status in ('PENDING','FAILED') "
+            + "returning id,tenant_id,recipient_email,subject,encrypted_body,attempts", id);
     if (claimed.isEmpty()) {
       List<String> states = jdbc.queryForList("select status from public.mail_outbox where id=?", String.class, id);
       if (states.isEmpty()) throw new BusinessException("MSG-32", "Không tìm thấy thư trong hàng đợi", HttpStatus.NOT_FOUND);
       if ("SENT".equals(states.getFirst())) return Map.of("id", id, "status", "SENT");
       throw new BusinessException("MSG-58", "Thư đang được gửi hoặc chưa thể gửi lại", HttpStatus.CONFLICT);
     }
+    markProvisioningMail(claimed.getFirst(), "RUNNING");
     deliver(claimed.getFirst());
     String status = jdbc.queryForObject("select status from public.mail_outbox where id=?", String.class, id);
     return Map.of("id", id, "status", status);
@@ -114,10 +118,11 @@ public class CredentialMailOutbox {
   public Map<String, Object> sendNextNow() {
     if (!enabled) throw new BusinessException("MSG-52", "Gửi thư hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
     List<Map<String, Object>> claimed = jdbc.queryForList(
-        "update public.mail_outbox set status='SENDING',attempts=attempts+1 "
+        "update public.mail_outbox set status='SENDING',attempts=attempts+1,"
+            + "available_at=now()+interval '10 minutes' "
             + "where id=(select id from public.mail_outbox where status='PENDING' "
             + "and available_at<=now() order by id for update skip locked limit 1) "
-            + "returning id,recipient_email,subject,encrypted_body,attempts");
+            + "returning id,tenant_id,recipient_email,subject,encrypted_body,attempts");
     if (claimed.isEmpty()) return Map.of("status", "EMPTY", "message", "Không có thư đến hạn gửi");
     Map<String, Object> row = claimed.getFirst();
     deliver(row);
@@ -141,6 +146,7 @@ public class CredentialMailOutbox {
           content.substring(htmlSeparator + "\n--SFLOW-HTML--\n".length()));
       mailSender.send(message);
       jdbc.update("update public.mail_outbox set status='SENT',sent_at=now(),last_error=null where id=?", id);
+      completeProvisioningMail(row, "DONE");
     } catch (Exception ex) {
       int attempts = ((Number) row.get("attempts")).intValue();
       int delaySeconds = Math.min(3600, attempts * 60);
@@ -148,7 +154,24 @@ public class CredentialMailOutbox {
       if (error.length() > 1000) error = error.substring(0, 1000);
       jdbc.update("update public.mail_outbox set status=?,available_at=now()+(? * interval '1 second'),"
               + "last_error=? where id=?", attempts >= 8 ? "FAILED" : "PENDING", delaySeconds, error, id);
+      if (attempts >= 8) completeProvisioningMail(row, "FAILED");
       log.error("Tenant credential mail delivery failed; outboxId={} attempt={}", id, attempts, ex);
+    }
+  }
+
+  private void completeProvisioningMail(Map<String, Object> row, String state) {
+    Object tenantId = row.get("tenant_id");
+    if (tenantId instanceof Number id) {
+      jdbc.update("update public.tenant_provisioning_steps set state=?,updated_at=now() "
+          + "where tenant_id=? and step_no=6", state, id.longValue());
+    }
+  }
+
+  private void markProvisioningMail(Map<String, Object> row, String state) {
+    Object tenantId = row.get("tenant_id");
+    if (tenantId instanceof Number id) {
+      jdbc.update("update public.tenant_provisioning_steps set state=?,updated_at=now() "
+          + "where tenant_id=? and step_no=6", state, id.longValue());
     }
   }
 

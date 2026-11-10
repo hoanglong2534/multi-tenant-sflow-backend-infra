@@ -12,7 +12,6 @@ kubectl kustomize "${ROOT}/infra/apps" \
       -e "s#ghcr.io/doan/sflow-form-service:0.0.1#${REGISTRY}/sflow-form-service:${TAG}#g" \
       -e "s#ghcr.io/doan/sflow-workflow-service:0.0.1#${REGISTRY}/sflow-workflow-service:${TAG}#g" \
       -e "s#ghcr.io/doan/sflow-ticket-service:0.0.1#${REGISTRY}/sflow-ticket-service:${TAG}#g" \
-      -e "s#ghcr.io/doan/sflow-rag-service:0.0.1#${REGISTRY}/sflow-rag-service:${TAG}#g" \
   | kubectl apply -f -
 
 # Roll out org-service first because this release fixes the admin invoice API.
@@ -20,7 +19,7 @@ kubectl kustomize "${ROOT}/infra/apps" \
 kubectl -n "${NAMESPACE}" rollout restart deployment/org-service
 kubectl -n "${NAMESPACE}" rollout status deployment/org-service --timeout=180s
 
-for deployment in auth-service org-service form-service workflow-service ticket-service rag-service; do
+for deployment in auth-service org-service form-service workflow-service ticket-service; do
   [[ "${deployment}" == "org-service" ]] && continue
   kubectl -n "${NAMESPACE}" rollout status "deployment/${deployment}" --timeout=180s
 done

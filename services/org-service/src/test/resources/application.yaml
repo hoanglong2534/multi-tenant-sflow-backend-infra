@@ -1,4 +1,6 @@
 spring:
+  mail:
+    host: localhost
   datasource:
     url: jdbc:h2:mem:org_test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
     username: sa

@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.util.MultiValueMap;
 
 @RestController
 @RequestMapping("/api/tickets")
@@ -34,11 +35,20 @@ public class TicketContractController {
   public ApiResponse<List<Map<String, Object>>> tickets(
       @RequestParam(defaultValue = "0") int page,
       @RequestParam(defaultValue = "20") int size,
-      @RequestParam(required = false) String status,
+      @RequestParam(required = false) List<String> status,
       @RequestParam(required = false) String q,
+      @RequestParam(required = false) String sort,
+      @RequestParam MultiValueMap<String, String> allParams,
       @AuthenticationPrincipal Jwt jwt) {
     Map<String, Object> result =
-        service.list(page, size, status, q, Long.parseLong(jwt.getSubject()));
+        service.list(
+            page,
+            size,
+            status == null || status.isEmpty() ? null : String.join(",", status),
+            q,
+            sort,
+            ticketFilters(allParams, true),
+            Long.parseLong(jwt.getSubject()));
     return ApiResponse.ok(
         (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
@@ -63,4 +73,13 @@ public class TicketContractController {
   public record UserSummary(long id, String fullName) {}
 
   public record CurrentStep(int stepNo, int stepCount, String stepName) {}
+
+  private Map<String,String> ticketFilters(MultiValueMap<String,String> params, boolean includeDepartment) {
+    Map<String,String> result = new java.util.LinkedHashMap<>();
+    for (String key : List.of("categoryId","formId","submittedFrom","submittedTo","overdueOnly","handledBy","handledFrom","handledTo","completedFrom","completedTo","duration")) {
+      List<String> values = params.get(key); if (values != null && !values.isEmpty()) result.put(key, String.join(",", values));
+    }
+    if (includeDepartment && params.get("departmentId") != null) result.put("departmentId", String.join(",", params.get("departmentId")));
+    return result;
+  }
 }

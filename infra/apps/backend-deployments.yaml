@@ -10,6 +10,7 @@ spec:
     metadata:
       labels: { app: auth-service }
     spec:
+      serviceAccountName: org-service
       containers:
         - name: auth-service
           image: ghcr.io/doan/sflow-auth-service:0.0.1
@@ -20,6 +21,11 @@ spec:
             - { name: SFLOW_AUTH_DB_USERNAME, value: sflow_auth_app }
             - { name: SFLOW_AUTH_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_AUTH_DB_PASSWORD } } }
             - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+            - { name: SFLOW_INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_INTERNAL_TOKEN } } }
+            - { name: SFLOW_ADMIN_USERNAME, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_ADMIN_USERNAME, optional: true } } }
+            - { name: SFLOW_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_ADMIN_PASSWORD, optional: true } } }
+            - { name: SFLOW_DATABASE_PER_TENANT, value: "false" }
+            - { name: SFLOW_TENANCY_MIGRATION_ENABLED, value: "false" }
           envFrom: [{ configMapRef: { name: sflow-backend-config } }]
           readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
@@ -53,6 +59,7 @@ spec:
             - { name: SFLOW_ORG_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_ORG_DB_PASSWORD } } }
             - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
             - { name: SFLOW_APP_AES_KEY_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_APP_AES_KEY_BASE64 } } }
+            - { name: SFLOW_INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_INTERNAL_TOKEN } } }
             - { name: SFLOW_MAIL_USERNAME, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_MAIL_USERNAME, optional: true } } }
             - { name: SFLOW_MAIL_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_MAIL_PASSWORD, optional: true } } }
           envFrom: [{ configMapRef: { name: sflow-backend-config } }]
@@ -85,7 +92,9 @@ spec:
             - { name: SERVER_PORT, value: "8083" }
             - { name: SFLOW_FORM_DB_USERNAME, value: sflow_form_app }
             - { name: SFLOW_FORM_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_FORM_DB_PASSWORD } } }
+            - { name: SFLOW_TENANCY_MIGRATION_ENABLED, value: "false" }
             - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+            - { name: SFLOW_INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_INTERNAL_TOKEN } } }
           envFrom: [{ configMapRef: { name: sflow-backend-config } }]
           readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
@@ -116,7 +125,9 @@ spec:
             - { name: SERVER_PORT, value: "8084" }
             - { name: SFLOW_WORKFLOW_DB_USERNAME, value: sflow_workflow_app }
             - { name: SFLOW_WORKFLOW_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_WORKFLOW_DB_PASSWORD } } }
+            - { name: SFLOW_TENANCY_MIGRATION_ENABLED, value: "false" }
             - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+            - { name: SFLOW_INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_INTERNAL_TOKEN } } }
           envFrom: [{ configMapRef: { name: sflow-backend-config } }]
           readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
           livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
@@ -147,7 +158,9 @@ spec:
             - { name: SERVER_PORT, value: "8085" }
             - { name: SFLOW_TICKET_DB_USERNAME, value: sflow_ticket_app }
             - { name: SFLOW_TICKET_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_TICKET_DB_PASSWORD } } }
+            - { name: SFLOW_TENANCY_MIGRATION_ENABLED, value: "false" }
             - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
+            - { name: SFLOW_INTERNAL_TOKEN, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_INTERNAL_TOKEN } } }
             - { name: SFLOW_FILE_STORAGE_PATH, value: /var/lib/sflow/files }
           envFrom: [{ configMapRef: { name: sflow-backend-config } }]
           volumeMounts: [{ name: ticket-files, mountPath: /var/lib/sflow/files }]
@@ -169,34 +182,14 @@ metadata: { name: ticket-files }
 spec:
   accessModes: [ReadWriteOnce]
   resources: { requests: { storage: 5Gi } }
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: rag-service
-spec:
-  replicas: 1
-  selector: { matchLabels: { app: rag-service } }
-  template:
-    metadata: { labels: { app: rag-service } }
-    spec:
-      containers:
-        - name: rag-service
-          image: ghcr.io/doan/sflow-rag-service:0.0.1
-          ports: [{ name: http, containerPort: 8086 }]
-          env:
-            - { name: SERVER_PORT, value: "8086" }
-            - { name: SFLOW_RAG_DB_USERNAME, value: sflow_rag_app }
-            - { name: SFLOW_RAG_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_RAG_DB_PASSWORD } } }
-            - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }
-          envFrom: [{ configMapRef: { name: sflow-backend-config } }]
-          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: http }, initialDelaySeconds: 20, periodSeconds: 10 }
-          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: http }, initialDelaySeconds: 40, periodSeconds: 20 }
-          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+# rag-service (Python assistant & knowledge base) is deployed from
+# sflow-rag/deploy/k8s/ — see that folder's README for the image build and
+# Secrets. This file only keeps the Service so in-cluster callers
+# (org-service, ticket-service internal calls) resolve rag-service:8086.
 ---
 apiVersion: v1
 kind: Service
 metadata: { name: rag-service }
 spec:
-  selector: { app: rag-service }
-  ports: [{ name: http, port: 8086, targetPort: http }]
+  selector: { app.kubernetes.io/name: rag-service }
+  ports: [{ name: http, port: 8086, targetPort: 8086 }]

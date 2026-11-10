@@ -19,8 +19,8 @@ spec:
         ensure: present
         login: true
         superuser: false
-        createdb: false
-        createrole: false
+        createdb: true
+        createrole: true
         passwordSecret: { name: sflow-org-db-login }
       - name: sflow_form_app
         ensure: present
@@ -76,10 +76,21 @@ spec:
   storage:
     size: 10Gi
 
+  postgresql:
+    # pgvector and unaccent must exist in every database created afterwards:
+    # rag-service installs them into each tenant database on first contact
+    # (rag-service-contract.md §7). Tenant roles cannot create extensions
+    # themselves, so seed them into the template database here.
+    parameters:
+      max_connections: "200"
+
   bootstrap:
     initdb:
       database: sflow
       owner: sflow_system_admin
+      postInitTemplateSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector
+        - CREATE EXTENSION IF NOT EXISTS unaccent
 
   resources:
     requests:

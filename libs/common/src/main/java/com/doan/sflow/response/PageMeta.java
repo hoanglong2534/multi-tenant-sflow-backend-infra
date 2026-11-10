@@ -18,4 +18,5 @@ public class PageMeta {
   private String sort;
   private Object summary;
   private Object quota;
+  private Object overview;
 }

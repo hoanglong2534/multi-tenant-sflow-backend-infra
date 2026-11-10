@@ -8,7 +8,6 @@ COPY services/org-service/pom.xml services/org-service/pom.xml
 COPY services/form-service/pom.xml services/form-service/pom.xml
 COPY services/workflow-service/pom.xml services/workflow-service/pom.xml
 COPY services/ticket-service/pom.xml services/ticket-service/pom.xml
-COPY services/rag-service/pom.xml services/rag-service/pom.xml
 RUN mvn -B -ntp dependency:go-offline
 
 COPY libs/common libs/common

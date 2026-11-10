@@ -10,7 +10,7 @@ SFLOW là nền tảng quản lý quy trình và đơn từ nội bộ, phục v
 
 | Hạng mục | Trạng thái |
 |---|---|
-| Bộ tài liệu phân tích và thiết kế | ✅ Tài liệu nghiệp vụ `01–07` đã duyệt; `12-infra-architecture.md` là kiến trúc triển khai hiện hành. Còn việc đồng bộ thiết kế dữ liệu MySQL cũ với PostgreSQL/schema-per-tenant |
+| Bộ tài liệu phân tích và thiết kế | ✅ Tài liệu nghiệp vụ `01–07` đã duyệt; [`12-infra-architecture.md`](docs/12-infra-architecture.md) là kiến trúc triển khai hiện hành: PostgreSQL master DB + CNPG cluster-per-tenant |
 | Mã nguồn ứng dụng | 🚧 Phase 2: sáu service Spring Boot, route legacy `/api/*` tương thích FE, migration PostgreSQL, Swagger và manifest K3s đang được hoàn thiện |
 | Nhóm thực hiện | 2 thành viên fullstack |
 | Ngân sách hạ tầng | **0đ** — chỉ dùng thư viện và dịch vụ miễn phí (`RB-03`) |
@@ -36,11 +36,16 @@ Muốn nắm tổng quan trong 15 phút: đọc `01` §1, `04` §1 và hình t�
 ## Kiến trúc triển khai hiện hành
 
 - **Sáu Spring Boot service** chạy trong K3s: Auth, Organization, Form, Workflow, Ticket và Assistant; Traefik route API legacy `/api/admin/**`, `/api/t/**`, `/api/payment/**` và các resource `/api/**` tới Kubernetes Service. Tên như `auth-service` chỉ dùng nội bộ, không nằm trong URL của FE.
-- **PostgreSQL HA + schema-per-tenant.** `TenantFilter` xác thực JWT, lấy claim `tenant`, đặt `TenantContext`; datasource dùng `search_path = tenant_<code>, public` và xoá context sau mỗi request.
+- **PostgreSQL HA + cluster-per-tenant.** `sflow` là master DB; mỗi tenant có namespace, CNPG cluster 2 instance, PVC và role riêng. `TenantFilter` xác thực JWT, lấy claim `tenant`, đặt `TenantContext`; datasource route thẳng tới service `postgres-rw` của tenant rồi xoá context sau mỗi request.
 - **Redis** phục vụ cache/rate limit; Redpanda cung cấp Kafka API cho sự kiện liên service. Chi tiết và trạng thái cụm ở [`12-infra-architecture.md`](docs/12-infra-architecture.md).
 - **API contract** runtime dùng prefix legacy `/api` để khớp FE hiện tại; [`07-api-specification.md`](docs/07-api-specification.md) là nguồn nghiệp vụ và ánh xạ endpoint. OpenAPI được phục vụ tại `/swagger-ui.html` và `/v3/api-docs` trên từng service.
 
-> **Lưu ý đồng bộ tài liệu:** các tài liệu `03–07` ban đầu chốt monolith + MySQL per-tenant, trong khi kiến trúc triển khai `12` chọn microservices + PostgreSQL schema-per-tenant. Mô hình 41 bảng trong `06` là nguồn nghiệp vụ, nhưng DDL MySQL không chạy trực tiếp trên cụm PostgreSQL. Cần duyệt migration PostgreSQL và ranh giới sở hữu bảng trước khi viết repository nghiệp vụ.
+> **Lưu ý đồng bộ tài liệu:** các tài liệu `03–07` ban đầu chốt monolith + MySQL
+> per-tenant, trong khi kiến trúc triển khai `12` hiện chọn microservices +
+> PostgreSQL **cluster-per-tenant**. Mô hình 41 bảng trong `06` là nguồn nghiệp vụ,
+> nhưng DDL MySQL không chạy trực tiếp trên cụm PostgreSQL; schema thực tế được tạo
+> bởi Flyway trong `libs/common/src/main/resources/db/tenant/`. Không dùng mô hình
+> schema-per-tenant cũ để triển khai mới.
 
 ## Công nghệ
 
@@ -48,7 +53,7 @@ Muốn nắm tổng quan trong 15 phút: đọc `01` §1, `04` §1 và hình t�
 |---|---|
 | Backend | Java 21, Spring Boot 4.1.1, Spring Security, Spring Data JPA, PostgreSQL, Redis |
 | Frontend | React, TypeScript, Vite, Ant Design, TanStack Query, Zustand, react-i18next |
-| Cơ sở dữ liệu | PostgreSQL 18 HA, pgvector; tenant schema-per-tenant |
+| Cơ sở dữ liệu | PostgreSQL 18 HA, pgvector; master DB và CNPG cluster-per-tenant |
 | Trợ lý ảo | pgvector, Google Gemini |
 | Thanh toán | VNPay sandbox |
 | Kiểm thử | JUnit, Testcontainers, Playwright, k6, OWASP ZAP |
@@ -84,9 +89,10 @@ nhiên vào `.env.backend`, file này đã được Git ignore:
 bash infra/apps/create-dev-secrets-env.sh
 ```
 
-Script cũng sinh `SFLOW_APP_AES_KEY_BASE64` để mã hoá thông tin đăng nhập trong mail outbox.
+Script cũng sinh `SFLOW_APP_AES_KEY_BASE64` để mã hoá dữ liệu nhạy cảm và `SFLOW_INTERNAL_TOKEN`
+để bảo vệ các điểm cuối gọi nội bộ.
 Mật khẩu SMTP nằm riêng trong `.env.mail` (mẫu `infra/apps/backend-mail-secrets.env.example`), không đặt trong
-`.env.backend`, ConfigMap hoặc Git. `release.sh` hợp nhất hai file vào Kubernetes Secret. Cấu hình SMTP công khai
+`.env.backend`, ConfigMap hoặc Git. Tạo Secret bằng lệnh `kubectl` hoặc script triển khai; không commit mật khẩu vào Git. Cấu hình SMTP công khai
 được đặt trong `infra/apps/backend-config.yaml`; địa chỉ gửi là `lienhe@sflow.io.vn`.
 
 Không commit hay gửi file này qua chat.
@@ -97,13 +103,46 @@ mỗi lần phát hành. Nếu các repository trên Docker Hub để private, t
 
 ```bash
 docker login -u hoanglong2534
-REGISTRY=docker.io/hoanglong2534 TAG=dev-003 IMAGE_PULL_SECRET=dockerhub-pull bash infra/apps/release.sh
+REGISTRY=hoanglong2534 TAG=tenant-cluster-demo-20261111 bash infra/apps/build-and-deploy-all.sh
 ```
 
-Script tạo sáu DB role qua tính năng quản lý role của CloudNativePG, cấp quyền schema
-migration, tạo Secret cho app, build/push sáu image, deploy Kustomize rồi đợi từng
-service Ready. Nó dừng để bạn xác nhận trước khi bắt đầu. Không cần bật PostgreSQL
-superuser access cho việc này.
+Script build/push năm backend image Java, cập nhật ConfigMap và rollout các Deployment.
+RBAC cho `org-service` nằm ở [`infra/apps/org-service-tenant-cluster-rbac.yaml`](infra/apps/org-service-tenant-cluster-rbac.yaml)
+và phải được apply trước khi tạo tenant. `org-service` dùng RBAC này để tạo namespace,
+Secret và CNPG Cluster cho từng tenant; không cần cấp quyền superuser PostgreSQL cho
+các service ứng dụng.
+
+Sau khi deploy, kiểm tra cluster nền tảng và tạo tenant mới qua màn quản trị. Không tạo
+database/role tenant thủ công:
+
+```bash
+kubectl apply -f infra/apps/org-service-tenant-cluster-rbac.yaml
+kubectl -n sflow-app get pods
+kubectl get clusters.postgresql.cnpg.io -A
+kubectl get pvc -A
+```
+
+Tenant mới phải đi qua đủ các bước `CREATE_DATABASE`, `CREATE_DB_USER`, `MIGRATE`,
+`SEED_CATALOG`, `CREATE_ADMIN`, `ACTIVATE`. Kiểm tra bằng:
+
+```bash
+curl -H "Authorization: Bearer ${SFLOW_ADMIN_TOKEN}" \
+  https://sflow.io.vn/api/admin/tenants/<id>/provisioning
+kubectl -n tenant-<tenant-code> get cluster,pods,pvc,secret,svc
+```
+
+Mỗi tenant demo dùng 2 PostgreSQL pod và PVC riêng. Trên máy 8 CPU/15 GiB RAM,
+giới hạn thực tế nên giữ khoảng 3–4 tenant hoạt động đồng thời.
+
+Để dọn tenant test, chỉ terminate qua API/UI rồi dùng cleanup lifecycle; không kill
+PostgreSQL pod nền tảng và không xoá database `sflow`:
+
+```bash
+curl -X PATCH "https://sflow.io.vn/api/admin/tenants/<id>/status" \
+  -H "Authorization: Bearer ${SFLOW_ADMIN_TOKEN}" \
+  -H "Content-Type: application/json" \
+  -d '{"targetStatus":"TERMINATED","reason":"test cleanup","confirmCode":"<tenant-code>"}'
+```
 
 Khách gửi form `/api/public/contact-requests` sẽ được lưu trong `public.contact_requests`.
 Quản trị viên tạo tenant từ yêu cầu ở màn Yêu cầu tư vấn; sau khi provisioning thành công,
@@ -113,6 +152,9 @@ gửi thư từ `lienhe@sflow.io.vn` và thử lại tối đa 8 lần. Xem các
 Worker tự lấy thư mỗi 15 giây. Quản trị viên nền tảng có thể gửi ngay thư kế tiếp bằng
 `POST /api/admin/mail-outbox/send-next`, hoặc gửi/thử lại một thư theo ID bằng
 `POST /api/admin/mail-outbox/{id}/send-now` với Bearer token nền tảng.
+Tiến trình `GET /api/admin/tenants/{id}/provisioning` giữ bước `ACTIVATE` ở trạng thái
+`RUNNING` cho tới khi thư được gửi thành công; phản hồi kèm `credentialEmail` với trạng thái
+`PENDING`, `SENDING`, `SENT` hoặc `FAILED` và số lần thử. Gửi lại thư cập nhật cùng tiến trình.
 
 **Bước 3 — kiểm tra API:**
 

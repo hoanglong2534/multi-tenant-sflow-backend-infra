@@ -22,14 +22,16 @@ import org.springframework.security.oauth2.server.resource.web.BearerTokenResolv
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.jdbc.core.JdbcTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 /** Xác thực JWT và nạp ngữ cảnh tenant dùng chung cho các service. */
 @Configuration
 public class TenantSecurityConfiguration {
   @Bean
-  TenantFilter tenantFilter(ObjectMapper objectMapper) {
-    return new TenantFilter(objectMapper);
+  TenantFilter tenantFilter(ObjectMapper objectMapper, JdbcTemplate jdbc,
+      @Value("${sflow.security.internal-token:}") String internalToken) {
+    return new TenantFilter(objectMapper, jdbc, internalToken);
   }
 
   @Bean
@@ -89,6 +91,10 @@ public class TenantSecurityConfiguration {
                         "/api/admin/auth/forgot-password",
                         "/api/admin/auth/reset-password/**")
                     .permitAll()
+                    .requestMatchers("/internal/tenants", "/internal/tenants/**")
+                    .permitAll()
+                    .requestMatchers("/internal/**")
+                    .authenticated()
                     .anyRequest()
                     .authenticated())
         .exceptionHandling(

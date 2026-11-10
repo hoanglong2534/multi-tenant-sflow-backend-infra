@@ -217,7 +217,7 @@ public class AuthContractController {
             (String) u.get("avatarUrl"),
             (String) u.get("language"),
             u.get("departmentId") == null ? 0 : ((Number) u.get("departmentId")).longValue(),
-            u.get("positionId") == null ? 0 : ((Number) u.get("positionId")).longValue()),
+            u.get("positionId") == null ? null : ((Number) u.get("positionId")).longValue()),
         new TenantBranding(
             (String) t.get("tenantCode"),
             (String) t.get("displayName"),
@@ -239,6 +239,12 @@ public class AuthContractController {
         (String) m.get("full_name"),
         (String) m.get("email"),
         (String) m.get("phone"),
+        (String) m.get("gender"),
+        m.get("birth_date") == null ? null : m.get("birth_date").toString(),
+        (String) m.get("avatar_url"),
+        (String) m.get("department_name"),
+        (String) m.get("position_name"),
+        (List<String>) m.get("role_names"),
         (String) m.get("language"));
   }
 
@@ -260,7 +266,18 @@ public class AuthContractController {
   public record ResetTokenStatus(boolean valid, String expiresAt) {}
 
   public record Profile(
-      long userId, String username, String fullName, String email, String phone, String language) {}
+      long userId,
+      String username,
+      String fullName,
+      String email,
+      String phone,
+      String gender,
+      String dob,
+      String avatarUrl,
+      String departmentName,
+      String positionName,
+      List<String> roleNames,
+      String language) {}
 
   public record ProfileUpdate(String phone, String gender, String birthDate, String language) {}
 
@@ -307,7 +324,7 @@ public class AuthContractController {
       String avatarUrl,
       String language,
       long departmentId,
-      long positionId) {}
+      Long positionId) {}
 
   public record TenantBranding(
       String code, String displayName, String logoUrl, String primaryColor) {}

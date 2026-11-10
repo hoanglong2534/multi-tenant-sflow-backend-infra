@@ -52,6 +52,8 @@ management:
 sflow:
   security:
     jwt-secret-base64: ${SFLOW_JWT_SECRET_BASE64:}
+    internal-token: ${SFLOW_INTERNAL_TOKEN:}
   tenancy:
     schema-prefix: tenant_
     tenant-claim: tenant
+    database-per-tenant: ${SFLOW_DATABASE_PER_TENANT:false}

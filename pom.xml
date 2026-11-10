@@ -17,6 +17,5 @@
         <module>services/form-service</module>
         <module>services/workflow-service</module>
         <module>services/ticket-service</module>
-        <module>services/rag-service</module>
     </modules>
 </project>

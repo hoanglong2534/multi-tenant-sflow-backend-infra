@@ -34,6 +34,87 @@ public class AdditionalOrgContractController {
     this.credentialMailOutbox = credentialMailOutbox;
   }
 
+  @GetMapping("/internal/users/me/access-profile")
+  @Operation(operationId = "internal_user_access_profile", summary = "Hồ sơ quyền dùng nội bộ")
+  @SecurityRequirement(name = "bearerAuth")
+  public ApiResponse<Map<String, Object>> internalAccessProfile() {
+    return ApiResponse.ok(organizationService.internalAccessProfile(currentUser()));
+  }
+
+  @GetMapping("/internal/directory")
+  @SecurityRequirement(name = "bearerAuth")
+  public ApiResponse<Map<String, Object>> internalDirectory(
+      @RequestParam MultiValueMap<String, String> parameters) {
+    return ApiResponse.ok(organizationService.internalDirectory(
+        internalIds(parameters, "departmentIds"), internalIds(parameters, "roleIds"), internalIds(parameters, "userIds")));
+  }
+
+  @GetMapping("/internal/tenants/{tenantCode}/settings/llm-key")
+  public ApiResponse<Map<String, Object>> internalLlmKey(@PathVariable String tenantCode) {
+    return ApiResponse.ok(organizationService.internalLlmKey(tenantCode));
+  }
+
+  @PutMapping("/internal/tenants/{tenantCode}/settings/llm-key")
+  public ApiResponse<Map<String, Object>> updateInternalLlmKey(@PathVariable String tenantCode,
+      @RequestBody Map<String, Object> request) {
+    Object value = request.get("encryptedKey");
+    if (!(value instanceof String encryptedKey))
+      throw new BusinessException("MSG-58", "encryptedKey phải là chuỗi", HttpStatus.BAD_REQUEST);
+    return ApiResponse.ok(organizationService.updateInternalLlmKey(tenantCode, encryptedKey));
+  }
+
+  @DeleteMapping("/internal/tenants/{tenantCode}/settings/llm-key")
+  public ApiResponse<Void> deleteInternalLlmKey(@PathVariable String tenantCode) {
+    organizationService.deleteInternalLlmKey(tenantCode);
+    return ApiResponse.ok(null);
+  }
+
+  @PostMapping("/internal/tenants/{tenantCode}/audit-logs")
+  public ResponseEntity<ApiResponse<Map<String, Object>>> internalAuditLog(@PathVariable String tenantCode,
+      @RequestBody Map<String, Object> request) {
+    return ResponseEntity.status(HttpStatus.CREATED)
+        .body(ApiResponse.ok(organizationService.createInternalAuditLog(tenantCode, request)));
+  }
+
+  @GetMapping("/internal/tenants")
+  @Operation(operationId = "internal_ai_enabled_tenants", summary = "Tenant bật trợ lý cho tác vụ nền")
+  public ApiResponse<List<Map<String, Object>>> internalAiEnabledTenants(
+      @RequestParam(required = false) Boolean aiEnabled) {
+    return ApiResponse.ok(organizationService.internalAiEnabledTenants());
+  }
+
+  @GetMapping("/internal/tenants/{tenantCode}/runtime")
+  public ApiResponse<Map<String, Object>> internalTenantRuntime(@PathVariable String tenantCode) {
+    return ApiResponse.ok(organizationService.internalTenantRuntime(tenantCode));
+  }
+
+  @PostMapping("/internal/tenants/{tenantCode}/usage/ai-calls/reserve")
+  public ApiResponse<Map<String, Object>> internalReserveAiCall(@PathVariable String tenantCode) {
+    return ApiResponse.ok(organizationService.reserveAiCall(tenantCode));
+  }
+
+  @PostMapping("/internal/tenants/{tenantCode}/usage/ai-calls/release")
+  public ApiResponse<Map<String, Object>> internalReleaseAiCall(@PathVariable String tenantCode,
+      @RequestBody(required = false) Map<String, Object> request) {
+    String month = request == null ? null : Objects.toString(request.get("month"), null);
+    return ApiResponse.ok(organizationService.releaseAiCall(tenantCode, month));
+  }
+
+  @PutMapping("/internal/tenants/{tenantCode}/usage/knowledge-chunks")
+  public ApiResponse<Map<String, Object>> internalKnowledgeChunkUsage(@PathVariable String tenantCode,
+      @RequestBody Map<String, Object> request) {
+    Object rawCount = request.get("count");
+    if (!(rawCount instanceof Number count) || count.longValue() < 0 || count.doubleValue() != count.longValue())
+      throw new BusinessException("MSG-58", "count phải là số", HttpStatus.BAD_REQUEST);
+    return ApiResponse.ok(organizationService.updateKnowledgeChunkUsage(tenantCode, count.longValue()));
+  }
+
+  @GetMapping("/internal/tenants/{tenantCode}/usage")
+  public ApiResponse<Map<String, Object>> internalTenantUsage(@PathVariable String tenantCode,
+      @RequestParam(required = false) String month) {
+    return ApiResponse.ok(organizationService.tenantAiUsage(tenantCode, month));
+  }
+
   @PostMapping("/api/admin/mail-outbox/send-next")
   @Operation(operationId = "ep_03_62", summary = "Gửi ngay thư đang chờ trong mail outbox")
   @SecurityRequirement(name = "bearerAuth")
@@ -292,12 +373,17 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_03_08(
       @RequestParam MultiValueMap<String, String> queryParameters) {
+    Map<String, String> filters = new java.util.HashMap<>(queryParameters.toSingleValueMap());
+    for (String key : List.of("status", "packageId")) {
+      List<String> values = queryParameters.get(key);
+      if (values != null && !values.isEmpty()) filters.put(key, String.join(",", values));
+    }
     return pageResponse(
         organizationService.tenants(
             currentPlatformAdmin(),
             parseInt(queryParameters, "page", 0),
             parseInt(queryParameters, "size", 20),
-            queryParameters.toSingleValueMap()));
+            filters));
   }
 
   @SuppressWarnings("unchecked")
@@ -508,11 +594,14 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_03_24(
       @RequestParam MultiValueMap<String, String> queryParameters) {
+    Map<String, String> filters = new java.util.HashMap<>(queryParameters.toSingleValueMap());
+    List<String> statuses = queryParameters.get("status");
+    if (statuses != null && !statuses.isEmpty()) filters.put("status", String.join(",", statuses));
     return pageResponse(
         organizationService.invoices(
             currentPlatformAdmin(),
             parseInt(queryParameters, "page", 0),
-            parseInt(queryParameters, "size", 20)));
+            parseInt(queryParameters, "size", 20), filters));
   }
 
   @PostMapping("/api/admin/invoices")
@@ -642,9 +731,10 @@ public class AdditionalOrgContractController {
       summary = "Chạy nâng cấp cấu trúc cho các tenant đã chọn — lỗi không lan",
       description = "EP-03-35 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_35(
+  public ResponseEntity<ApiResponse<Map<String, Object>>> ep_03_35(
       @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(organizationService.schemaVersions(currentPlatformAdmin()));
+    return ResponseEntity.status(HttpStatus.ACCEPTED).body(ApiResponse.ok(
+        organizationService.startSchemaUpgrade(currentPlatformAdmin(), request == null ? null : request.get("tenantIds"))));
   }
 
   @GetMapping("/api/admin/schema/upgrades")
@@ -653,9 +743,12 @@ public class AdditionalOrgContractController {
       summary = "Kết quả từng tenant của các lần chạy nâng cấp",
       description = "EP-03-36 · Quyền: SA")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_36(
+  public ApiResponse<List<Map<String, Object>>> ep_03_36(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.schemaVersions(currentPlatformAdmin()));
+    Map<String, Object> result = organizationService.schemaUpgradeResults(currentPlatformAdmin(),
+        parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 100),
+        queryParameters.toSingleValueMap());
+    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
 
   @GetMapping("/api/admin/tenants/{id}/backups")
@@ -689,8 +782,8 @@ public class AdditionalOrgContractController {
   public ResponseEntity<byte[]> ep_03_39(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
     return ResponseEntity.ok()
-        .header("Content-Disposition", "attachment; filename=tenant-backup.json")
-        .contentType(org.springframework.http.MediaType.APPLICATION_OCTET_STREAM)
+        .header("Content-Disposition", "attachment; filename=tenant-backup.zip")
+        .contentType(org.springframework.http.MediaType.parseMediaType("application/zip"))
         .body(organizationService.backupFile(currentPlatformAdmin(), Long.parseLong(id)));
   }
 
@@ -851,7 +944,19 @@ public class AdditionalOrgContractController {
   public ApiResponse<List<Map<String, Object>>> ep_03_49(
       @RequestParam MultiValueMap<String, String> queryParameters) {
     int days = Math.max(1, Math.min(30, parseInt(queryParameters, "days", 7)));
-    return ApiResponse.ok(organizationService.platformNotifications(currentPlatformAdmin(), days));
+    int page = parseInt(queryParameters, "page", 0), size = parseInt(queryParameters, "size", 20);
+    List<Map<String, Object>> items =
+        organizationService.platformNotifications(currentPlatformAdmin(), days);
+    int total = items.size();
+    int from = Math.min(page * size, total), to = Math.min(from + size, total);
+    return ApiResponse.ok(
+        items.subList(from, to),
+        PageMeta.builder()
+            .page(page)
+            .size(size)
+            .totalElements(total)
+            .totalPages((int) Math.ceil(total / (double) size))
+            .build());
   }
 
   @GetMapping("/api/billing/subscriptions")
@@ -860,9 +965,14 @@ public class AdditionalOrgContractController {
       summary = "Tenant Admin xem kỳ hợp đồng của chính doanh nghiệp",
       description = "EP-03-50 · Quyền: TENANT_ADMIN")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_50(
+  public ApiResponse<List<Map<String, Object>>> ep_03_50(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.tenantBillingSubscriptions(currentUser()));
+    int page = parseInt(queryParameters, "page", 0), size = parseInt(queryParameters, "size", 20);
+    Map<String, Object> result = organizationService.tenantBillingSubscriptions(currentUser(), page, size);
+    return ApiResponse.ok((List<Map<String, Object>>) result.get("items"), PageMeta.builder()
+        .page(page).size(size).totalElements(((Number) result.get("total")).longValue())
+        .totalPages((int) Math.ceil(((Number) result.get("total")).doubleValue() / size))
+        .overview((Map<String, Object>) result.get("overview")).build());
   }
 
   @GetMapping("/api/billing/invoices")
@@ -871,9 +981,14 @@ public class AdditionalOrgContractController {
       summary = "Tenant Admin xem hoá đơn của chính doanh nghiệp",
       description = "EP-03-51 · Quyền: TENANT_ADMIN")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_03_51(
+  public ApiResponse<List<Map<String, Object>>> ep_03_51(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.tenantBillingInvoices(currentUser()));
+    int page = parseInt(queryParameters, "page", 0), size = parseInt(queryParameters, "size", 20);
+    Map<String, Object> result = organizationService.tenantBillingInvoices(currentUser(), page, size,
+        queryParameters.getFirst("status"));
+    return ApiResponse.ok((List<Map<String, Object>>) result.get("items"), PageMeta.builder()
+        .page(page).size(size).totalElements(((Number) result.get("total")).longValue())
+        .totalPages((int) Math.ceil(((Number) result.get("total")).doubleValue() / size)).build());
   }
 
   @GetMapping("/api/billing/invoices/{invoiceNo}")
@@ -1102,9 +1217,13 @@ public class AdditionalOrgContractController {
       summary = "Danh mục chức danh kèm vai trò mặc định",
       description = "EP-05-12 · Quyền: `POSITION_VIEW`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_05_12(
+  public ApiResponse<List<Map<String, Object>>> ep_05_12(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(Map.of("positions", organizationService.positions()));
+    Map<String, Object> result = organizationService.pagedPositionContract(
+        parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 20),
+        queryParameters.getFirst("departmentId") == null ? null :
+            Long.parseLong(queryParameters.getFirst("departmentId")));
+    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
 
   @PostMapping("/api/positions")
@@ -1149,9 +1268,12 @@ public class AdditionalOrgContractController {
       summary = "Danh sách vai trò kèm số người giữ, số quyền",
       description = "EP-05-16 · Quyền: `ROLE_VIEW`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_05_16(
+  public ApiResponse<List<Map<String, Object>>> ep_05_16(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(Map.of("roles", organizationService.roles()));
+    Map<String, Object> result = organizationService.pagedRoleContract(
+        parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 20),
+        queryParameters.getFirst("sort"));
+    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
 
   @GetMapping("/api/roles/{id}")
@@ -1162,7 +1284,7 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_05_17(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.role(Long.parseLong(id)));
+    return ApiResponse.ok(organizationService.roleContract(Long.parseLong(id)));
   }
 
   @PostMapping("/api/roles")
@@ -1173,7 +1295,8 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_05_18(
       @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(organizationService.createRole(request == null ? Map.of() : request));
+    Map<String, Object> created = organizationService.createRole(request == null ? Map.of() : request);
+    return ApiResponse.ok(organizationService.roleContract(((Number) created.get("id")).longValue()));
   }
 
   @PutMapping("/api/roles/{id}")
@@ -1184,8 +1307,8 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_05_19(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(
-        organizationService.updateRole(Long.parseLong(id), request == null ? Map.of() : request));
+    organizationService.updateRole(Long.parseLong(id), request == null ? Map.of() : request);
+    return ApiResponse.ok(organizationService.roleContract(Long.parseLong(id)));
   }
 
   @DeleteMapping("/api/roles/{id}")
@@ -1206,9 +1329,9 @@ public class AdditionalOrgContractController {
       summary = "38 quyền gom 9 nhóm — chỉ đọc",
       description = "EP-05-21 · Quyền: `ROLE_VIEW`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_05_21(
+  public ApiResponse<List<Map<String, Object>>> ep_05_21(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(Map.of("permissions", organizationService.permissionCodes()));
+    return ApiResponse.ok(organizationService.permissionGroups());
   }
 
   @GetMapping("/api/users/export")
@@ -1539,6 +1662,20 @@ public class AdditionalOrgContractController {
       @RequestParam MultiValueMap<String, String> queryParameters) {
     return xlsx(organizationService.growthExport(currentPlatformAdmin(), queryParameters.getFirst("from"),
         queryParameters.getFirst("to")), "tang-truong.xlsx");
+  }
+
+  private List<Long> internalIds(MultiValueMap<String, String> parameters, String key) {
+    List<String> values = parameters.get(key);
+    if (values == null || values.isEmpty()) return List.of();
+    if (values.size() > 200)
+      throw new BusinessException("MSG-58", key + " tối đa 200 mã", HttpStatus.BAD_REQUEST);
+    try {
+      List<Long> ids = values.stream().map(Long::valueOf).distinct().toList();
+      if (ids.stream().anyMatch(id -> id <= 0)) throw new NumberFormatException();
+      return ids;
+    } catch (NumberFormatException ex) {
+      throw new BusinessException("MSG-58", key + " phải gồm các số nguyên dương", HttpStatus.BAD_REQUEST);
+    }
   }
 
   private ResponseEntity<byte[]> xlsx(byte[] content, String filename) {

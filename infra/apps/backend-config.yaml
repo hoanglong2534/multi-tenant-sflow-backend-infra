@@ -3,11 +3,24 @@ kind: ConfigMap
 metadata:
   name: sflow-backend-config
 data:
+  # Thêm vào backend-config.yaml
+  SPRING_JPA_HIBERNATE_DDL_AUTO: "none"
+  # Ngắt bớt kiểm tra lazy của JPA
+  SPRING_JPA_OPEN_IN_VIEW: "true"
   SFLOW_DB_URL: jdbc:postgresql://cluster-postgres-rw.sflow-postgres-namespace.svc.cluster.local:5432/sflow
   SFLOW_REDIS_HOST: redis-service.sflow-shared-infra.svc.cluster.local
   SFLOW_REDIS_PORT: "6379"
   SFLOW_DB_POOL_SIZE: "10"
   SFLOW_TENANCY_SCHEMA_PREFIX: tenant_
+  # Bật khi hạ tầng đã cấp CSDL riêng cho tenant (RBE-02); schema mode là dự phòng.
+  SFLOW_DATABASE_PER_TENANT: "true"
+  SFLOW_TENANCY_MIGRATION_ENABLED: "true"
+  SFLOW_TENANT_CLUSTER_ENABLED: "true"
+  SFLOW_TENANT_CLUSTER_INSTANCES: "2"
+  SFLOW_TENANT_CLUSTER_NAMESPACE_PREFIX: "tenant-"
+  # Physical demo PVC cap; package storage quotas remain unchanged in the API.
+  SFLOW_TENANT_CLUSTER_STORAGE_CAP_GB: "2"
+  SPRING_FLYWAY_ENABLED: "false"
   SFLOW_MAIL_ENABLED: "true"
   SFLOW_MAIL_HOST: smtppro.zoho.com
   SFLOW_MAIL_PORT: "587"

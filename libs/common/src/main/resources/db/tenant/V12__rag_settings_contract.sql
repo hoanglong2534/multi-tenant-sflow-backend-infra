@@ -1,0 +1,7 @@
+CREATE TABLE IF NOT EXISTS tenant_settings (
+    id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    llm_api_key_encrypted VARCHAR(500),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+INSERT INTO tenant_settings(id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+GRANT SELECT, INSERT, UPDATE, DELETE ON tenant_settings TO CURRENT_USER;

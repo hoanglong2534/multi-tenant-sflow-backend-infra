@@ -25,9 +25,12 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException ex) {
     log.warn("Business Exception [{}]: {}", ex.getCode(), ex.getMessage());
+    String action = ex.getAction();
+    if (action == null && (ex.getStatus().value() == 422 || ex.getStatus().value() == 429)) {
+      action = "Kiểm tra thông tin và thử lại.";
+    }
     ApiError error = ApiError.builder().code(ex.getCode()).message(ex.getMessage())
-        .fields(List.of()).action(ex.getStatus().value() == 422 || ex.getStatus().value() == 429
-            ? "Kiểm tra thông tin và thử lại." : null).build();
+        .fields(ex.getFields()).action(action).build();
     ResponseEntity.BodyBuilder response = ResponseEntity.status(ex.getStatus());
     if (ex.getStatus() == HttpStatus.TOO_MANY_REQUESTS) response.header("Retry-After", "600");
     return response.body(ApiResponse.fail(error));
@@ -58,10 +61,21 @@ public class GlobalExceptionHandler {
       MethodArgumentNotValidException ex) {
     List<FieldErrorDetail> fieldErrors = new ArrayList<>();
     for (FieldError fieldError : ex.getBindingResult().getFieldErrors()) {
+      String message = switch (fieldError.getCode() == null ? "" : fieldError.getCode()) {
+        case "NotBlank", "NotEmpty" -> "Không được để trống";
+        case "NotNull" -> "Bắt buộc nhập giá trị";
+        case "Email" -> "Địa chỉ email không hợp lệ";
+        case "Size" -> "Độ dài giá trị không hợp lệ";
+        case "Pattern" -> "Giá trị không đúng định dạng";
+        case "Min", "DecimalMin" -> "Giá trị nhỏ hơn mức cho phép";
+        case "Max", "DecimalMax" -> "Giá trị lớn hơn mức cho phép";
+        case "Positive", "PositiveOrZero" -> "Giá trị phải là số dương";
+        default -> "Giá trị không hợp lệ";
+      };
       fieldErrors.add(
           FieldErrorDetail.builder()
               .key(fieldError.getField())
-              .message(fieldError.getDefaultMessage())
+              .message(message)
               .build());
     }
     ApiError error =
@@ -73,16 +87,32 @@ public class GlobalExceptionHandler {
     return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(ApiResponse.fail(error));
   }
 
-  // 3. Bắt lỗi sập không lường trước (HTTP 500 - MSG-59 kèm mã ref 8 ký tự, giấu chi tiết lỗi)
+  // 3. Bắt lỗi sập không lường trước (HTTP 500 - MSG-50 cho thao tác đọc, MSG-59 cho thao tác ghi,
+  //    kèm mã ref 8 ký tự, giấu chi tiết lỗi)
   @ExceptionHandler(Exception.class)
-  public ResponseEntity<ApiResponse<Void>> handleGeneralException(Exception ex) {
+  public ResponseEntity<ApiResponse<Void>> handleGeneralException(Exception ex,
+      org.springframework.web.context.request.WebRequest request) {
+    boolean write = true;
+    try {
+      jakarta.servlet.http.HttpServletRequest servlet =
+          ((org.springframework.web.context.request.ServletWebRequest) request).getRequest();
+      String method = servlet == null ? null : servlet.getMethod();
+      write = method == null || !("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method)
+          || "OPTIONS".equalsIgnoreCase(method));
+    } catch (RuntimeException ignored) {
+      // Không xác định được phương thức thì giữ câu báo lỗi thao tác ghi (an toàn hơn)
+    }
+    String code = write ? "MSG-59" : "MSG-50";
+    String message = write
+        ? "Đã xảy ra lỗi hệ thống nên thao tác chưa được thực hiện. Vui lòng liên hệ quản trị viên."
+        : "Đã xảy ra lỗi hệ thống. Vui lòng liên hệ quản trị viên.";
     String referenceCode = MDC.get("requestId");
     if (referenceCode == null) referenceCode = UUID.randomUUID().toString();
     log.error("Internal Server Error [Ref: {}]", referenceCode, ex);
     ApiError error =
         ApiError.builder()
-            .code("MSG-59")
-            .message("Đã xảy ra lỗi hệ thống. Vui lòng liên hệ quản trị viên.")
+            .code(code)
+            .message(message)
             .reference(referenceCode)
             .build();
     return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ApiResponse.fail(error));

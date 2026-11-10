@@ -15,6 +15,7 @@ GRANT USAGE, CREATE ON SCHEMA public TO
   sflow_rag_app;
 
 GRANT CREATE ON DATABASE sflow TO sflow_org_app;
+ALTER ROLE sflow_org_app CREATEDB CREATEROLE;
 
 DO $$
 DECLARE

@@ -44,6 +44,39 @@ public class DelegationService {
         state);
   }
 
+  public Map<String, Object> overview(long actor, String state) {
+    if (state != null && !Set.of("UPCOMING", "ACTIVE", "ENDED", "CANCELLED").contains(state))
+      throw error("MSG-58", "state không hợp lệ", HttpStatus.BAD_REQUEST);
+    String expression = "case when d.status='CANCELLED' then 'CANCELLED' when d.start_date>current_date then 'UPCOMING' when d.end_date<current_date then 'ENDED' else 'ACTIVE' end";
+    List<Map<String, Object>> given = jdbc.queryForList(
+        "select d.id,d.delegator_id as \"fromId\",owner.full_name as \"fromName\",owner.avatar_url as \"fromAvatar\",d.delegate_id as \"toId\",delegate.full_name as \"toName\",delegate.avatar_url as \"toAvatar\",delegate.status as \"toStatus\",d.start_date as \"fromDate\",d.end_date as \"toDate\",d.reason,d.created_at as \"createdAt\","
+            + expression + " as state,(select count(*) from ticket_steps s where s.delegated_from_user_id=d.delegator_id and s.assignee_user_id=d.delegate_id and s.started_at between d.start_date::timestamptz and (d.end_date+1)::timestamptz) as \"delegatedStepCount\" from delegations d join users owner on owner.id=d.delegator_id join users delegate on delegate.id=d.delegate_id where d.delegator_id=? and (?::text is null or " + expression + "=?) order by d.start_date desc,d.id desc",
+        actor, state, state).stream().map(this::toOverviewRow).toList();
+    List<Map<String, Object>> received = jdbc.queryForList(
+        "select d.id,d.delegator_id as \"fromId\",owner.full_name as \"fromName\",owner.avatar_url as \"fromAvatar\",d.delegate_id as \"toId\",delegate.full_name as \"toName\",delegate.avatar_url as \"toAvatar\",delegate.status as \"toStatus\",d.start_date as \"fromDate\",d.end_date as \"toDate\",d.reason,d.created_at as \"createdAt\","
+            + expression + " as state,(select count(*) from ticket_steps s where s.delegated_from_user_id=d.delegator_id and s.assignee_user_id=d.delegate_id and s.started_at between d.start_date::timestamptz and (d.end_date+1)::timestamptz) as \"delegatedStepCount\" from delegations d join users owner on owner.id=d.delegator_id join users delegate on delegate.id=d.delegate_id where d.delegate_id=? and d.status='ACTIVE' and d.end_date>=current_date and (?::text is null or " + expression + "=?) order by d.start_date,d.id",
+        actor, state, state).stream().map(this::toOverviewRow).toList();
+    return Map.of("given", given, "received", received);
+  }
+
+  private Map<String, Object> toOverviewRow(Map<String, Object> source) {
+    Map<String, Object> row = new java.util.LinkedHashMap<>();
+    row.put("id", source.get("id"));
+    row.put("fromUser", person(source.get("fromId"), source.get("fromName"), source.get("fromAvatar")));
+    row.put("toUser", person(source.get("toId"), source.get("toName"), source.get("toAvatar")));
+    row.put("toUserLocked", !"ACTIVE".equals(source.get("toStatus")));
+    row.put("fromDate", source.get("fromDate")); row.put("toDate", source.get("toDate"));
+    row.put("reason", source.get("reason")); row.put("state", source.get("state"));
+    row.put("delegatedStepCount", source.get("delegatedStepCount")); row.put("createdAt", source.get("createdAt"));
+    return row;
+  }
+
+  private Map<String, Object> person(Object id, Object name, Object avatar) {
+    Map<String, Object> person = new java.util.LinkedHashMap<>();
+    person.put("id", id); person.put("fullName", name); person.put("avatarUrl", avatar);
+    return person;
+  }
+
   public List<Map<String, Object>> candidates(long actor, String query) {
     String like = query == null || query.isBlank() ? null : "%" + query.trim() + "%";
     return jdbc.queryForList(

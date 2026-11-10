@@ -35,6 +35,13 @@ public class AdditionalTicketContractController {
     this.delegations = delegations;
   }
 
+  @GetMapping("/internal/storage/ticket-attachments")
+  @Operation(operationId = "internal_ticket_attachment_storage", summary = "Dung lượng tệp đính kèm đơn")
+  @SecurityRequirement(name = "bearerAuth")
+  public ApiResponse<Map<String, Object>> internalTicketAttachmentStorage() {
+    return ApiResponse.ok(service.internalTicketAttachmentStorage());
+  }
+
   @GetMapping("/api/notifications")
   @Operation(
       operationId = "ep_09_01",
@@ -102,9 +109,14 @@ public class AdditionalTicketContractController {
       summary = "Mẫu đơn người dùng được gửi — phiên bản đã xuất bản mới nhất",
       description = "EP-08-01 · Quyền: `TICKET_CREATE`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_01(
+  public ApiResponse<List<Map<String, Object>>> ep_08_01(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(Map.of("forms", service.formCatalog(currentUser())));
+    List<Map<String, Object>> groups = service.formCatalog(
+        currentUser(), queryParameters.getFirst("q"),
+        queryParameters.getFirst("categoryId") == null ? null : Long.valueOf(queryParameters.getFirst("categoryId")));
+    PageMeta meta = PageMeta.builder().page(0).size(groups.size()).totalElements(groups.size())
+        .totalPages(groups.isEmpty() ? 0 : 1).quota(service.ticketQuota()).build();
+    return ApiResponse.ok(groups, meta);
   }
 
   @GetMapping("/api/tickets/form-catalog/{formId}")
@@ -185,7 +197,7 @@ public class AdditionalTicketContractController {
       @AuthenticationPrincipal Jwt jwt,
       @PathVariable("id") String id,
       @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(service.submit(Long.parseLong(id), Long.parseLong(jwt.getSubject())));
+    return ApiResponse.ok(service.submit(Long.parseLong(id), Long.parseLong(jwt.getSubject()), request == null ? Map.of() : request));
   }
 
   @GetMapping("/api/tickets/mine")
@@ -203,8 +215,8 @@ public class AdditionalTicketContractController {
             Long.parseLong(jwt.getSubject()),
             page,
             size,
-            queryParameters.getFirst("status"),
-            queryParameters.getFirst("q"));
+            joined(queryParameters, "status"),
+            queryParameters.getFirst("q"), queryParameters.getFirst("sort"), ticketFilters(queryParameters, false));
     return ApiResponse.ok(
         (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
@@ -219,7 +231,12 @@ public class AdditionalTicketContractController {
       @RequestParam MultiValueMap<String, String> queryParameters) {
     int page = parseInt(queryParameters, "page", 0), size = parseInt(queryParameters, "size", 20);
     Map<String, Object> result =
-        service.assigned(currentUser(), page, size, queryParameters.getFirst("status"));
+        service.assigned(
+            currentUser(),
+            page,
+            size,
+            joined(queryParameters, "status"),
+            queryParameters.getFirst("q"), queryParameters.getFirst("sort"), ticketFilters(queryParameters, false));
     return ApiResponse.ok(
         (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
@@ -238,8 +255,8 @@ public class AdditionalTicketContractController {
             currentUser(),
             page,
             size,
-            queryParameters.getFirst("status"),
-            queryParameters.getFirst("q"));
+            joined(queryParameters, "status"),
+            queryParameters.getFirst("q"), queryParameters.getFirst("sort"), ticketFilters(queryParameters, false));
     return ApiResponse.ok(
         (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
@@ -257,8 +274,9 @@ public class AdditionalTicketContractController {
             currentUser(),
             parseInt(queryParameters, "page", 0),
             parseInt(queryParameters, "size", 20),
-            queryParameters.getFirst("status"),
-            queryParameters.getFirst("q"));
+            joined(queryParameters, "status"),
+            queryParameters.getFirst("q"), joined(queryParameters, "departmentId"),
+            queryParameters.getFirst("sort"), ticketFilters(queryParameters, false));
     return ApiResponse.ok(
         (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
@@ -275,7 +293,7 @@ public class AdditionalTicketContractController {
       @RequestParam MultiValueMap<String, String> queryParameters) {
     return ApiResponse.ok(
         service.export(
-            currentUser(), queryParameters.getFirst("status"), queryParameters.getFirst("q")));
+            currentUser(), joined(queryParameters, "status"), queryParameters.getFirst("q")));
   }
 
   @GetMapping("/api/tickets/{id}")
@@ -541,12 +559,10 @@ public class AdditionalTicketContractController {
       summary = "Đề nghị chuyển việc chờ tôi quyết định",
       description = "EP-08-31 · Quyền: `TICKET_REASSIGN` ⚙ DEPT_MANAGER")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_31(
+  public ApiResponse<List<Map<String, Object>>> ep_08_31(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        Map.of(
-            "requests",
-            service.transferRequests(currentUser(), queryParameters.getFirst("status"))));
+    List<Map<String, Object>> rows = service.transferRequests(currentUser(), normalizeRequestStatus(queryParameters.getFirst("status")));
+    return page(rows, queryParameters);
   }
 
   @PostMapping("/api/tickets/transfer-requests/{id}/approve")
@@ -591,11 +607,10 @@ public class AdditionalTicketContractController {
       summary = "Đề nghị huỷ đơn chờ tôi quyết định",
       description = "EP-08-34 · Quyền: `TICKET_CANCEL` ⚙ HOLDER")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_34(
+  public ApiResponse<List<Map<String, Object>>> ep_08_34(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        Map.of(
-            "requests", service.cancelRequests(currentUser(), queryParameters.getFirst("status"))));
+    List<Map<String, Object>> rows = service.cancelRequests(currentUser(), normalizeRequestStatus(queryParameters.getFirst("status")));
+    return page(rows, queryParameters);
   }
 
   @PostMapping("/api/tickets/cancel-requests/{id}/approve")
@@ -641,8 +656,7 @@ public class AdditionalTicketContractController {
       description = "Các ủy quyền của người gọi")
   public ApiResponse<Map<String, Object>> ep_08_37(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        Map.of("delegations", delegations.list(currentUser(), queryParameters.getFirst("state"))));
+    return ApiResponse.ok(delegations.overview(currentUser(), queryParameters.getFirst("state")));
   }
 
   @GetMapping("/api/tickets/delegations/candidates")
@@ -793,7 +807,13 @@ public class AdditionalTicketContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_10_06(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(service.reportDashboard(currentUser()));
+    String rawDepartment = queryParameters.getFirst("departmentId");
+    Long departmentId = null;
+    if (rawDepartment != null) {
+      try { departmentId = Long.valueOf(rawDepartment); }
+      catch (NumberFormatException ex) { throw new BusinessException("MSG-58", "departmentId không hợp lệ", HttpStatus.BAD_REQUEST); }
+    }
+    return ApiResponse.ok(service.reportDashboard(currentUser(), departmentId));
   }
 
   @GetMapping("/api/reports/tickets")
@@ -805,7 +825,7 @@ public class AdditionalTicketContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_10_07(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(service.reportTickets(currentUser(), queryParameters.toSingleValueMap()));
+    return ApiResponse.ok(service.reportTickets(currentUser(), reportFilters(queryParameters)));
   }
 
   @GetMapping("/api/reports/tickets/export")
@@ -817,7 +837,7 @@ public class AdditionalTicketContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ResponseEntity<byte[]> ep_10_08(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    byte[] bytes = service.exportTicketReport(currentUser(), queryParameters.toSingleValueMap());
+    byte[] bytes = service.exportTicketReport(currentUser(), reportFilters(queryParameters));
     return ResponseEntity.ok()
         .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"ticket-report.xlsx\"")
         .contentType(
@@ -836,7 +856,7 @@ public class AdditionalTicketContractController {
   public ApiResponse<Map<String, Object>> ep_10_09(
       @RequestParam MultiValueMap<String, String> queryParameters) {
     return ApiResponse.ok(
-        service.reportProcessingTime(currentUser(), queryParameters.toSingleValueMap()));
+        service.reportProcessingTime(currentUser(), reportFilters(queryParameters)));
   }
 
   @GetMapping("/api/reports/processing-time/export")
@@ -849,7 +869,7 @@ public class AdditionalTicketContractController {
   public ResponseEntity<byte[]> ep_10_10(
       @RequestParam MultiValueMap<String, String> queryParameters) {
     byte[] bytes =
-        service.exportProcessingReport(currentUser(), queryParameters.toSingleValueMap());
+        service.exportProcessingReport(currentUser(), reportFilters(queryParameters));
     return ResponseEntity.ok()
         .header(
             HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"processing-time-report.xlsx\"")
@@ -866,6 +886,44 @@ public class AdditionalTicketContractController {
       throw new BusinessException(
           "MSG-58", "Tham số " + key + " không hợp lệ", HttpStatus.BAD_REQUEST);
     }
+  }
+
+  private String joined(MultiValueMap<String, String> params, String key) {
+    List<String> values = params.get(key);
+    return values == null || values.isEmpty() ? null : String.join(",", values);
+  }
+
+  private Map<String, String> reportFilters(MultiValueMap<String, String> params) {
+    Map<String, String> filters = new java.util.LinkedHashMap<>();
+    for (String key : List.of("from", "to", "status", "departmentId", "categoryId", "formCode")) {
+      String value = joined(params, key);
+      if (value != null) filters.put(key, value);
+    }
+    return filters;
+  }
+
+  private Map<String,String> ticketFilters(MultiValueMap<String,String> params, boolean includeDepartment) {
+    Map<String,String> filters = new java.util.LinkedHashMap<>();
+    for (String key : List.of("categoryId","formId","submittedFrom","submittedTo","overdueOnly","handledBy","handledFrom","handledTo","completedFrom","completedTo","duration","delegationId","awaitingMyAssignment")) {
+      String value = joined(params, key); if (value != null) filters.put(key, value);
+    }
+    if (includeDepartment && joined(params,"departmentId") != null) filters.put("departmentId", joined(params,"departmentId"));
+    return filters;
+  }
+
+  private ApiResponse<List<Map<String, Object>>> page(List<Map<String, Object>> rows,
+      MultiValueMap<String, String> params) {
+    int page = parseInt(params, "page", 0), size = parseInt(params, "size", 20);
+    if (page < 0 || size < 1 || size > 100)
+      throw new BusinessException("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
+    int start = Math.min(page * size, rows.size()), end = Math.min(start + size, rows.size());
+    PageMeta meta = PageMeta.builder().page(page).size(size).totalElements(rows.size())
+        .totalPages((int) Math.ceil(rows.size() / (double) size)).sort("createdAt,desc").build();
+    return ApiResponse.ok(rows.subList(start, end), meta);
+  }
+
+  private String normalizeRequestStatus(String status) {
+    return "DECIDED".equals(status) ? "APPROVED,REJECTED,CANCELLED" : status;
   }
 
   private long currentUser() {

@@ -5,11 +5,13 @@
 | | |
 |---|---|
 | **Tên tài liệu** | Tài liệu Kiến trúc và Đặc tả Triển khai Hạ tầng — INF-MTA-01 |
-| **Phiên bản** | v2.0 |
-| **Ngày cập nhật** | 13/10/2026 |
-| **Trạng thái** | ✅ Phase 1 (Hạ tầng) — HOÀN THÀNH & XÁC MINH |
+| **Phiên bản** | v3.0 |
+| **Ngày cập nhật** | 11/11/2026 |
+| **Trạng thái** | Draft — Phase 1 (Hạ tầng) đã chạy và xác minh trên cụm K3s |
 
-> **Lưu ý phiên bản.** v2.0 cập nhật toàn bộ so với v1.0 để phản ánh trạng thái thực tế đã triển khai và xác minh trên cụm K3s. Mọi namespace, tên service và số liệu RAM đều lấy trực tiếp từ `kubectl top` và `kubectl get` trên máy thực.
+> **Nguồn số liệu.** Namespace, tên service và số liệu RAM lấy trực tiếp từ `kubectl top` và `kubectl get` trên máy thực (13/10/2026).
+>
+> **Quan hệ với bộ tài liệu.** Tài liệu này là nguồn chân lý về **hạ tầng chạy thật**. Module nào chạy ở service nào và các service nói chuyện với nhau thế nào chốt ở `05` §9; đường dẫn API và luật định tuyến Traefik sinh ở `07` §1.14; lựa chọn công nghệ ở `03`; kiến trúc logic ở `04`.
 
 ---
 
@@ -33,15 +35,17 @@
 
 | Thành viên | Trách nhiệm |
 |---|---|
-| **Thành viên 1** (Chủ trì Hạ tầng & Backend) | Thiết lập và vận hành toàn bộ cụm K3s, Cloudflare Tunnel, CloudNativePG HA, Redis, Redpanda. Xây dựng 6 microservice Spring Boot 4.1.1 (Java 21; phiên bản đang khai báo trong các `pom.xml`). |
+| **Thành viên 1** (Chủ trì Hạ tầng & Backend) | Thiết lập và vận hành toàn bộ cụm K3s, Cloudflare Tunnel, CloudNativePG HA, Redis, Redpanda. Xây dựng 8 microservice Spring Boot 4 (Java 21). |
 | **Thành viên 2** (Chủ trì Giao diện & RAG AI) | Xây dựng giao diện React SPA. Phát triển pipeline RAG: xử lý tài liệu, tính toán embedding vector → `pgvector`, gọi mô hình Google Gemini. |
 
 ### 1.2. Tổ chức mã nguồn: Dual-repo
 
 | Repository | Nội dung |
 |---|---|
-| `SaaS-Multi-tenant-SFLOW` | Tài liệu thiết kế hệ thống (`docs/`) — nguồn sự thật chung cho cả 2 thành viên |
+| `SaaS-Multi-tenant-SFLOW` | Tài liệu thiết kế hệ thống (`docs/`) — nguồn sự thật chung cho cả 2 thành viên — và giao diện React (`sflow-frontend/`) |
 | `multi-tenant-sflow-backend-infra` | Toàn bộ mã nguồn backend và manifest hạ tầng K8s |
+
+Thư mục `docs/` ở repo backend là **bản chép** từ repo tài liệu. Sửa tài liệu ở repo tài liệu trước, rồi chép sang — không sửa hai nơi.
 
 ---
 
@@ -63,12 +67,27 @@ flannel-iface: "sflow"
 - Một Pod `cloudflared` duy nhất (namespace `default`) duy trì kết nối outbound tới Cloudflare Edge.
 - Domain `sflow.io.vn` được Cloudflare định tuyến vào cụm qua tunnel này.
 - Cung cấp SSL/TLS tự động và cho phép Webhook (VNPay IPN) gọi ngược về máy dev.
+- **Token của tunnel là bí mật** (`NFR-15`): để trong Secret tạo bằng `kubectl create secret`, không ghi vào manifest đưa lên Git. Token đã lộ thì thu hồi trên trang quản trị Cloudflare và cấp lại.
 
-### 2.3. Multi-tenancy: Shared Cluster — Schema-per-Tenant
+### 2.3. Multi-tenancy: Cluster-per-Tenant
 
-- **Không tạo Pod riêng cho từng tenant** (tránh bùng nổ tài nguyên).
-- 1 cụm Backend chung (6 microservices), 1 cụm Database chung (CloudNativePG HA).
-- Cô lập tenant ở tầng CSDL bằng **Schema-per-tenant** và `TenantFilter` ở tầng ứng dụng trích xuất `tenant` từ JWT claim.
+- Database master `sflow` chạy trong cluster CNPG nền tảng tại namespace
+  `sflow-postgres-namespace`; database này chỉ giữ metadata, package, billing và
+  lifecycle tenant.
+- Mỗi tenant mới được cấp namespace `tenant-<tenant-code>` và một CNPG `Cluster`
+  tên `postgres`, gồm **2 instance** (primary + replica), 2 PVC, Secret
+  credentials và các Service `postgres-rw`, `postgres-ro`, `postgres-r`.
+- Database tenant là database `tenant` trong cluster riêng; role ứng dụng là
+  `tenant_<tenant-code>_app`. Tenant không dùng chung PostgreSQL pod, PVC, database
+  hoặc role với tenant khác.
+- `org-service` là service duy nhất được cấp RBAC tạo/xoá namespace, Secret và
+  CNPG Cluster. Các service nghiệp vụ chỉ route kết nối theo `TenantContext`; không
+  tự tạo cluster và không chạy tenant migration lúc startup.
+- Mỗi request lấy `tenant` từ JWT claim, nạp vào `TenantContext`, sau đó datasource
+  đọc endpoint và credential mã hoá từ Master DB để kết nối thẳng tới `postgres-rw`
+  của tenant. Context luôn được xoá trong `finally`.
+- Đây là cô lập compute/storage cấp Pod/PVC, phù hợp demo 3–4 tenant trên máy
+  8 CPU, 15 GiB RAM; không triển khai một PostgreSQL pod riêng cho từng service.
 
 ### 2.4. CloudNativePG — HA Database bằng Operator
 
@@ -81,7 +100,7 @@ flannel-iface: "sflow"
 
 - Dùng **Redpanda** (C++ binary, không phải Java) thay cho Apache Kafka — tiết kiệm ~400 MB RAM.
 - Tương thích 100% Kafka API: mọi Kafka consumer/producer của Spring Boot hoạt động bình thường.
-- Dùng cho: sự kiện nghiệp vụ bất đồng bộ giữa các microservice (gửi đơn, thông báo, audit log).
+- Dùng cho: **tác động xảy ra sau** giữa các service — gửi thư, phát thông báo trong ứng dụng (`05` §9.4). Nhật ký hoạt động **không** đi qua Redpanda mà ghi thẳng trong cùng giao dịch (`05` §9.2 luật 4).
 
 ---
 
@@ -105,13 +124,16 @@ flannel-iface: "sflow"
 | Thành phần | Trạng thái |
 |---|---|
 | Monorepo layout (`libs/common`, `services/`) | ✅ Khởi tạo xong |
-| `libs/common` (ApiResponse, GlobalExceptionHandler) | ✅ Viết xong |
-| `services/auth-service` | 🚧 Khung bảo mật, tenant filter và Swagger contract ban đầu; nghiệp vụ Auth chưa triển khai |
-| `services/org-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Organization chưa triển khai |
-| `services/form-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Form chưa triển khai |
-| `services/workflow-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Workflow chưa triển khai |
-| `services/ticket-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Ticket chưa triển khai |
-| `services/rag-service` | 🚧 Khung service và Swagger contract ban đầu; nghiệp vụ Assistant chưa triển khai |
+| `libs/common` (ApiResponse, GlobalExceptionHandler) | ✅ Viết xong — còn 4 điểm phải bổ sung cho khớp `07` (§7.4) |
+| `services/auth-service` | 🚧 Đang code |
+| `services/org-service` | 🔲 Chưa bắt đầu |
+| `services/form-service` | 🔲 Chưa bắt đầu |
+| `services/workflow-service` | 🔲 Chưa bắt đầu |
+| `services/ticket-service` | 🔲 Chưa bắt đầu |
+| `rag-service` — viết bằng Python, mã ở `sflow-rag/` của repo tài liệu (`03` ADR-25) | 🔲 Chưa bắt đầu — khung Java `services/rag-service` hiện có sẽ bỏ |
+| `services/platform-service` | 🔲 Chưa tạo |
+| `services/notification-service` | 🔲 Chưa tạo |
+| `sflow-web` — ảnh phục vụ giao diện React | 🔲 Chưa tạo |
 | Monitoring Stack (Prometheus, Loki, Grafana) | 🔲 Kế hoạch Phase 3 |
 
 ---
@@ -134,10 +156,10 @@ flannel-iface: "sflow"
 | `sflow-postgres-namespace` | cluster-postgres-1 (Primary) | ~77 MiB | 900 MiB | PostgreSQL 18 + pgvector — Đọc/Ghi |
 | `sflow-postgres-namespace` | cluster-postgres-2 (Replica) | ~78 MiB | 900 MiB | PostgreSQL 18 + pgvector — Standby |
 | `sflow-shared-infra` | redis | ~3 MiB | 200 MiB | Cache + Rate Limit |
-| `sflow-shared-infra` | redpanda | ~129 MiB | 512 MiB | Kafka API message broker |
+| `sflow-shared-infra` | redpanda | ~129 MiB | 600 MiB | Kafka API message broker |
 | **TỔNG CỘNG** | **Toàn bộ cụm K3s** | **~432 MiB** | — | **Chỉ 2.7% RAM máy 16GB!** |
 
-> **Kế hoạch tài nguyên cho Phase 2:** Mỗi microservice Spring Boot được giới hạn `limits: memory: 250Mi`. 6 service đồng thời = 1.5 GB. Tổng cụm sau Phase 2 ≈ 2 GB RAM — an toàn và dư dả trên máy 16 GB.
+> **Kế hoạch tài nguyên cho Phase 2:** Mỗi microservice Spring Boot được giới hạn `limits: memory: 250Mi`. 7 service Java đồng thời ≈ 1,75 GB, cộng `rag-service` (Python — yêu cầu 256 MiB, giới hạn 512 MiB theo số đo khi đóng gói: rảnh ~98 MiB, đỉnh ~382 MiB khi 6 tệp 19 MB tải lên cùng lúc; manifest nháp ở `sflow-rag/deploy/k8s/`) và `sflow-web` ~50 MiB. Tổng cụm sau Phase 2 ≈ 2,5 GB RAM — an toàn trên máy 16 GB.
 
 ---
 
@@ -164,20 +186,19 @@ flowchart TB
 
         subgraph NS_Services["Namespace: sflow-app  ── Phase 2, chưa deploy"]
             direction LR
+            Web["sflow-web :80\n(giao diện React)"]
             AuthSvc["auth-service :8081"]
             OrgSvc["org-service :8082"]
             FormSvc["form-service :8083"]
             WorkflowSvc["workflow-service :8084"]
             TicketSvc["ticket-service :8085"]
             RagSvc["rag-service :8086"]
+            PlatformSvc["platform-service :8087"]
+            NotifySvc["notification-service :8088"]
         end
 
-        Ingress -->|"/api/v1/auth/**, /api/v1/admin/auth/**, exact /api/v1/admin/me"| AuthSvc
-        Ingress -->|"/api/v1/orgs/**, /users/**, /roles/**, /positions/**, /permissions/**, /admin/** except auth and /admin/me, /billing/**, /payment/**, /tenancy/**, /audit-logs/**, /reports/admin/**"| OrgSvc
-        Ingress -->|"/api/v1/forms/**"| FormSvc
-        Ingress -->|"/api/v1/workflows/**"| WorkflowSvc
-        Ingress -->|"/api/v1/tickets/**, /delegations/**, /transfer-requests/**, /cancel-requests/**, /notifications/**, /reports/** except /reports/admin/**"| TicketSvc
-        Ingress -->|"/api/v1/assistant/**"| RagSvc
+        Ingress -->|"/ (mọi đường không phải /api)"| Web
+        Ingress -->|"/api/** — theo tiền tố\n(bảng luật ở 07 §1.14)"| NS_Services
 
         subgraph NS_Infra["Namespace: sflow-shared-infra"]
             Redis[("redis\n:6379\n~3 MiB")]
@@ -188,17 +209,17 @@ flowchart TB
             direction TB
             SvcRW["cluster-postgres-rw :5432"]
             SvcRO["cluster-postgres-ro :5432"]
-            PG1[("cluster-postgres-1\nPrimary\nPostgreSQL 18 + pgvector\n~77 MiB")]
-            PG2[("cluster-postgres-2\nReplica\nPostgreSQL 18 + pgvector\n~78 MiB")]
+            PG1[("cluster-postgres-1 — Primary\nMaster DB + tenant_acme, tenant_… \n(mỗi tenant một CSDL) + pgvector")]
+            PG2[("cluster-postgres-2\nReplica")]
             PG1 ==Streaming Replication, lag 0s==> PG2
             SvcRW --> PG1
             SvcRO --> PG2
         end
 
-        AuthSvc & OrgSvc & FormSvc & WorkflowSvc & TicketSvc & RagSvc -->|"Đọc/Ghi"| SvcRW
-        RagSvc -.->|"Vector query (ivfflat/hnsw)"| SvcRW
-        AuthSvc & OrgSvc -->|"Cache + Rate Limit"| Redis
-        TicketSvc & FormSvc -->|"Async events"| Redpanda
+        NS_Services -->|"Đọc/Ghi — bể kết nối theo tenant"| SvcRW
+        NS_Services -->|"đệm"| Redis
+        NS_Services -->|"sự kiện"| Redpanda
+        Redpanda --> NotifySvc
     end
 ```
 
@@ -221,28 +242,18 @@ host: sflow.io.vn → nginx-deployment-service:80
 
 **Ingress Phase 2 (sẽ thêm vào `infra/app/ingressroute.yaml`):**
 
-| Path Prefix / exact path | Service |
-|---|---|
-| `/api/v1/admin/auth/`, `/api/v1/auth/`, exact `/api/v1/admin/me` | `auth-service:8081` |
-| `/api/v1/orgs/`, `/api/v1/users/`, `/api/v1/roles/`, `/api/v1/positions/`, `/api/v1/permissions/` | `org-service:8082` |
-| `/api/v1/admin/` (trừ auth và exact `/admin/me`), `/api/v1/billing/`, `/api/v1/payment/` | `org-service:8082` — MOD-03 Platform |
-| `/api/v1/tenancy/`, `/api/v1/audit-logs/` | `org-service:8082` — MOD-01/02 |
-| `/api/v1/forms/` | `form-service:8083` |
-| `/api/v1/workflows/` | `workflow-service:8084` |
-| `/api/v1/tickets/`, `/api/v1/delegations/`, `/api/v1/transfer-requests/`, `/api/v1/cancel-requests/` | `ticket-service:8085` |
-| `/api/v1/notifications/`, `/api/v1/reports/` (trừ `/reports/admin/`) | `ticket-service:8085` — MOD-09/10 tenant |
-| `/api/v1/reports/admin/` | `org-service:8082` — MOD-10 nền tảng |
-| `/api/v1/assistant/` | `rag-service:8086` |
+Giao diện và API **dùng chung một tên miền** `sflow.io.vn`, nên trình duyệt không phải gọi khác nguồn và **không cần cấu hình CORS**.
 
-Route `/api/v1/admin/` tổng quát tới `org-service` cũng nhận `/admin/isolation/` và `/admin/notifications/`. Traefik phải ưu tiên `/api/v1/admin/auth/` và exact `/api/v1/admin/me` trước route tổng quát. Không dùng StripPrefix làm thay đổi URL mà FE gọi hoặc path mà OpenAPI công bố.
+| Đường dẫn | Service | Ghi chú |
+|---|---|---|
+| `/api/**`, `/actuator/health` | 8 service backend | **Theo tiền tố đường dẫn của `07`** — bảng tiền tố và luật Traefik đầy đủ **sinh tự động ở `07` §1.14**; chép nguyên văn vào manifest, không viết tay |
+| `/` *(mọi đường còn lại)* | `sflow-web:80` | Tệp tĩnh của giao diện React; đường không khớp tệp nào trả `index.html` để định tuyến phía trình duyệt chạy |
 
-**Không dùng `/auth-service/api/...` hay `/ticket-service/api/...` trên public URL.** Tên service chỉ là đích nội bộ của Traefik; contract public dùng `/api/v1` và tên tài nguyên. Cùng một service có thể nhận nhiều prefix tài nguyên như `org-service` ở trên.
+Ba điều phải giữ khi viết manifest:
 
-**Phân bổ contract vào sáu service.** `07-api-specification.md` định nghĩa 243 API nghiệp vụ thuộc 11 module logic và một endpoint vận hành `/actuator/health`. Sáu service là sáu đơn vị triển khai, không đồng nghĩa chỉ có sáu module nghiệp vụ: MOD-01/02/03 được gom vào `org-service` (cơ chế dùng chung của Tenancy/Common vẫn nằm trong `libs/common`); MOD-09 và báo cáo tenant MOD-10 vào `ticket-service`; báo cáo nền tảng MOD-10 vào `org-service`. Như vậy toàn bộ nhóm Auth, Organization, FormTemplate, Workflow, Ticket, Assistant, Platform, Common, Notification, Report và Tenancy đều có đích trong sáu service; không cần service thứ bảy. Phân bổ này chốt ownership API để FE tích hợp, còn phần nghiệp vụ và toàn bộ schema OpenAPI vẫn phải được triển khai đầy đủ. `/actuator/health` là endpoint vận hành được bật cho từng service, không phải endpoint nghiệp vụ FE.
-
-**Mâu thuẫn thiết kế dữ liệu cần đóng trước repository nghiệp vụ.** Tài liệu nghiệp vụ `03–07` và mô hình `06` được duyệt cho monolith + MySQL, một database cho mỗi tenant. Kiến trúc hạ tầng này chọn microservices + PostgreSQL schema-per-tenant. Danh sách 41 bảng trong `06` vẫn là mô hình nghiệp vụ, nhưng DDL MySQL không chạy trực tiếp trên PostgreSQL. `06` đã được ghi chú trạng thái chuyển đổi; phải duyệt migration PostgreSQL (Master trong `public`, tenant trong `tenant_<code>`) trước khi bật `ddl-auto: validate` hay viết repository. Không tự nhân bản các bảng dùng chung sang mọi service; chốt quyền sở hữu bảng và giao tiếp liên service theo MOD trong `05` trước khi triển khai dữ liệu nghiệp vụ.
-
-**Quyền sở hữu logic của 41 bảng theo `05`/`06`:** Platform sở hữu 10 bảng Master; Organization 10 bảng Tenant; FormTemplate 4; Workflow 3; Ticket 9; Assistant 3; Common 1; Notification 1. Auth, Report và Tenancy không sở hữu bảng. Với sáu service đã chốt, MOD-03 cùng bảng Common/Notification được triển khai trong `org-service`/`ticket-service` tương ứng; không tạo bản sao bảng. `auth-service` không tự đọc/ghi bảng Organization hay Platform: cần giao diện nội bộ tới owner trong sáu service để xác minh danh tính. Mỗi service dùng role PostgreSQL riêng; sau khi có migration, chỉ `GRANT` schema/table cần cho MOD đó, không cấp role owner `sflow_system_admin` cho ứng dụng. Các role ứng dụng đã được tách thành biến cấu hình trong `application.yaml`; tạo role, mật khẩu Secret và grants vẫn là bước cần làm trước khi bật repository.
+- **Không gắn `/v1` và không đặt tiền tố theo tên service.** Đường dẫn chia theo **bốn nhóm bảo mật** — `/api/admin/**` nền tảng, `/api/t/**` tenant, `/api/t/{code}/auth/*` trước đăng nhập, `/api/payment/**` thanh toán công khai (`07` §1.1) — và giao diện đã gọi đúng các đường này.
+- **Luật dùng `PathRegexp`, không dùng `PathPrefix`**: `PathPrefix` khớp theo chuỗi, nên `/api/t/me` sẽ bắt nhầm `/api/t/messages`.
+- **Đường `/internal/**` không có luật nào** — đó là đường gọi giữa các service trong cụm (`05` §9.2).
 
 ---
 
@@ -256,10 +267,10 @@ Route `/api/v1/admin/` tổng quát tới `org-service` cũng nhận `/admin/iso
 | Image | `ghcr.io/cloudnative-pg/postgresql:18.6-system-trixie` |
 | Instances | 2 (1 Primary + 1 Replica) |
 | Storage | `10Gi` (local-path StorageClass) |
-| Database / Owner | `sflow` / `sflow_system_admin` |
+| Database / Owner | Manifest đang khởi tạo `sflow` / `sflow_system_admin`. Tài liệu `06`, `11` gọi Master DB là `sflow_master` — **chốt một tên trước khi viết migration đầu tiên** |
 | RAM Request / Limit | 500 MiB / 900 MiB |
 | CPU Request / Limit | 200m / 600m |
-| Extension | `pgvector v0.8.6` (ivfflat + hnsw index) |
+| Extension | `pgvector` — cụm ghi nhận v0.8.6 lúc dựng; ảnh cùng thẻ tải về ngày 21/10/2026 có v0.8.7 (thẻ ảnh được dựng lại định kỳ). Dùng chỉ mục **HNSW**, không dùng ivfflat (`06` §6) · `unaccent` (có sẵn trong ảnh) cho tìm theo từ khoá. **Cả hai phải cài vào `template1`** — xem bước khởi tạo tenant dưới |
 | Replication Lag | 0 giây (streaming replication) |
 
 **Services K8s:**
@@ -270,9 +281,29 @@ Route `/api/v1/admin/` tổng quát tới `org-service` cũng nhận `/admin/iso
 | `cluster-postgres-ro` | `cluster-postgres-ro.sflow-postgres-namespace:5432` | Chỉ đọc (báo cáo nặng) |
 | `cluster-postgres-r` | `cluster-postgres-r.sflow-postgres-namespace:5432` | Round-robin bất kỳ replica |
 
-**Cơ chế Multi-tenant:**
-- Khi tenant mới được kích hoạt: `CREATE SCHEMA tenant_<code>;` + Flyway migration.
-- Mỗi request: `TenantFilter` set `search_path = tenant_<code>, public;`
+**Cơ chế Master DB và tenant cluster:**
+
+- **Khởi tạo tenant** (`FR-02`, do `org-service` orchestrate):
+  1. Đọc CPU millicores, RAM và storage từ service package.
+  2. Tạo namespace, Secret credentials và CNPG `Cluster` với 2 instance.
+  3. Chờ `status.readyInstances=2`, sau đó ghi endpoint `postgres-rw` và
+     credential mã hoá vào `public.tenants` của Master DB.
+  4. Chạy Flyway tenant trên database `tenant`, seed catalog, tạo tenant admin,
+     rồi chuyển tenant sang `ACTIVE`.
+- **Nâng cấp cấu trúc** (`FR-08`): chỉ `org-service` chạy Flyway tenant cho
+  cluster được provision. Các service khác không migrate tenant khi startup.
+- **Xoá tenant:** sau khi tenant chuyển `TERMINATED`/`DELETED`, lifecycle cleanup
+  xoá CNPG Cluster và namespace (bao gồm Service, Secret, PVC theo chính sách
+  reclaim). Không kill PostgreSQL pod dùng chung vì tenant không dùng shared pod.
+- **Sao lưu, phục hồi** (`FR-09`): thao tác trên database `tenant` qua endpoint
+  `postgres-rw` của đúng namespace; không truy cập Master DB.
+
+**Kết nối và giới hạn tài nguyên:** bản demo hiện dùng datasource định tuyến theo
+tenant, với connection limit lấy từ package và resource limit của CNPG lấy từ
+`cpu_limit_millicores`, `ram_limit_mb`, `storage_limit_gb`. Không đặt một pool
+Hikari riêng cố định cho mọi tenant; khi mở rộng production cần bổ sung Hikari
+bounded pool hoặc PgBouncer trước khi tăng số tenant. Mục tiêu demo đã xác minh
+trên máy 8 CPU/15 GiB RAM là 3–4 tenant hoạt động, mỗi tenant 2 instance.
 
 ---
 
@@ -287,9 +318,9 @@ Route `/api/v1/admin/` tổng quát tới `org-service` cũng nhận `/admin/iso
 | RAM Thực đo | ~3 MiB |
 
 **Chức năng:**
-- Cache tập 38 quyền động của user (TTL: 30-60s, evict ngay khi phân quyền thay đổi).
-- Bộ đếm Rate Limiting theo IP — chặn Brute Force đăng nhập.
-- Cache trạng thái contract tenant (`ACTIVE`, `READ_ONLY`, `SUSPENDED`).
+- Cache tập 38 quyền động của user (TTL: 30-60s, evict ngay khi phân quyền thay đổi — `ADR-19`). Đệm dùng chung cho cả bảy service Java: `org-service` xoá khoá là mọi service thấy ngay. `rag-service` không dùng khoá này — nó đệm hồ sơ quyền lấy từ `org-service` trong 30 giây (`05` §9.5).
+- Bộ đếm Rate Limiting theo IP và nhóm điểm cuối — chặn Brute Force đăng nhập (`07` §1.8).
+- Cache thông số kết nối và trạng thái vòng đời tenant (`ACTIVE`, `READ_ONLY`, `SUSPENDED`…), cache hạn mức gói — `platform-service` xoá khoá khi trạng thái hay gói thay đổi (`05` §9.3).
 
 ---
 
@@ -299,7 +330,7 @@ Route `/api/v1/admin/` tổng quát tới `org-service` cũng nhận `/admin/iso
 
 | Thuộc tính | Giá trị |
 |---|---|
-| Image | `docker.redpanda.com/redpandadata/redpanda:latest` |
+| Image | `docker.redpanda.com/redpandadata/redpanda:v24.3.4` |
 | Service | `redpanda-service.sflow-shared-infra:9092` |
 | RAM Thực đo | ~129 MiB |
 | Mode | Single-node, Leader bootstrap |
@@ -311,13 +342,11 @@ Route `/api/v1/admin/` tổng quát tới `org-service` cũng nhận `/admin/iso
 **Gotcha quan trọng khi cấu hình Deployment:**
 > Phải dùng `args:` thay vì `command:` trong K8s Deployment manifest. Dùng `command:` sẽ override `/entrypoint.sh` của Docker image và chạy thẳng binary C++, dẫn đến lỗi `unrecognised option '--kafka-addr'`.
 
-**Topics dự kiến Phase 2:**
+**Topics:** danh sách chốt ở `05` §9.4 — thêm topic thì ghi vào đó trước.
 
 | Topic | Producer | Consumer |
 |---|---|---|
-| `ticket.submitted` | ticket-service | workflow-service, rag-service |
-| `ticket.status.changed` | workflow-service | ticket-service |
-| `audit.log` | Mọi service | audit-consumer |
+| `notification.requested` | auth-service, org-service, ticket-service, platform-service | notification-service |
 
 ---
 
@@ -328,24 +357,29 @@ Route `/api/v1/admin/` tổng quát tới `org-service` cũng nhận `/admin/iso
 ```text
 multi-tenant-sflow-backend-infra/
 ├── libs/
-│   └── common/                    # Thư viện dùng chung cho tất cả 6 service
-│       └── src/main/java/com/doan/sflow/
-│           ├── response/
-│           │   ├── ApiResponse.java          # Envelope { success, data, meta, error }
-│           │   ├── PageMeta.java             # Phân trang chuẩn
-│           │   ├── ApiError.java             # Chuẩn lỗi MSG-*
-│           │   └── FieldErrorDetail.java     # Chi tiết lỗi validation từng trường
-│           └── exception/
-│               ├── BusinessException.java    # RuntimeException gốc của hệ thống
-│               └── GlobalExceptionHandler.java  # @RestControllerAdvice tập trung
+│   ├── common/                    # Thư viện dùng chung cho bảy service Java — MOD-02 + định tuyến của MOD-01
+│   │   └── src/main/java/com/doan/sflow/
+│   │       ├── response/
+│   │       │   ├── ApiResponse.java          # Envelope { success, data, meta, error }
+│   │       │   ├── PageMeta.java             # Phân trang chuẩn
+│   │       │   ├── ApiError.java             # Chuẩn lỗi MSG-*
+│   │       │   └── FieldErrorDetail.java     # Chi tiết lỗi validation từng trường
+│   │       └── exception/
+│   │           ├── BusinessException.java    # RuntimeException gốc của hệ thống
+│   │           └── GlobalExceptionHandler.java  # @RestControllerAdvice tập trung
+│   └── workflow-assignment/       # Bộ phân công của MOD-07, ticket-service nhúng (05 §9.3)
 └── services/
-    ├── auth-service/              # Port 8081 — FR-12 → FR-18 (Đăng nhập, JWT, Tenant)
-    ├── org-service/               # Port 8082 — FR-19 → FR-28 (Nhân sự, Phòng ban)
-    ├── form-service/              # Port 8083 — FR-29 → FR-35 (Mẫu đơn động)
-    ├── workflow-service/          # Port 8084 — FR-36 → FR-42 (Quy trình phê duyệt)
-    ├── ticket-service/            # Port 8085 — FR-43 → FR-58 (Nộp đơn, Duyệt đơn)
-    └── rag-service/               # Port 8086 — FR-68 → FR-73 (Vector search, Gemini)
+    ├── auth-service/              # Port 8081 — MOD-04 Auth
+    ├── org-service/               # Port 8082 — MOD-05 Organization + tra cứu nhật ký tenant
+    ├── form-service/              # Port 8083 — MOD-06 FormTemplate
+    ├── workflow-service/          # Port 8084 — MOD-07 Workflow
+    ├── ticket-service/            # Port 8085 — MOD-08 Ticket + MOD-10 Report phạm vi tenant
+    ├── (rag-service)              # Port 8086 — MOD-11 Assistant — Python, mã ở sflow-rag/ của repo tài liệu (11 §4.8)
+    ├── platform-service/          # Port 8087 — MOD-03 Platform + cấp phát, nâng cấp tenant (MOD-01)
+    └── notification-service/      # Port 8088 — MOD-09 Notification
 ```
+
+Bảng đầy đủ module → service, bảng sở hữu và FR: `05` §9.1 và §7.1. Danh sách đường dẫn từng service phục vụ: `07` §1.14.
 
 ### 7.2. Thông số kỹ thuật chung
 
@@ -357,6 +391,8 @@ multi-tenant-sflow-backend-infra/
 | JVM Tuning (khi deploy K8s) | `-XX:MaxRAMPercentage=65.0 -XX:+UseG1GC` |
 | RAM Limit per Pod (K8s) | `250 MiB` |
 | Lib dùng chung | `com.doan:common:0.0.1-SNAPSHOT` |
+| Gói gốc | `com.doan.sflow` |
+| `rag-service` | Python **3.13** · FastAPI · phụ thuộc khoá trong `uv.lock` · ảnh `python:3.13-slim` · cổng 8086 (`03` §3.2.1) |
 
 ### 7.3. Port Dev Local
 
@@ -368,8 +404,27 @@ multi-tenant-sflow-backend-infra/
 | workflow-service | `8084` |
 | ticket-service | `8085` |
 | rag-service | `8086` |
+| platform-service | `8087` |
+| notification-service | `8088` |
 
-*(Khi chạy local, mỗi service dùng port riêng để tránh xung đột. Khi lên K3s Pod độc lập, Traefik định tuyến theo path prefix.)*
+*(Khi chạy local, mỗi service dùng port riêng để tránh xung đột. Khi lên K3s Pod độc lập, Traefik định tuyến theo tiền tố đường dẫn — `07` §1.14.)*
+
+**Giao diện gọi backend khi phát triển:** máy chủ phát triển của Vite chuyển mọi yêu cầu `/api` tới **một** địa chỉ đặt ở biến `VITE_DEV_PROXY_TARGET` — trỏ vào Traefik của cụm (`http://10.200.0.1` trên máy chạy cụm, hoặc `https://sflow.io.vn`). Traefik chia tiếp theo tiền tố, nên giao diện không cần biết cổng của từng service.
+
+### 7.4. Hợp đồng `libs/common` ↔ `07`
+
+`libs/common` là hiện thực khung phản hồi `07` §1.3 của bảy service Java — sửa ở đây là cả bảy cùng đúng. `rag-service` hiện thực cùng khuôn bằng Python (`sflow_rag/common/`) và nối với các service Java qua `rag-service-contract.md`.
+
+**Đã khớp `07`:** bốn khoá `success`, `data`, `meta`, `error` luôn có mặt · `error.code` là mã `MSG-*` · `error.fields[].key` + `message` · `error.reference` 8 ký tự chỉ ở lỗi 500, ghi kèm vào nhật ký · `@Valid` thất bại → 400 `MSG-58` · `BusinessException` mặc định 422 · `PageMeta` đủ năm trường `page`, `size`, `totalElements`, `totalPages`, `sort`.
+
+**Còn phải bổ sung:**
+
+| # | Việc | Căn cứ |
+|---|---|---|
+| 1 | Thêm trường `error.action` (câu *việc cần làm*), bắt buộc ở 422 và 429; `BusinessException` nhận thêm tham số này | `04` §6.3, `NFR-27` |
+| 2 | `error.fields` luôn là mảng (rỗng khi không có lỗi trường) — `@JsonInclude(NON_NULL)` của `ApiError` đang lược mất trường này | `07` §1.3 |
+| 3 | Lỗi 500: thao tác đọc trả `MSG-50`, thao tác ghi trả `MSG-59` — hiện luôn `MSG-59` | `07` §1.4 |
+| 4 | Bắt 401, 403, 404, 409 (khoá lạc quan), 429 (kèm `Retry-After`) thay vì rơi vào nhánh 500 | `07` §1.4, §1.7, §1.8 |
 
 ---
 
@@ -378,33 +433,43 @@ multi-tenant-sflow-backend-infra/
 ```text
 multi-tenant-sflow-backend-infra/
 ├── README.md
-├── docs/                          # Tài liệu kỹ thuật nội bộ backend
+├── docs/                          # Bản chép tài liệu từ repo SaaS-Multi-tenant-SFLOW
 ├── infra/                         # K8s manifests — GitOps source of truth
 │   ├── namespace/
-│   │   └── namespaces.yaml        # sflow-postgres-namespace, sflow-shared-infra, sflow-app
-│   ├── cloudflare-tunnel.yaml     # Cloudflared Deployment (token Secret tạo ngoài Git)
+│   │   ├── postgres-namespace.yaml   # sflow-postgres-namespace
+│   │   ├── shared-infra.yaml         # sflow-shared-infra
+│   │   └── build-namespace.sh
+│   ├── cloudflare-tunnel.yaml     # Cloudflared Deployment — token lấy từ Secret tạo ngoài Git
 │   ├── database/
-│   │   └── cluster-postgres.yaml  # CloudNativePG Cluster CRD (2 instances + pgvector)
+│   │   ├── cluster-postgres.yaml  # CloudNativePG Cluster CRD (2 instances + pgvector)
+│   │   └── build-db.sh
 │   ├── redis/
 │   │   ├── deployment-redis.yaml
-│   │   └── service-redis.yaml
+│   │   ├── service-redis.yaml
+│   │   └── build-redis.sh
 │   ├── redpanda/
 │   │   ├── deployment-redpanda.yaml
-│   │   └── service-redpanda.yaml
-│   └── test/                      # Manifests kiểm thử (sẽ xóa sau Phase 2)
-│       ├── deployment-nginx.yaml
-│       ├── service-nginx.yaml
-│       └── ingress.yaml
+│   │   ├── service-redpanda.yaml
+│   │   └── build-redpanda.sh
+│   ├── app/                       # Phase 2: namespace sflow-app, Deployment 8 service + sflow-web, ingressroute.yaml
+│   │                              #   rag-service chép từ sflow-rag/deploy/k8s/ của repo tài liệu (một bản sao, ổ local-path)
+│   └── test/                      # Manifests kiểm thử nginx (sẽ xóa sau Phase 2)
+│       ├── deployment.yaml
+│       ├── service.yaml
+│       ├── ingress-traefik.yaml
+│       └── update.sh
 ├── libs/
-│   └── common/                    # Maven library — dùng chung cho 6 service
-├── services/                      # 6 Business Microservices
-│   ├── auth-service/
-│   ├── org-service/
-│   ├── form-service/
-│   ├── workflow-service/
-│   ├── ticket-service/
-│   └── rag-service/
-└── process/                       # Tài liệu quy trình nội bộ
+│   ├── common/                    # Maven library — dùng chung cho bảy service Java
+│   └── workflow-assignment/       # Bộ phân công của MOD-07
+└── services/                      # 8 Business Microservices
+    ├── auth-service/
+    ├── org-service/
+    ├── form-service/
+    ├── workflow-service/
+    ├── ticket-service/
+    ├── (rag-service — mã ở sflow-rag/ của repo tài liệu)
+    ├── platform-service/
+    └── notification-service/
 ```
 
 ---
@@ -424,6 +489,8 @@ gantt
     section Phase 2 — Backend
     libs/common (ApiResponse, Exception)     :done, p2a, 2026-10-13, 1d
     auth-service (JWT, Tenant, Login)        :active, p2b, 2026-10-13, 5d
+    platform-service (Tenant, gói, cấp phát) :p2h, after p2b, 5d
+    notification-service (Thư, thông báo)    :p2i, after p2b, 3d
     org-service (Nhân sự, Phòng ban)         :p2c, after p2b, 4d
     form-service (Mẫu đơn động)             :p2d, after p2b, 4d
     workflow-service (Quy trình phê duyệt)   :p2e, after p2c, 4d
@@ -444,12 +511,16 @@ gantt
 | **M2** | `sflow.io.vn` truy cập được từ Internet qua Cloudflare Tunnel | ✅ Hoàn thành |
 | **M3** | PostgreSQL 18 HA + pgvector sẵn sàng (replication lag 0s) | ✅ Hoàn thành |
 | **M4** | Redis + Redpanda sẵn sàng trong `sflow-shared-infra` | ✅ Hoàn thành |
-| **M5** | `libs/common` hoàn thiện — ApiResponse & BusinessException | ✅ Hoàn thành |
-| **M6** | Khai báo đủ 243 API route trong sáu service; hoàn thiện Swagger request/response schema | 🚧 Đang làm — route đã khai báo, schema còn tổng quát |
-| **M7** | Hoàn thiện hợp đồng OpenAPI chi tiết, đối chiếu từng EP với bảng thân/phản hồi ở `07` | 🔲 Kế hoạch |
-| **M8** | Build Docker, deploy 6 Pod K3s với resource limits | 🔲 Kế hoạch |
+| **M5** | `libs/common` hoàn thiện — ApiResponse & BusinessException | ✅ Hoàn thành — còn 4 điểm ở §7.4 |
+| **M6** | `auth-service` chạy được, Swagger UI xuất bản | 🚧 Đang làm |
+| **M7** | 7 service còn lại code xong đủ API contract | 🔲 Kế hoạch |
+| **M8** | Build Docker, deploy 8 Pod + `sflow-web` lên K3s với resource limits | 🔲 Kế hoạch |
 | **M9** | Monitoring Stack (Prometheus + Loki + Grafana) hoạt động | 🔲 Kế hoạch |
+
+> **Việc đầu tiên của Phase 2 vẫn là thử nghiệm tạo cơ sở dữ liệu lúc chạy** (`03` §5.1): `platform-service` tạo hai cơ sở dữ liệu tenant qua các bước ở §6.2, chạy Flyway lên cả hai, rồi một service chuyển qua lại giữa hai bể kết nối. Thử nghiệm thất bại thì mô hình cô lập phải đổi — biết ở tuần đầu rẻ hơn nhiều so với biết ở cuối.
 
 ---
 
-*Tài liệu INF-MTA-01 v2.0 — Cập nhật ngày 13/10/2026 theo trạng thái thực tế cụm K3s.*
+**Lịch sử phiên bản:** v2.0 — 13/10/2026 — Cập nhật theo trạng thái thực tế cụm K3s. · v2.1 — 15/10/2026 — Đồng bộ với bộ tài liệu: mỗi tenant một cơ sở dữ liệu, định tuyến theo `07` §1.14, thêm `platform-service`, `notification-service`, `sflow-web`; 21/10/2026 — phần mở rộng `vector`, `unaccent` phải cài vào `template1` của cụm; 28/10/2026 — `rag-service` viết bằng Python ở repo tài liệu: §2.3, §3, §4, §6.3, §7.1, §7.2, §7.4, §8. 03/11/2026 — §4 giới hạn RAM `rag-service` theo số đo khi đóng gói (256 / 512 MiB); §8 manifest nháp `sflow-rag/deploy/k8s/`.
+
+*Hết tài liệu INF-MTA-01 v2.1.*

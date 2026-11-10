@@ -269,7 +269,7 @@ public class WorkflowService {
           var p =
               c.prepareStatement(
                   "insert into workflows(workflow_code,name,description,form_id,status) values(?,?,?,?,'DRAFT')",
-                  Statement.RETURN_GENERATED_KEYS);
+                  new String[] {"id"});
           p.setString(1, code);
           p.setString(2, name);
           p.setString(

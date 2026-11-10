@@ -99,7 +99,9 @@ public class AuthService {
             Objects.toString(user.get("language"), "vi")));
   }
 
+  @Transactional
   public Map<String, Object> platformLogin(String username, String password) {
+    jdbc.execute("SET LOCAL app.current_tenant = 'public'");
     List<Map<String, Object>> rows =
         jdbc.queryForList("select * from public.system_admins where username=?", username);
     if (rows.isEmpty())
@@ -251,8 +253,18 @@ public class AuthService {
     requireTenantToken(jwt);
     Map<String, Object> u = requireUser(subject(jwt));
     Map<String, Object> p = new LinkedHashMap<>();
-    for (String k : List.of("id", "username", "full_name", "email", "phone", "language"))
+    for (String k : List.of("id", "username", "full_name", "email", "phone", "language", "gender", "birth_date", "avatar_url"))
       p.put(k, u.get(k));
+    Object departmentId = u.get("department_id");
+    Object positionId = u.get("position_id");
+    p.put("department_name", departmentId == null ? null : jdbc.queryForObject(
+        "select name from departments where id=?", String.class, departmentId));
+    p.put("position_name", positionId == null ? null : jdbc.queryForObject(
+        "select name from positions where id=?", String.class, positionId));
+    p.put("role_names", jdbc.queryForList(
+        "select r.name from roles r join user_roles ur on ur.role_id=r.id where ur.user_id=? order by r.name",
+        String.class,
+        subject(jwt)));
     return p;
   }
 

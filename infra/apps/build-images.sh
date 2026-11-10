@@ -11,7 +11,6 @@ declare -A IMAGES=(
   [form-service]=sflow-form-service
   [workflow-service]=sflow-workflow-service
   [ticket-service]=sflow-ticket-service
-  [rag-service]=sflow-rag-service
 )
 
 for module in "${!IMAGES[@]}"; do

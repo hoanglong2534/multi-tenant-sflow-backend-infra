@@ -73,7 +73,7 @@ trap 'unset owner_user owner_password org_password auth_password app_password' E
 roles_query="SELECT count(*) FROM pg_roles WHERE rolname IN ('sflow_auth_app','sflow_org_app','sflow_form_app','sflow_workflow_app','sflow_ticket_app','sflow_rag_app','longpxh')"
 for attempt in $(seq 1 30); do
   role_count="$(kubectl exec -n "${DB_NAMESPACE}" "${CLUSTER_POD}" -- env "PGPASSWORD=${owner_password}" psql -h 127.0.0.1 -U "${owner_user}" -d sflow -Atc "${roles_query}" 2>/dev/null || true)"
-  [[ "${role_count}" == "6" ]] && break
+  [[ "${role_count}" == "7" ]] && break
   sleep 2
 done
 if [[ "${role_count:-}" != "7" ]]; then

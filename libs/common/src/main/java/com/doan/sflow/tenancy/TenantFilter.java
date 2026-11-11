@@ -78,6 +78,7 @@ public class TenantFilter extends OncePerRequestFilter {
         return;
       }
     }
+    request.setAttribute("sflow.tenant", tenantCode);
     try {
       chain.doFilter(request, response);
     } finally {

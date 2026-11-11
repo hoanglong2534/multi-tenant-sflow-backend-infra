@@ -72,9 +72,31 @@ Cụm phát triển chạy trên Linux bằng K3s. Cloudflare Tunnel đưa `sflo
 | CloudNativePG | PostgreSQL HA hai instance, có extension `pgvector` |
 | Redis 7 | Cache và giới hạn tần suất |
 | Redpanda | Broker tương thích Kafka cho sự kiện giữa service |
-| Prometheus + Loki + Grafana | Dự kiến ở Phase 3 |
+| Loki + Grafana + Promtail | ✅ Đã triển khai; lưu log 7 ngày trên PVC nội bộ |
 
 Các manifest triển khai nằm trong `infra/`. Trạng thái vận hành và giới hạn tài nguyên thực tế được ghi trong [`docs/12-infra-architecture.md`](docs/12-infra-architecture.md). Không dùng hướng dẫn cũ về Docker Compose/Caddy/MySQL trong các phần tài liệu trước `12` để triển khai cụm hiện tại.
+
+### Nhật ký request/response
+
+Các service Spring Boot dùng bộ ghi log chung trong
+[`libs/common/src/main/java/com/doan/sflow/observability`](libs/common/src/main/java/com/doan/sflow/observability).
+Mỗi request được ghi một dòng audit lên stdout, để Kubernetes/Fluent Bit/Loki/Elastic
+có thể thu thập mà không cần gọi trực tiếp từ ứng dụng tới Elasticsearch. Trường ghi
+gồm method, path, status HTTP, thời gian xử lý, request ID, tenant, controller class,
+controller method, error code và error message. Body request/response, JWT, mật khẩu và
+file upload không được ghi.
+
+Ví dụ truy vấn log:
+
+```bash
+kubectl -n sflow-app logs deployment/org-service | grep 'HTTP '
+kubectl -n sflow-app logs deployment/auth-service | grep 'requestId=<id>'
+```
+
+Mẫu triển khai hiện tại dùng stdout và ConfigMap [`infra/apps/backend-config.yaml`](infra/apps/backend-config.yaml);
+không cài Elasticsearch trực tiếp trên máy phát triển vì chi phí CPU/RAM cao. Có thể
+gắn Fluent Bit hoặc Promtail vào stdout sau này để đẩy tới Loki, OpenSearch hoặc Elastic
+mà không phải sửa controller.
 
 ### Triển khai backend lên K3s
 

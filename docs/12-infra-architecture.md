@@ -134,7 +134,7 @@ flannel-iface: "sflow"
 | `services/platform-service` | 🔲 Chưa tạo |
 | `services/notification-service` | 🔲 Chưa tạo |
 | `sflow-web` — ảnh phục vụ giao diện React | 🔲 Chưa tạo |
-| Monitoring Stack (Prometheus, Loki, Grafana) | 🔲 Kế hoạch Phase 3 |
+| Monitoring Stack (Loki, Grafana, Promtail) | ✅ Đã triển khai; Grafana nội bộ, Loki lưu log 7 ngày trên PVC |
 
 ---
 

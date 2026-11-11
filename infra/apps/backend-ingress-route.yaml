@@ -90,4 +90,3 @@ spec:
       services:
         - name: ticket-service
           port: 8085
-

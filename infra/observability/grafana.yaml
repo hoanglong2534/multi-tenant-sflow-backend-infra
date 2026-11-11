@@ -1,0 +1,187 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-datasources
+  namespace: sflow-observability
+data:
+  loki.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        type: loki
+        access: proxy
+        url: http://loki:3100
+        isDefault: true
+        jsonData:
+          maxLines: 5000
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboard-provider
+  namespace: sflow-observability
+data:
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: SFLOW
+        type: file
+        updateIntervalSeconds: 30
+        options:
+          path: /var/lib/grafana/dashboards
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sflow-log-dashboard
+  namespace: sflow-observability
+data:
+  sflow-logs.json: |
+    {
+      "annotations": {"list": []},
+      "editable": true,
+      "panels": [
+        {
+          "type": "table",
+          "title": "HTTP requests (Discover table)",
+          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 0},
+          "targets": [{"refId": "A", "expr": "{namespace=\"sflow-app\", event=\"http_request\", service=~\"$service\", status=~\"$status\"} | json | path=~\"$path\""}],
+          "transformations": [
+            {"id": "extractFields", "options": {"source": "Line", "format": "json", "replace": true}},
+            {"id": "organize", "options": {
+              "excludeByName": {"Line": true, "labels": true, "namespace": true, "filename": true, "job": true, "level": true, "stream": true, "service_name": true, "event_extracted": true, "status_extracted": true},
+              "indexByName": {"timestamp": 0, "service": 1, "username": 2, "method": 3, "path": 4, "status": 5, "durationMs": 6, "handlerClass": 7, "handlerMethod": 8, "requestId": 9, "tenant": 10, "errorCode": 11, "errorMessage": 12, "responseContentType": 13, "responseBytes": 14},
+              "renameByName": {"timestamp": "Timestamp", "service": "Service", "username": "Username", "method": "Method", "path": "API path", "status": "Status", "durationMs": "Duration (ms)", "handlerClass": "Controller", "handlerMethod": "Action", "requestId": "Request ID", "tenant": "Tenant", "errorCode": "Error code", "errorMessage": "Error message", "responseContentType": "Response type", "responseBytes": "Response bytes"}
+            }}
+          ],
+          "fieldConfig": {"defaults": {"custom": {"align": "auto", "displayMode": "auto", "inspect": true}}, "overrides": []},
+          "options": {"footer": {"show": false}, "showHeader": true, "sortBy": [{"displayName": "Time", "desc": true}]}
+        },
+        {
+          "type": "stat",
+          "title": "HTTP requests",
+          "gridPos": {"h": 5, "w": 8, "x": 0, "y": 12},
+          "targets": [{"refId": "A", "expr": "sum(count_over_time({namespace=\"sflow-app\", event=\"http_request\", service=~\"$service\"} [$__range])) or on() vector(0)"}]
+        },
+        {
+          "type": "stat",
+          "title": "4xx / 5xx requests",
+          "gridPos": {"h": 5, "w": 8, "x": 8, "y": 12},
+          "targets": [{"refId": "A", "expr": "sum(count_over_time({namespace=\"sflow-app\", event=\"http_request\", service=~\"$service\", status=~\"4[0-9][0-9]|5[0-9][0-9]\"} [$__range])) or on() vector(0)"}]
+        },
+        {
+          "type": "stat",
+          "title": "Slow requests (>1s)",
+          "gridPos": {"h": 5, "w": 8, "x": 16, "y": 12},
+          "targets": [{"refId": "A", "expr": "sum(count_over_time({namespace=\"sflow-app\", event=\"http_request\", service=~\"$service\"} | json | durationMs > 1000 [$__range])) or on() vector(0)"}]
+        }
+      ],
+      "schemaVersion": 39,
+      "templating": {
+        "list": [
+          {"name": "service", "type": "query", "label": "Service", "query": "label_values(service)", "current": {"text": "All", "value": ".*"}, "includeAll": true, "allValue": ".*", "datasource": {"type": "loki", "uid": "P8E80F9AEF21F6940"}},
+          {"name": "status", "type": "query", "label": "Status", "query": "label_values(status)", "current": {"text": "All", "value": ".*"}, "includeAll": true, "allValue": ".*", "datasource": {"type": "loki", "uid": "P8E80F9AEF21F6940"}},
+          {"name": "path", "type": "textbox", "label": "Path contains (regex)", "query": ".*", "current": {"text": ".*", "value": ".*"}}
+        ]
+      },
+      "time": {"from": "now-1h", "to": "now"},
+      "title": "SFLOW HTTP Logs",
+      "uid": "sflow-http-logs",
+      "version": 5
+    }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: grafana-data
+  namespace: sflow-observability
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: sflow-observability
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.1.0
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "false"
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+            - name: GF_SERVER_ROOT_URL
+              value: "https://sflow.io.vn/admin/grafana"
+            - name: GF_SERVER_SERVE_FROM_SUB_PATH
+              value: "true"
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-admin
+                  key: password
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: 300m
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/grafana
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources
+            - name: dashboard-provider
+              mountPath: /etc/grafana/provisioning/dashboards
+            - name: dashboards
+              mountPath: /var/lib/grafana/dashboards
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: grafana-data
+        - name: datasources
+          configMap:
+            name: grafana-datasources
+        - name: dashboard-provider
+          configMap:
+            name: grafana-dashboard-provider
+        - name: dashboards
+          configMap:
+            name: sflow-log-dashboard
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana
+  namespace: sflow-observability
+spec:
+  selector:
+    app: grafana
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

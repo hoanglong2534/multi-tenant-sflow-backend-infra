@@ -3,6 +3,7 @@ kind: ConfigMap
 metadata:
   name: sflow-backend-config
 data:
+  LOGGING_PATTERN_CONSOLE: "%d{yyyy-MM-dd'T'HH:mm:ss.SSSXXX} %-5level [%thread] service=${spring.application.name:-unknown} requestId=%X{requestId:-} tenant=%X{tenantCode:-} errorCode=%X{errorCode:-} %logger{36} - %msg%n"
   # Thêm vào backend-config.yaml
   SPRING_JPA_HIBERNATE_DDL_AUTO: "none"
   # Ngắt bớt kiểm tra lazy của JPA

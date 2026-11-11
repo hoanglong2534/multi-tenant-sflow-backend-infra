@@ -24,7 +24,9 @@ public class GlobalExceptionHandler {
 
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException ex) {
-    log.warn("Business Exception [{}]: {}", ex.getCode(), ex.getMessage());
+    MDC.put("errorCode", ex.getCode());
+    MDC.put("errorMessage", ex.getMessage());
+    log.warn("API error code={} message={} status={}", ex.getCode(), ex.getMessage(), ex.getStatus().value());
     String action = ex.getAction();
     if (action == null && (ex.getStatus().value() == 422 || ex.getStatus().value() == 429)) {
       action = "Kiểm tra thông tin và thử lại.";
@@ -38,6 +40,8 @@ public class GlobalExceptionHandler {
 
   @ExceptionHandler(MethodArgumentTypeMismatchException.class)
   public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+    MDC.put("errorCode", "MSG-58");
+    MDC.put("errorMessage", "Tham số " + ex.getName() + " không hợp lệ");
     ApiError error = ApiError.builder().code("MSG-58").message("Tham số " + ex.getName() + " không hợp lệ")
         .fields(List.of(FieldErrorDetail.builder().key(ex.getName()).message("Giá trị không đúng định dạng").build())).build();
     return ResponseEntity.badRequest().body(ApiResponse.fail(error));
@@ -45,12 +49,16 @@ public class GlobalExceptionHandler {
 
   @ExceptionHandler(OptimisticLockingFailureException.class)
   public ResponseEntity<ApiResponse<Void>> handleOptimisticLock(OptimisticLockingFailureException ex) {
+    MDC.put("errorCode", "MSG-61");
+    MDC.put("errorMessage", "Dữ liệu vừa được thay đổi. Hãy tải lại rồi thử lại.");
     ApiError error = ApiError.builder().code("MSG-61").message("Dữ liệu vừa được thay đổi. Hãy tải lại rồi thử lại.").build();
     return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiResponse.fail(error));
   }
 
   @ExceptionHandler({NumberFormatException.class, DateTimeParseException.class})
   public ResponseEntity<ApiResponse<Void>> handleInvalidParameter(RuntimeException ex) {
+    MDC.put("errorCode", "MSG-58");
+    MDC.put("errorMessage", "Tham số yêu cầu không hợp lệ");
     ApiError error = ApiError.builder().code("MSG-58").message("Tham số yêu cầu không hợp lệ").build();
     return ResponseEntity.badRequest().body(ApiResponse.fail(error));
   }
@@ -59,6 +67,8 @@ public class GlobalExceptionHandler {
   @ExceptionHandler(MethodArgumentNotValidException.class)
   public ResponseEntity<ApiResponse<Void>> handleValidationException(
       MethodArgumentNotValidException ex) {
+    MDC.put("errorCode", "MSG-58");
+    MDC.put("errorMessage", "Dữ liệu đầu vào không hợp lệ");
     List<FieldErrorDetail> fieldErrors = new ArrayList<>();
     for (FieldError fieldError : ex.getBindingResult().getFieldErrors()) {
       String message = switch (fieldError.getCode() == null ? "" : fieldError.getCode()) {
@@ -109,6 +119,8 @@ public class GlobalExceptionHandler {
     String referenceCode = MDC.get("requestId");
     if (referenceCode == null) referenceCode = UUID.randomUUID().toString();
     log.error("Internal Server Error [Ref: {}]", referenceCode, ex);
+    MDC.put("errorCode", code);
+    MDC.put("errorMessage", message);
     ApiError error =
         ApiError.builder()
             .code(code)

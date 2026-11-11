@@ -22,11 +22,14 @@ public class RequestIdFilter extends OncePerRequestFilter {
       requestId = UUID.randomUUID().toString();
     }
     response.setHeader(HEADER, requestId);
+    request.setAttribute("sflow.requestId", requestId);
     MDC.put(MDC_KEY, requestId);
     try {
       chain.doFilter(request, response);
     } finally {
       MDC.remove(MDC_KEY);
+      MDC.remove("errorCode");
+      MDC.remove("errorMessage");
     }
   }
 }

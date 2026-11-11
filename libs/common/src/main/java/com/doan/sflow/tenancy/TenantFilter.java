@@ -66,7 +66,11 @@ public class TenantFilter extends OncePerRequestFilter {
       }
     }
 
-    if (tenantCode != null) {
+    // Platform metadata endpoints address a tenant in the URL but must query the
+    // master database. Binding TenantContext here would route JdbcTemplate to the
+    // tenant database before the controller can read public.tenants.
+    boolean bindTenantContext = !internal || isInternalUserCall(request);
+    if (tenantCode != null && bindTenantContext) {
       try {
         TenantContext.set(tenantCode);
       } catch (IllegalArgumentException invalidTenant) {

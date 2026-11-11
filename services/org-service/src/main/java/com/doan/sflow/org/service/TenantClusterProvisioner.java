@@ -45,6 +45,7 @@ public class TenantClusterProvisioner {
       int cpuMillicores, int ramMb, int storageGb) {
     String safeCode = tenantCode.toLowerCase().replaceAll("[^a-z0-9-]", "-");
     String namespace = namespacePrefix + safeCode;
+    String clusterName = safeCode;
     String secretName = "tenant-db-credentials";
     ensureNamespace(namespace);
     var existingSecret = client.secrets().inNamespace(namespace).withName(secretName).get();
@@ -84,7 +85,7 @@ public class TenantClusterProvisioner {
     GenericKubernetesResource customResource = new GenericKubernetesResource();
     customResource.setApiVersion("postgresql.cnpg.io/v1");
     customResource.setKind("Cluster");
-    customResource.setMetadata(new ObjectMetaBuilder().withName("postgres").withNamespace(namespace)
+    customResource.setMetadata(new ObjectMetaBuilder().withName(clusterName).withNamespace(namespace)
         .addToLabels("sflow.io/tenant", safeCode).build());
     customResource.setAdditionalProperties(resource);
     Resource<GenericKubernetesResource> cluster =
@@ -92,13 +93,17 @@ public class TenantClusterProvisioner {
     cluster.serverSideApply();
     waitUntilReady(namespace);
     return new TenantClusterConnection(namespace,
-        "postgres-rw." + namespace + ".svc.cluster.local", 5432, "tenant", username, effectivePassword);
+        clusterName + "-rw." + namespace + ".svc.cluster.local", 5432, "tenant", username, effectivePassword);
   }
 
   public void delete(String tenantCode) {
-    String namespace = namespacePrefix + tenantCode.toLowerCase().replaceAll("[^a-z0-9-]", "-");
-    client.genericKubernetesResources(CLUSTER_CONTEXT).inNamespace(namespace)
-        .withName("postgres").delete();
+    String safeCode = tenantCode.toLowerCase().replaceAll("[^a-z0-9-]", "-");
+    String namespace = namespacePrefix + safeCode;
+    var clusters = client.genericKubernetesResources(CLUSTER_CONTEXT).inNamespace(namespace);
+    if (clusters.withName(safeCode).get() != null) clusters.withName(safeCode).delete();
+    // Remove clusters created by the previous release, which used the generic name.
+    if (!"postgres".equals(safeCode) && clusters.withName("postgres").get() != null)
+      clusters.withName("postgres").delete();
     client.namespaces().withName(namespace).delete();
   }
 
@@ -112,7 +117,7 @@ public class TenantClusterProvisioner {
     long deadline = System.nanoTime() + Duration.ofMinutes(5).toNanos();
     while (System.nanoTime() < deadline) {
       GenericKubernetesResource current = client.genericKubernetesResources(CLUSTER_CONTEXT)
-          .inNamespace(namespace).withName("postgres").get();
+          .inNamespace(namespace).withName(findClusterName(namespace)).get();
       Object rawStatus = current == null ? null : current.getAdditionalProperties().get("status");
       if (rawStatus instanceof Map<?, ?> status
           && Integer.parseInt(String.valueOf(status.containsKey("readyInstances")
@@ -124,8 +129,17 @@ public class TenantClusterProvisioner {
         Thread.currentThread().interrupt();
         throw new IllegalStateException("Interrupted waiting for tenant PostgreSQL cluster", interrupted);
       }
+
     }
     throw new IllegalStateException("Tenant PostgreSQL cluster did not become ready: " + namespace);
+  }
+
+  private String findClusterName(String namespace) {
+    String safeCode = namespace.startsWith(namespacePrefix)
+        ? namespace.substring(namespacePrefix.length()) : namespace;
+    if (client.genericKubernetesResources(CLUSTER_CONTEXT).inNamespace(namespace)
+        .withName(safeCode).get() != null) return safeCode;
+    return "postgres";
   }
 
   public record TenantClusterConnection(

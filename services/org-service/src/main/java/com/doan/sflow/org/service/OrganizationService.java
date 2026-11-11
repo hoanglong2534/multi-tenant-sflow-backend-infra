@@ -54,6 +54,8 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.beans.factory.annotation.Qualifier;
+import java.util.concurrent.Executor;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
@@ -74,6 +76,7 @@ public class OrganizationService {
   private final RagServiceInternalClient ragServiceInternalClient;
   private final TenantClusterProvisioner tenantClusterProvisioner;
   private final ObjectProvider<TenantDatasourceProvider> tenantDatasourceProvider;
+  private final Executor tenantProvisioningExecutor;
   private static final List<String> TENANT_ADMIN_PERMISSIONS = List.of(
       "ORG_VIEW", "ORG_EDIT", "ORG_LEVEL_EDIT", "POSITION_VIEW", "POSITION_EDIT",
       "USER_VIEW", "USER_CREATE", "USER_EDIT", "USER_LOCK", "USER_RESET_PASSWORD",
@@ -127,6 +130,7 @@ public class OrganizationService {
       RagServiceInternalClient ragServiceInternalClient,
       TenantClusterProvisioner tenantClusterProvisioner,
       ObjectProvider<TenantDatasourceProvider> tenantDatasourceProvider,
+      @Qualifier("tenantProvisioningExecutor") Executor tenantProvisioningExecutor,
       @Value("${sflow.security.app-aes-key-base64:}") String appAesKeyBase64) {
     this.jdbc = jdbc;
     this.dataSource = dataSource;
@@ -138,6 +142,7 @@ public class OrganizationService {
     this.ragServiceInternalClient = ragServiceInternalClient;
     this.tenantClusterProvisioner = tenantClusterProvisioner;
     this.tenantDatasourceProvider = tenantDatasourceProvider;
+    this.tenantProvisioningExecutor = tenantProvisioningExecutor;
     this.requiresNew = new TransactionTemplate(transactionManager);
     this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.secretCipher = appAesKeyBase64 == null || appAesKeyBase64.isBlank() ? null : new TenantSecretCipher(appAesKeyBase64);
@@ -3005,7 +3010,17 @@ public class OrganizationService {
     if (!existingTenants.isEmpty()) {
       Map<String, Object> existing = existingTenants.getFirst();
       if (!"PROVISION_FAILED".equals(existing.get("status")))
-        throw duplicateField("tenantCode", "Mã doanh nghiệp đã tồn tại");
+        if ("PENDING".equals(existing.get("status")) || "PROVISIONING".equals(existing.get("status"))) {
+          // A client retry after a network timeout must reattach to the in-flight
+          // provisioning instead of turning a successful request into a duplicate error.
+          Map<String, Object> inFlight = new LinkedHashMap<>();
+          inFlight.put("id", existing.get("id"));
+          inFlight.put("tenantCode", code);
+          inFlight.put("status", existing.get("status"));
+          return inFlight;
+        } else {
+          throw duplicateField("tenantCode", "Mã doanh nghiệp đã tồn tại");
+        }
       // A failed provisioning keeps its audit record, but submitting the same form
       // should resume that tenant instead of creating an unusable duplicate.
       return retryTenantProvision(actor, ((Number) existing.get("id")).longValue());
@@ -3079,7 +3094,7 @@ public class OrganizationService {
           new TransactionSynchronization() {
             @Override
             public void afterCommit() {
-              provisionTask.run();
+              tenantProvisioningExecutor.execute(provisionTask);
             }
           });
     } else {
@@ -3477,7 +3492,7 @@ public class OrganizationService {
     if (TransactionSynchronizationManager.isActualTransactionActive()) {
       TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
         @Override public void afterCommit() {
-          retryTask.run();
+          tenantProvisioningExecutor.execute(retryTask);
         }
       });
     } else {

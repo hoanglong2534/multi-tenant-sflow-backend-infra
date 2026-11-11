@@ -24,6 +24,17 @@ public class OrgServiceApplication {
     return executor;
   }
 
+  @Bean(name = "tenantProvisioningExecutor")
+  public Executor tenantProvisioningExecutor() {
+    ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+    executor.setCorePoolSize(2);
+    executor.setMaxPoolSize(2);
+    executor.setQueueCapacity(20);
+    executor.setThreadNamePrefix("tenant-provision-");
+    executor.initialize();
+    return executor;
+  }
+
   public static void main(String[] args) {
     SpringApplication.run(OrgServiceApplication.class, args);
   }

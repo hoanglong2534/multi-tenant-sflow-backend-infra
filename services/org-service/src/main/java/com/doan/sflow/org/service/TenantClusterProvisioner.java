@@ -9,6 +9,7 @@ import io.fabric8.kubernetes.client.KubernetesClientBuilder;
 import io.fabric8.kubernetes.client.dsl.Resource;
 import io.fabric8.kubernetes.client.dsl.base.CustomResourceDefinitionContext;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
@@ -46,11 +47,22 @@ public class TenantClusterProvisioner {
     String namespace = namespacePrefix + safeCode;
     String secretName = "tenant-db-credentials";
     ensureNamespace(namespace);
-    client.secrets().inNamespace(namespace).resource(new SecretBuilder()
-        .withNewMetadata().withName(secretName).endMetadata()
-        .withType("kubernetes.io/basic-auth")
-        .addToStringData("username", username)
-        .addToStringData("password", password).build()).serverSideApply();
+    var existingSecret = client.secrets().inNamespace(namespace).withName(secretName).get();
+    String effectivePassword = password;
+    if (existingSecret == null) {
+      client.secrets().inNamespace(namespace).resource(new SecretBuilder()
+          .withNewMetadata().withName(secretName).endMetadata()
+          .withType("kubernetes.io/basic-auth")
+          .addToStringData("username", username)
+          .addToStringData("password", password).build()).serverSideApply();
+    } else {
+      String encodedPassword = existingSecret.getData() == null
+          ? null : existingSecret.getData().get("password");
+      if (encodedPassword == null || encodedPassword.isBlank())
+        throw new IllegalStateException("Tenant database credential secret has no password: " + namespace);
+      effectivePassword = new String(Base64.getDecoder().decode(encodedPassword),
+          java.nio.charset.StandardCharsets.UTF_8);
+    }
 
     Map<String, Object> spec = new LinkedHashMap<>();
     spec.put("instances", instances);
@@ -80,7 +92,7 @@ public class TenantClusterProvisioner {
     cluster.serverSideApply();
     waitUntilReady(namespace);
     return new TenantClusterConnection(namespace,
-        "postgres-rw." + namespace + ".svc.cluster.local", 5432, "tenant", username, password);
+        "postgres-rw." + namespace + ".svc.cluster.local", 5432, "tenant", username, effectivePassword);
   }
 
   public void delete(String tenantCode) {

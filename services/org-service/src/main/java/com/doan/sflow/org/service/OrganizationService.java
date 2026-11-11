@@ -5,6 +5,8 @@ import com.doan.sflow.export.XlsxWorkbookWriter;
 import com.doan.sflow.response.PageMeta;
 import com.doan.sflow.response.FieldErrorDetail;
 import com.doan.sflow.tenancy.TenantContext;
+import com.doan.sflow.tenancy.TenantDatasource;
+import com.doan.sflow.tenancy.TenantDatasourceProvider;
 import com.doan.sflow.tenancy.TenantSchemaMigrationRunner;
 import com.doan.sflow.tenancy.TenantSecretCipher;
 import com.zaxxer.hikari.HikariDataSource;
@@ -38,6 +40,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
@@ -70,6 +73,7 @@ public class OrganizationService {
   private final TenantSecretCipher secretCipher;
   private final RagServiceInternalClient ragServiceInternalClient;
   private final TenantClusterProvisioner tenantClusterProvisioner;
+  private final ObjectProvider<TenantDatasourceProvider> tenantDatasourceProvider;
   private static final List<String> TENANT_ADMIN_PERMISSIONS = List.of(
       "ORG_VIEW", "ORG_EDIT", "ORG_LEVEL_EDIT", "POSITION_VIEW", "POSITION_EDIT",
       "USER_VIEW", "USER_CREATE", "USER_EDIT", "USER_LOCK", "USER_RESET_PASSWORD",
@@ -122,6 +126,7 @@ public class OrganizationService {
       SchemaUpgradeWorker schemaUpgradeWorker,
       RagServiceInternalClient ragServiceInternalClient,
       TenantClusterProvisioner tenantClusterProvisioner,
+      ObjectProvider<TenantDatasourceProvider> tenantDatasourceProvider,
       @Value("${sflow.security.app-aes-key-base64:}") String appAesKeyBase64) {
     this.jdbc = jdbc;
     this.dataSource = dataSource;
@@ -132,6 +137,7 @@ public class OrganizationService {
     this.schemaUpgradeWorker = schemaUpgradeWorker;
     this.ragServiceInternalClient = ragServiceInternalClient;
     this.tenantClusterProvisioner = tenantClusterProvisioner;
+    this.tenantDatasourceProvider = tenantDatasourceProvider;
     this.requiresNew = new TransactionTemplate(transactionManager);
     this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     this.secretCipher = appAesKeyBase64 == null || appAesKeyBase64.isBlank() ? null : new TenantSecretCipher(appAesKeyBase64);
@@ -935,7 +941,10 @@ public class OrganizationService {
       return Map.of("code", normalized, "available", false, "reason", "INVALID_FORMAT");
     Boolean exists =
         jdbc.queryForObject(
-            "select exists(select 1 from public.tenants where code=?)", Boolean.class, normalized);
+            "select exists(select 1 from public.tenants "
+                + "where code=? and status<>'PROVISION_FAILED')",
+            Boolean.class,
+            normalized);
     boolean available = !Boolean.TRUE.equals(exists);
     // Map.of không nhận giá trị null — reason chỉ có khi mã đã bị chiếm (hợp đồng EP-03-09).
     Map<String, Object> result = new LinkedHashMap<String, Object>();
@@ -2990,10 +2999,17 @@ public class OrganizationService {
     }
     if (effectiveDate.isBefore(LocalDate.now()) || effectiveDate.isAfter(LocalDate.now().plusDays(90)))
       throw error("MSG-58", "Ngày hiệu lực phải từ hôm nay đến 90 ngày tới", HttpStatus.BAD_REQUEST);
-    if (Boolean.TRUE.equals(
-        jdbc.queryForObject(
-            "select exists(select 1 from public.tenants where code=?)", Boolean.class, code)))
-      throw duplicateField("tenantCode", "Mã doanh nghiệp đã tồn tại");
+    List<Map<String, Object>> existingTenants =
+        jdbc.queryForList(
+            "select id,status from public.tenants where code=? order by id desc limit 1", code);
+    if (!existingTenants.isEmpty()) {
+      Map<String, Object> existing = existingTenants.getFirst();
+      if (!"PROVISION_FAILED".equals(existing.get("status")))
+        throw duplicateField("tenantCode", "Mã doanh nghiệp đã tồn tại");
+      // A failed provisioning keeps its audit record, but submitting the same form
+      // should resume that tenant instead of creating an unusable duplicate.
+      return retryTenantProvision(actor, ((Number) existing.get("id")).longValue());
+    }
     Long packageId;
     try {
       packageId = body.get("packageId") == null ? null : Long.valueOf(body.get("packageId").toString());
@@ -3115,12 +3131,13 @@ public class OrganizationService {
       String previous = TenantContext.current();
       try {
         TenantContext.set(code);
-        Long roleId = jdbc.queryForObject("select id from roles where name='TENANT_ADMIN' and is_system=true order by id limit 1", Long.class);
-        Long departmentId = jdbc.queryForObject("select id from departments where parent_id is null order by id limit 1", Long.class);
-        List<Long> users = jdbc.queryForList("select id from users where username=?", Long.class, username);
+        JdbcTemplate tenantJdbc = tenantJdbc(code);
+        Long roleId = tenantJdbc.queryForObject("select id from roles where name='TENANT_ADMIN' and is_system=true order by id limit 1", Long.class);
+        Long departmentId = tenantJdbc.queryForObject("select id from departments where parent_id is null order by id limit 1", Long.class);
+        List<Long> users = tenantJdbc.queryForList("select id from users where username=?", Long.class, username);
         String adminLang = (language == null || language.isBlank()) ? "vi" : language;
         Long userId = users.isEmpty()
-            ? jdbc.queryForObject(
+            ? tenantJdbc.queryForObject(
                 "insert into users(username,password_hash,full_name,email,language,department_id,status,must_change_password) "
                     + "values(?,?,?,?,?,?,'ACTIVE',true) returning id",
                 Long.class, username, passwordEncoder.encode(initialPassword), fullName, email,
@@ -3128,10 +3145,10 @@ public class OrganizationService {
                 departmentId)
             : users.getFirst();
         if (!users.isEmpty()) {
-          jdbc.update("update users set password_hash=?,full_name=?,email=?,must_change_password=true,updated_at=now() where id=?",
+          tenantJdbc.update("update users set password_hash=?,full_name=?,email=?,must_change_password=true,updated_at=now() where id=?",
               passwordEncoder.encode(initialPassword), fullName, email, userId);
         }
-        jdbc.update("insert into user_roles(user_id,role_id) values(?,?) on conflict do nothing", userId, roleId);
+        tenantJdbc.update("insert into user_roles(user_id,role_id) values(?,?) on conflict do nothing", userId, roleId);
       } finally {
         if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
       }
@@ -3263,7 +3280,7 @@ public class OrganizationService {
         "update public.tenants set db_host=?,db_port=?,db_name=?,db_user=?,"
             + "db_password_encrypted=?,updated_at=now() where code=?",
         connection.host(), connection.port(), connection.database(), connection.username(),
-        cipher.encrypt(dbPassword), code);
+        cipher.encrypt(connection.password()), code);
   }
 
   private static String quoteIdentifier(String identifier) {
@@ -3360,37 +3377,51 @@ public class OrganizationService {
     String previous = TenantContext.current();
     try {
       TenantContext.set(code);
-      Long tenantAdmin = ensureSeedRole("TENANT_ADMIN", "Quản trị doanh nghiệp", true);
-      Long manager = ensureSeedRole("MANAGER", "Quản lý", false);
-      Long staff = ensureSeedRole("STAFF", "Nhân viên", false);
-      replaceSeedPermissions(tenantAdmin, TENANT_ADMIN_PERMISSIONS);
-      replaceSeedPermissions(manager, MANAGER_PERMISSIONS);
-      replaceSeedPermissions(staff, STAFF_PERMISSIONS);
-      List<Long> roots = jdbc.queryForList("select id from departments where parent_id is null order by id limit 1", Long.class);
+      JdbcTemplate tenantJdbc = tenantJdbc(code);
+      Long tenantAdmin = ensureSeedRole(tenantJdbc, "TENANT_ADMIN", "Quản trị doanh nghiệp", true);
+      Long manager = ensureSeedRole(tenantJdbc, "MANAGER", "Quản lý", false);
+      Long staff = ensureSeedRole(tenantJdbc, "STAFF", "Nhân viên", false);
+      replaceSeedPermissions(tenantJdbc, tenantAdmin, TENANT_ADMIN_PERMISSIONS);
+      replaceSeedPermissions(tenantJdbc, manager, MANAGER_PERMISSIONS);
+      replaceSeedPermissions(tenantJdbc, staff, STAFF_PERMISSIONS);
+      List<Long> roots = tenantJdbc.queryForList("select id from departments where parent_id is null order by id limit 1", Long.class);
       if (roots.isEmpty()) {
-        Long levelId = jdbc.queryForObject("select id from org_levels where level_order=1", Long.class);
-        jdbc.update("insert into departments(name,code,level,level_id,sort_order) values(?,?,1,?,0)", tenantName, "ROOT", levelId);
+        Long levelId = tenantJdbc.queryForObject("select id from org_levels where level_order=1", Long.class);
+        tenantJdbc.update("insert into departments(name,code,level,level_id,sort_order) values(?,?,1,?,0)", tenantName, "ROOT", levelId);
       }
     } finally {
       if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
     }
   }
 
-  private Long ensureSeedRole(String name, String description, boolean isSystem) {
-    List<Long> ids = jdbc.queryForList("select id from roles where name=? order by id limit 1", Long.class, name);
+  private Long ensureSeedRole(JdbcTemplate tenantJdbc, String name, String description, boolean isSystem) {
+    List<Long> ids = tenantJdbc.queryForList("select id from roles where name=? order by id limit 1", Long.class, name);
     if (ids.isEmpty()) {
-      return jdbc.queryForObject(
+      return tenantJdbc.queryForObject(
           "insert into roles(role_code,name,description,is_system) values(?,?,?,?) returning id",
           Long.class, name, name, description, isSystem);
     }
-    jdbc.update("update roles set description=?,is_system=? where id=?", description, isSystem, ids.getFirst());
+    tenantJdbc.update("update roles set description=?,is_system=? where id=?", description, isSystem, ids.getFirst());
     return ids.getFirst();
   }
 
-  private void replaceSeedPermissions(Long roleId, List<String> permissionCodes) {
-    jdbc.update("delete from role_permissions where role_id=?", roleId);
+  private JdbcTemplate tenantJdbc(String code) {
+    TenantDatasourceProvider provider = tenantDatasourceProvider.getIfAvailable();
+    if (databasePerTenant && provider != null) {
+      TenantDatasource datasource = provider.datasource(code);
+      if (datasource == null)
+        throw new IllegalStateException("Tenant datasource is not configured: " + code);
+      DriverManagerDataSource direct = new DriverManagerDataSource(
+          datasource.jdbcUrl(), datasource.dbUser(), datasource.dbPassword());
+      return new JdbcTemplate(direct);
+    }
+    return new JdbcTemplate(dataSource);
+  }
+
+  private void replaceSeedPermissions(JdbcTemplate tenantJdbc, Long roleId, List<String> permissionCodes) {
+    tenantJdbc.update("delete from role_permissions where role_id=?", roleId);
     for (String code : permissionCodes) {
-      jdbc.update("insert into role_permissions(role_id,permission_code) values(?,?)", roleId, code);
+      tenantJdbc.update("insert into role_permissions(role_id,permission_code) values(?,?)", roleId, code);
     }
   }
 

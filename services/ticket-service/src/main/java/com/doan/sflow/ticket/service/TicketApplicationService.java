@@ -16,11 +16,20 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 public class TicketApplicationService {
   private final JdbcTemplate jdbc;
+  /**
+   * Master database (tenant registry, packages, subscriptions). The routing {@link #jdbc} points
+   * at the tenant database whenever TenantContext is bound, so package lookups must never use it.
+   */
+  private final JdbcTemplate masterJdbc;
+
   private final ObjectMapper mapper;
 
-  public TicketApplicationService(JdbcTemplate jdbc, ObjectMapper mapper,
+  public TicketApplicationService(JdbcTemplate jdbc,
+      @org.springframework.beans.factory.annotation.Qualifier("tenantPool") javax.sql.DataSource tenantPool,
+      ObjectMapper mapper,
       org.springframework.beans.factory.ObjectProvider<com.doan.sflow.ticket.service.RagStorageClient> ragStorageClient) {
     this.jdbc = jdbc;
+    this.masterJdbc = new JdbcTemplate(tenantPool);
     this.mapper = mapper;
     this.ragStorageClient = ragStorageClient.getIfAvailable();
   }
@@ -992,8 +1001,9 @@ public class TicketApplicationService {
     Map<String,Object> quota = ticketQuota();
     Map<String,Object> result = new LinkedHashMap<>();
     Long users = jdbc.queryForObject("select count(*) from users where status not in ('ANONYMIZED','INACTIVE')", Long.class);
-    Map<String,Object> limits = jdbc.queryForMap("select coalesce((select p.max_users from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select p.max_users from public.service_packages p where p.id=t.package_id)) as \"userLimit\" from public.tenants t where t.code=?", com.doan.sflow.tenancy.TenantContext.current());
-    Map<String,Object> userMetric = new LinkedHashMap<>(); userMetric.put("used", users == null ? 0 : users); userMetric.put("limit", limits.get("userLimit")); result.put("users", userMetric);
+    // Package limits live in the master registry; the user count comes from the tenant database.
+    Object userLimit = masterJdbc.queryForObject("select coalesce((select p.max_users from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select p.max_users from public.service_packages p where p.id=t.package_id)) from public.tenants t where t.code=?", Object.class, com.doan.sflow.tenancy.TenantContext.current());
+    Map<String,Object> userMetric = new LinkedHashMap<>(); userMetric.put("used", users == null ? 0 : users); userMetric.put("limit", userLimit); result.put("users", userMetric);
     result.put("departmentCount", jdbc.queryForObject("select count(*) from departments", Long.class));
     Map<String,Object> ticketMetric = new LinkedHashMap<>(); ticketMetric.put("used", quota.get("used")); ticketMetric.put("limit", quota.get("limit")); result.put("ticketsThisMonth", ticketMetric);
     result.put("publishedForms", jdbc.queryForObject("select count(*) from form_templates where status='PUBLISHED'", Long.class));
@@ -1020,7 +1030,7 @@ public class TicketApplicationService {
   private long count(String sql) { Long value = jdbc.queryForObject(sql, Long.class); return value == null ? 0 : value; }
 
   private boolean reportModuleEnabled() {
-    Boolean enabled = jdbc.queryForObject("select coalesce((select (p.features_json::jsonb->>'report')::boolean from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select coalesce((p.features_json::jsonb->>'report')::boolean,false) from public.service_packages p where p.id=t.package_id),false) from public.tenants t where t.code=?", Boolean.class, com.doan.sflow.tenancy.TenantContext.current());
+    Boolean enabled = masterJdbc.queryForObject("select coalesce((select (p.features_json::jsonb->>'report')::boolean from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select coalesce((p.features_json::jsonb->>'report')::boolean,false) from public.service_packages p where p.id=t.package_id),false) from public.tenants t where t.code=?", Boolean.class, com.doan.sflow.tenancy.TenantContext.current());
     return Boolean.TRUE.equals(enabled);
   }
 
@@ -1567,9 +1577,15 @@ public class TicketApplicationService {
 
   public Map<String, Object> ticketQuota() {
     String tenantCode = com.doan.sflow.tenancy.TenantContext.current();
-    Map<String, Object> quota = jdbc.queryForMap(
-        "select coalesce((select p.package_name from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select p.package_name from public.service_packages p where p.id=t.package_id)) as \"packageName\",coalesce((select p.max_tickets_per_month from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select p.max_tickets_per_month from public.service_packages p where p.id=t.package_id)) as \"limit\",(select count(*) from tickets x where x.status<>'DRAFT' and x.submitted_at>=date_trunc('month',current_date)) as used,to_char(current_date,'YYYY-MM') as month from public.tenants t where t.code=?",
+    // Package/limit come from the master registry; the used count comes from the tenant database.
+    Map<String, Object> plan = masterJdbc.queryForMap(
+        "select coalesce((select p.package_name from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select p.package_name from public.service_packages p where p.id=t.package_id)) as \"packageName\",coalesce((select p.max_tickets_per_month from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select p.max_tickets_per_month from public.service_packages p where p.id=t.package_id)) as \"limit\" from public.tenants t where t.code=?",
         tenantCode);
+    Map<String, Object> used = jdbc.queryForMap(
+        "select (select count(*) from tickets x where x.status<>'DRAFT' and x.submitted_at>=date_trunc('month',current_date)) as used,to_char(current_date,'YYYY-MM') as month");
+    Map<String, Object> quota = new LinkedHashMap<>(plan);
+    quota.put("used", used.get("used"));
+    quota.put("month", used.get("month"));
     return quota;
   }
 

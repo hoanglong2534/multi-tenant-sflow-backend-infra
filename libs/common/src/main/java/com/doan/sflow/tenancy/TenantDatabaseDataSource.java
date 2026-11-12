@@ -9,7 +9,8 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 /**
  * Bộ định tuyến nguồn dữ liệu theo TenantContext: mỗi tenant mở kết nối thẳng vào CSDL
  * riêng của mình (hợp đồng rag-service §7) thay vì đặt `search_path` trên một bể chung.
- * Bể mặc định (schema-per-tenant) được giữ làm dự phòng cho tenant chưa được cấp CSDL.
+ * Không có TenantContext thì dùng bể mặc định (master DB). Có TenantContext nhưng tenant
+ * chưa được cấp CSDL là lỗi provisioning, không được lặng lẽ đọc master DB.
  */
 public final class TenantDatabaseDataSource extends AbstractDataSource {
   private final DataSource defaultDataSource;
@@ -28,7 +29,10 @@ public final class TenantDatabaseDataSource extends AbstractDataSource {
     }
     DataSource pool = poolFor(tenantCode);
     if (pool == null) {
-      return defaultDataSource.getConnection();
+      // Falling back to the master pool would read legacy tables from the wrong database and
+      // hide provisioning errors. Every tenant that reaches an API request must have a
+      // provisioned tenant database.
+      throw new IllegalStateException("Tenant " + tenantCode + " has no provisioned database");
     }
     return pool.getConnection();
   }

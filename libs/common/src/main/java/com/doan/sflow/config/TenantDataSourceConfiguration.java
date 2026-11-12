@@ -18,6 +18,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Định tuyến kết nối theo TenantContext:
@@ -28,6 +30,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 @Configuration
 public class TenantDataSourceConfiguration {
+  private static final Logger log = LoggerFactory.getLogger(TenantDataSourceConfiguration.class);
+
   @Bean(name = "tenantPool")
   @ConfigurationProperties("spring.datasource.hikari")
   @ConditionalOnMissingBean(name = "tenantPool")
@@ -50,10 +54,9 @@ public class TenantDataSourceConfiguration {
       @Value("${sflow.security.app-aes-key-base64:}") String appAesKeyBase64,
       @Value("${SFLOW_DB_HOST:cluster-postgres-rw.sflow-postgres-namespace.svc.cluster.local}") String defaultHost,
       @Value("${SFLOW_DB_PORT:5432}") int defaultPort) {
-    TenantSecretCipher cipher = appAesKeyBase64 == null || appAesKeyBase64.isBlank() ? null : new TenantSecretCipher(appAesKeyBase64);
+    TenantSecretCipher cipher = new TenantSecretCipher(appAesKeyBase64);
     JdbcTemplate masterJdbc = new JdbcTemplate(tenantPool);
     return tenantCode -> {
-      if (cipher == null) return null;
       var rows = masterJdbc.queryForList(
           "select db_host,db_port,db_name,db_user,db_password_encrypted from public.tenants where code=?",
           tenantCode);
@@ -87,8 +90,15 @@ public class TenantDataSourceConfiguration {
       @Lazy ObjectProvider<TenantDatasourceProvider> datasourceProvider) {
     TenantDatasourceProvider provider = databasePerTenant ? datasourceProvider.getIfAvailable() : null;
     if (provider != null) {
+      log.info("Tenant routing: database-per-tenant={} (each tenant connects to its own PostgreSQL database)",
+          databasePerTenant);
       return new TenantDatabaseDataSource(tenantPool, provider);
     }
+    if (databasePerTenant) {
+      throw new IllegalStateException(
+          "sflow.tenancy.database-per-tenant=true requires a TenantDatasourceProvider");
+    }
+    log.info("Tenant routing: schema-per-tenant with prefix '{}'", schemaPrefix);
     return new TenantSchemaDataSource(tenantPool, schemaPrefix);
   }
 }

@@ -39,6 +39,10 @@ public class TenantFilter extends OncePerRequestFilter {
       return;
     }
     String tenantCode = internal ? tenantCodeFromInternalPath(request) : tenantCodeFromPreLoginPath(request);
+    // Public pre-login routes carry the tenant in the URL but must still read the master
+    // registry (tenant branding, reset tokens), so the context stays unbound here. AuthService
+    // binds it explicitly around the statements that touch the tenant database.
+    boolean preLoginRoute = !internal && tenantCode != null;
     if (Boolean.TRUE.equals(request.getAttribute("sflow.internal.tenant-not-found"))) {
       writeNotFound(response);
       return;
@@ -69,7 +73,7 @@ public class TenantFilter extends OncePerRequestFilter {
     // Platform metadata endpoints address a tenant in the URL but must query the
     // master database. Binding TenantContext here would route JdbcTemplate to the
     // tenant database before the controller can read public.tenants.
-    boolean bindTenantContext = !internal || isInternalUserCall(request);
+    boolean bindTenantContext = (!internal || isInternalUserCall(request)) && !preLoginRoute;
     if (tenantCode != null && bindTenantContext) {
       try {
         TenantContext.set(tenantCode);

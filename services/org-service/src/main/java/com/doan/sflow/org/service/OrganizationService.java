@@ -995,7 +995,8 @@ public class OrganizationService {
     result.put("connection", tenantConnectionInfo(code));
     result.put("subscriptions", tenantSubscriptions(actor, id));
     result.put("invoices", tenantInvoiceBriefs(id));
-    result.put("usage", tenantUsageApi(actor, id, java.time.YearMonth.now().toString()));
+    result.put("usage", tenantUsageApi(actor, id,
+        java.time.YearMonth.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toString()));
     result.put("dataSummary", tenantDataSummary(code));
     return result;
   }
@@ -1102,23 +1103,39 @@ public class OrganizationService {
     try {
       if (!tenantSchemaExists(tenantCode)) return result;
       TenantContext.set(tenantCode);
-      result.put("userCount", jdbc.queryForObject("select count(*) from users", Long.class));
-      result.put("ticketCount", jdbc.queryForObject("select count(*) from tickets", Long.class));
-      try {
-        result.put("documentCount", jdbc.queryForObject("select count(*) from knowledge_documents", Long.class));
-      } catch (Exception ignored) {
-        result.put("documentCount", 0L);
-      }
+      // The tenant schema is migrated piecewise, and the RAG tables only exist after
+      // rag-service has run its own lazy migrations, so every count is guarded.
+      if (tenantTableExists("users"))
+        result.put("userCount", jdbc.queryForObject("select count(*) from users", Long.class));
+      if (tenantTableExists("tickets"))
+        result.put("ticketCount", jdbc.queryForObject("select count(*) from tickets", Long.class));
+      if (tenantTableExists("knowledge_documents"))
+        result.put(
+            "documentCount",
+            jdbc.queryForObject("select count(*) from knowledge_documents", Long.class));
       return result;
     } finally {
       if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
     }
   }
 
+  /** Whether the table exists in the database the current TenantContext routes to. */
+  private boolean tenantTableExists(String table) {
+    return Boolean.TRUE.equals(
+        jdbc.queryForObject(
+            "select exists(select 1 from information_schema.tables"
+                + " where table_schema=current_schema() and lower(table_name)=lower(?))",
+            Boolean.class,
+            table));
+  }
+
   private boolean tenantSchemaExists(String tenantCode) {
     if (databasePerTenant) {
+      // A tenant row can exist while provisioning is still running; only a row with a
+      // provisioned database can be addressed through the tenant datasource.
       return Boolean.TRUE.equals(jdbc.queryForObject(
-          "select exists(select 1 from public.tenants where code=? and status in ('ACTIVE','PROVISIONING','SUSPENDED','EXPIRED'))",
+          "select exists(select 1 from public.tenants where code=? and status in ('ACTIVE','PROVISIONING','SUSPENDED','EXPIRED')"
+              + " and db_name is not null and db_user is not null and db_password_encrypted is not null)",
           Boolean.class, tenantCode));
     }
     return Boolean.TRUE.equals(jdbc.queryForObject(
@@ -1290,13 +1307,19 @@ public class OrganizationService {
     try {
       TenantContext.set(code);
       Map<String, Object> usage = new LinkedHashMap<>();
-      usage.put("users", jdbc.queryForObject("select count(*) from users", Long.class));
-      usage.put("departments", jdbc.queryForObject("select count(*) from departments", Long.class));
-      usage.put("forms", jdbc.queryForObject("select count(*) from form_templates", Long.class));
-      usage.put("tickets", jdbc.queryForObject("select count(*) from tickets", Long.class));
+      // A tenant mid-provisioning may not have every table yet; report what exists.
+      usage.put("users", tenantTableExists("users")
+          ? jdbc.queryForObject("select count(*) from users", Long.class) : 0L);
+      usage.put("departments", tenantTableExists("departments")
+          ? jdbc.queryForObject("select count(*) from departments", Long.class) : 0L);
+      usage.put("forms", tenantTableExists("form_templates")
+          ? jdbc.queryForObject("select count(*) from form_templates", Long.class) : 0L);
+      usage.put("tickets", tenantTableExists("tickets")
+          ? jdbc.queryForObject("select count(*) from tickets", Long.class) : 0L);
       usage.put("tenantId", id);
       usage.put("tenantCode", code);
-      usage.put("period", java.time.YearMonth.now().toString());
+      usage.put("period",
+          java.time.YearMonth.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toString());
       return usage;
     } finally {
       TenantContext.clear();
@@ -1309,39 +1332,56 @@ public class OrganizationService {
     java.time.YearMonth month;
     try {
       month = requestedMonth == null || requestedMonth.isBlank()
-          ? java.time.YearMonth.now() : java.time.YearMonth.parse(requestedMonth);
+          ? java.time.YearMonth.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"))
+          : java.time.YearMonth.parse(requestedMonth);
     } catch (java.time.format.DateTimeParseException ex) {
       throw error("MSG-58", "Tháng thống kê không hợp lệ", HttpStatus.BAD_REQUEST);
     }
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("periodMonth", month.toString());
-    if (!tenantSchemaExists(Objects.toString(tenant.get("code")))) {
+    String code = Objects.toString(tenant.get("code"));
+    if (!tenantSchemaExists(code)) {
       result.put("updatedAt", null);
       result.put("metrics", null);
       return result;
     }
+    // packageById and the AI/chunk counters read the master registry, so they must run before the
+    // tenant context is bound. The counters are the ones rag-service checks when it reserves AI
+    // calls (public.tenant_usages), so the platform panel and the assistant agree on usage.
+    Map<String, Object> packageInfo = packageById(((Number) tenant.get("package_id")).longValue());
+    List<Map<String, Object>> platformUsage = jdbc.queryForList(
+        "select ai_call_count,knowledge_chunk_count from public.tenant_usages"
+            + " where tenant_id=? and usage_month=?",
+        id, month.atDay(1));
+    long aiCallsUsed = platformUsage.isEmpty()
+        ? 0L : ((Number) platformUsage.getFirst().get("ai_call_count")).longValue();
+    long chunksUsed = platformUsage.isEmpty()
+        ? 0L : ((Number) platformUsage.getFirst().get("knowledge_chunk_count")).longValue();
 
     String previous = TenantContext.current();
     try {
-      TenantContext.set(Objects.toString(tenant.get("code")));
-      java.sql.Timestamp from = java.sql.Timestamp.valueOf(month.atDay(1).atStartOfDay());
-      java.sql.Timestamp to = java.sql.Timestamp.valueOf(month.plusMonths(1).atDay(1).atStartOfDay());
+      TenantContext.set(code);
+      java.time.ZoneId zone = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
+      java.sql.Timestamp from =
+          java.sql.Timestamp.from(month.atDay(1).atStartOfDay(zone).toInstant());
+      java.sql.Timestamp to =
+          java.sql.Timestamp.from(month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant());
       Map<String, Number> used = new LinkedHashMap<>();
       used.put("maxUsers", jdbc.queryForObject(
           "select count(*) from users where status<>'ANONYMIZED'", Long.class));
       used.put("maxDepartments", jdbc.queryForObject("select count(*) from departments", Long.class));
-      used.put("storageLimitGb", jdbc.queryForObject(
-          "select coalesce(sum(file_size),0)::double precision/1073741824 from knowledge_documents",
-          Double.class));
+      // RAG owns its tables and creates them lazily; a tenant without knowledge data has none.
+      used.put("storageLimitGb", tenantTableExists("knowledge_files")
+          ? jdbc.queryForObject(
+              "select coalesce(sum(file_size),0)::double precision/1073741824 from knowledge_files",
+              Double.class)
+          : 0.0);
       used.put("maxFormTemplates", jdbc.queryForObject("select count(*) from form_templates", Long.class));
       used.put("maxTicketsPerMonth", jdbc.queryForObject(
           "select count(*) from tickets where created_at>=? and created_at<?", Long.class, from, to));
-      used.put("maxAiCallsPerMonth", jdbc.queryForObject(
-          "select count(*) from chat_messages where role='USER' and created_at>=? and created_at<?",
-          Long.class, from, to));
-      used.put("maxKnowledgeChunks", jdbc.queryForObject("select count(*) from knowledge_chunks", Long.class));
+      used.put("maxAiCallsPerMonth", aiCallsUsed);
+      used.put("maxKnowledgeChunks", chunksUsed);
 
-      Map<String, Object> packageInfo = packageById(((Number) tenant.get("package_id")).longValue());
       Map<String, Object> metrics = new LinkedHashMap<>();
       for (String key : List.of("maxUsers", "maxDepartments", "storageLimitGb", "maxFormTemplates",
           "maxTicketsPerMonth", "maxAiCallsPerMonth", "maxKnowledgeChunks")) {
@@ -1492,16 +1532,20 @@ public class OrganizationService {
           "select count(*) from users where status<>'ANONYMIZED'", Long.class));
       quotas.put("maxDepartments", jdbc.queryForObject(
           "select count(*) from departments", Long.class));
-      quotas.put("storageLimitGb", jdbc.queryForObject(
-          "select coalesce(sum(file_size),0)::double precision/1073741824 from knowledge_documents",
-          Double.class));
+      quotas.put("storageLimitGb", tenantTableExists("knowledge_files")
+          ? jdbc.queryForObject(
+              "select coalesce(sum(file_size),0)::double precision/1073741824 from knowledge_files",
+              Double.class)
+          : 0.0);
       quotas.put("maxFormTemplates", jdbc.queryForObject(
           "select count(*) from form_templates", Long.class));
+      java.time.ZoneId zone = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
+      java.time.YearMonth currentMonth = java.time.YearMonth.now(zone);
       quotas.put("maxTicketsPerMonth", jdbc.queryForObject(
           "select count(*) from tickets where created_at>=? and created_at<?",
           Long.class,
-          java.sql.Timestamp.valueOf(java.time.YearMonth.now().atDay(1).atStartOfDay()),
-          java.sql.Timestamp.valueOf(java.time.YearMonth.now().plusMonths(1).atDay(1).atStartOfDay())));
+          java.sql.Timestamp.from(currentMonth.atDay(1).atStartOfDay(zone).toInstant()),
+          java.sql.Timestamp.from(currentMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant())));
     } finally {
       if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
     }

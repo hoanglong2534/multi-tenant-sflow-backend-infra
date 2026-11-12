@@ -15,7 +15,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * Đọc thông số CSDL riêng của từng tenant từ Master `public.tenants.db_*`
  * và giải mã mật khẩu bằng khoá chung `SFLOW_APP_AES_KEY_BASE64`
  * (hợp đồng rag-service §2.2, §5.1.1, §7). Tenant chưa được cấp datasource
- * (các cột `db_*` rỗng) trả `null` để bộ định tuyến quay về bể chung.
+ * (các cột `db_*` rỗng) trả `null`; bộ định tuyến coi đó là lỗi provisioning
+ * thay vì đọc nhầm CSDL master.
  */
 @Configuration
 @ConditionalOnProperty(prefix = "sflow.tenancy", name = "database-per-tenant", havingValue = "true")

@@ -51,6 +51,7 @@ management:
 
 sflow:
   security:
+    app-aes-key-base64: ${SFLOW_APP_AES_KEY_BASE64:}
     jwt-secret-base64: ${SFLOW_JWT_SECRET_BASE64:}
     internal-token: ${SFLOW_INTERNAL_TOKEN:}
   tenancy:

@@ -40,6 +40,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -62,6 +63,20 @@ import tools.jackson.databind.ObjectMapper;
 @Slf4j
 public class OrganizationService {
   private static final String LATEST_TENANT_SCHEMA_VERSION = "12";
+  /** Cột sắp xếp danh sách nhân viên nhận được — khoá là tên trường trên giao diện (EP-05-22). */
+  private static final Map<String, String> USER_SORT_COLUMNS =
+      Map.ofEntries(
+          Map.entry("id", "u.id"),
+          Map.entry("username", "u.username"),
+          Map.entry("fullName", "u.full_name"),
+          Map.entry("email", "u.email"),
+          Map.entry("createdAt", "u.created_at"),
+          Map.entry("lastLoginAt", "u.last_login_at"),
+          Map.entry("status", "u.status"),
+          Map.entry("department", "d.name"),
+          Map.entry("position", "p.name"));
+  /** Ba trạng thái tài khoản hợp lệ của bộ lọc (EP-05-22). */
+  private static final List<String> USER_STATUSES = List.of("ACTIVE", "LOCKED", "ANONYMIZED");
   private final JdbcTemplate jdbc;
   private final DataSource dataSource;
   private final DataSource tenantPool;
@@ -5034,63 +5049,160 @@ public class OrganizationService {
     jdbc.update("delete from roles where id=?", id);
   }
 
+  /**
+   * Một trang danh sách nhân viên theo hợp đồng EP-05-22: mỗi dòng mang `department`, `position` và `roles` dạng khối
+   * lồng đúng kiểu `UserRow` của giao diện, không phải mã phẳng. Bộ lọc đơn vị gồm cả đơn vị con; bỏ trống `status`
+   * nghĩa là chỉ lấy người đang hoạt động.
+   */
   public Map<String, Object> pagedUsers(
-      int page, int size, String status, Long departmentId, String q, String sort) {
+      int page,
+      int size,
+      List<String> statuses,
+      List<Long> departmentIds,
+      List<Long> positionIds,
+      List<Long> roleIds,
+      String q,
+      String sort) {
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String[] pieces = sort == null ? new String[] {"createdAt", "desc"} : sort.split(",", -1);
-    String field = pieces[0], direction = pieces.length > 1 ? pieces[1] : "asc";
-    Map<String, String> allowed =
-        Map.of(
-            "id",
-            "u.id",
-            "username",
-            "u.username",
-            "fullName",
-            "u.full_name",
-            "createdAt",
-            "u.created_at");
-    String col = allowed.get(field);
-    if (col == null) throw error("MSG-58", "Trường sắp xếp không hợp lệ", HttpStatus.BAD_REQUEST);
-    String where =
-        " where (?::text is null or u.status=?) and (?::bigint is null or u.department_id=?) and (?::text is null or"
-            + " lower(u.username) like lower(?) or lower(u.full_name) like lower(?) or"
-            + " lower(coalesce(u.email,'')) like lower(?))";
-    String like = q == null ? null : "%" + q.trim() + "%";
-    List<Map<String, Object>> data =
+    String field = pieces[0];
+    String direction = (pieces.length > 1 ? pieces[1] : "asc").toLowerCase(Locale.ROOT);
+    String col = USER_SORT_COLUMNS.get(field);
+    if (col == null || !("asc".equals(direction) || "desc".equals(direction)))
+      throw error("MSG-58", "Trường sắp xếp không hợp lệ", HttpStatus.BAD_REQUEST);
+    List<String> statusList =
+        statuses == null
+            ? List.of()
+            : statuses.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(value -> !value.isEmpty())
+                .toList();
+    if (statusList.isEmpty()) statusList = List.of("ACTIVE");
+    for (String status : statusList)
+      if (!USER_STATUSES.contains(status))
+        throw error("MSG-58", "status không hợp lệ", HttpStatus.BAD_REQUEST);
+
+    String statusArray = sqlArray(statusList);
+    String departmentArray = sqlArray(departmentIds);
+    String positionArray = sqlArray(positionIds);
+    String roleArray = sqlArray(roleIds);
+    String like = q == null || q.isBlank() ? null : "%" + q.trim() + "%";
+    String cte =
+        "with recursive dept_tree as (select id from departments where id = any(?::bigint[]) union"
+            + " select child.id from departments child join dept_tree parent on child.parent_id = parent.id)";
+    String fromWhere =
+        " from users u left join departments d on d.id = u.department_id"
+            + " left join positions p on p.id = u.position_id"
+            + " where u.status = any(?::text[])"
+            + " and (?::bigint[] is null or u.department_id in (select id from dept_tree))"
+            + " and (?::bigint[] is null or u.position_id = any(?::bigint[]))"
+            + " and (?::bigint[] is null or u.id in (select ur.user_id from user_roles ur where"
+            + " ur.role_id = any(?::bigint[]) union select holder.id from users holder join position_roles pr"
+            + " on pr.position_id = holder.position_id where pr.role_id = any(?::bigint[])))"
+            + " and (?::text is null or lower(u.username) like lower(?)"
+            + " or lower(u.full_name) like lower(?) or lower(coalesce(u.email,'')) like lower(?))";
+    List<Object> args = new ArrayList<>();
+    args.add(departmentArray);
+    args.add(statusArray);
+    args.add(departmentArray);
+    args.add(positionArray);
+    args.add(positionArray);
+    args.add(roleArray);
+    args.add(roleArray);
+    args.add(roleArray);
+    args.add(like);
+    args.add(like);
+    args.add(like);
+    args.add(like);
+    List<Map<String, Object>> rows =
         jdbc.queryForList(
-            "select u.id,u.username,u.full_name as \"fullName\",u.email,u.avatar_url as"
+            cte
+                + " select u.id,u.username,u.full_name as \"fullName\",u.email,u.avatar_url as"
                 + " \"avatarUrl\",u.status,u.locked_until as \"lockedUntil\",u.last_login_at as"
-                + " \"lastLoginAt\",u.department_id as \"departmentId\",u.position_id as"
-                + " \"positionId\" from users u"
-                + where
+                + " \"lastLoginAt\",u.created_at as \"createdAt\",u.department_id as \"departmentId\","
+                + "u.position_id as \"positionId\",d.name as \"deptName\",(d.manager_user_id = u.id) as"
+                + " \"isManager\",p.name as \"positionName\",p.rank_level as \"positionRankLevel\""
+                + fromWhere
                 + " order by "
                 + col
                 + " "
-                + ("desc".equalsIgnoreCase(direction) ? "desc" : "asc")
+                + direction
+                + ",u.id "
+                + direction
                 + " limit ? offset ?",
-            status,
-            status,
-            departmentId,
-            departmentId,
-            q,
-            like,
-            like,
-            like,
-            size,
-            page * size);
+            appendArgs(args, size, page * size));
     Long total =
         jdbc.queryForObject(
-            "select count(*) from users u" + where,
-            Long.class,
-            status,
-            status,
-            departmentId,
-            departmentId,
-            q,
-            like,
-            like,
-            like);
+            cte + " select count(*)" + fromWhere, Long.class, args.toArray());
+
+    Map<Long, List<Map<String, Object>>> rolesByUser = new HashMap<>();
+    List<Long> ids =
+        rows.stream().map(row -> ((Number) row.get("id")).longValue()).toList();
+    if (!ids.isEmpty()) {
+      String idArray = sqlArray(ids);
+      jdbc.query(
+          "select x.user_id as \"userId\",x.role_id as \"roleId\",x.role_name as \"roleName\" from (select"
+              + " ur.user_id,r.id as role_id,r.name as role_name from user_roles ur join roles r on r.id = ur.role_id"
+              + " where ur.user_id = any(?::bigint[]) union select u.id,r.id,r.name from users u join"
+              + " position_roles pr on pr.position_id = u.position_id join roles r on r.id = pr.role_id where"
+              + " u.id = any(?::bigint[])) x order by x.role_name,x.role_id",
+          (RowCallbackHandler)
+              rs ->
+                  rolesByUser
+                      .computeIfAbsent(rs.getLong("userId"), key -> new ArrayList<>())
+                      .add(
+                          Map.of(
+                              "id", rs.getLong("roleId"),
+                              "roleName", rs.getString("roleName"))),
+          idArray,
+          idArray);
+    }
+
+    List<Map<String, Object>> data = new ArrayList<>(rows.size());
+    for (Map<String, Object> row : rows) {
+      long id = ((Number) row.get("id")).longValue();
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("id", id);
+      item.put("username", row.get("username"));
+      item.put("fullName", row.get("fullName"));
+      item.put("email", row.get("email"));
+      item.put("avatarUrl", row.get("avatarUrl"));
+      Object departmentId = row.get("departmentId");
+      item.put("departmentId", departmentId);
+      item.put(
+          "department",
+          departmentId == null
+              ? null
+              : Map.of(
+                  "id",
+                  ((Number) departmentId).longValue(),
+                  "deptName",
+                  Objects.toString(row.get("deptName"), ""),
+                  "isManager",
+                  Boolean.TRUE.equals(row.get("isManager"))));
+      Object positionId = row.get("positionId");
+      Object rankLevel = row.get("positionRankLevel");
+      item.put("positionId", positionId);
+      item.put(
+          "position",
+          positionId == null
+              ? null
+              : Map.of(
+                  "id",
+                  ((Number) positionId).longValue(),
+                  "positionName",
+                  Objects.toString(row.get("positionName"), ""),
+                  "rankLevel",
+                  rankLevel == null ? 0 : ((Number) rankLevel).intValue()));
+      item.put("roles", rolesByUser.getOrDefault(id, List.of()));
+      item.put("status", row.get("status"));
+      item.put("lockedUntil", row.get("lockedUntil"));
+      item.put("lastLoginAt", row.get("lastLoginAt"));
+      item.put("createdAt", row.get("createdAt"));
+      data.add(item);
+    }
     return Map.of(
         "data",
         data,
@@ -5104,19 +5216,51 @@ public class OrganizationService {
             .build());
   }
 
+  /** Nối thêm tham số vào bản sao danh sách tham số truy vấn. */
+  private static Object[] appendArgs(List<Object> args, Object... extra) {
+    List<Object> all = new ArrayList<>(args);
+    all.addAll(Arrays.asList(extra));
+    return all.toArray();
+  }
+
+  /** Dựng literal mảng PostgreSQL cho tham số `?::bigint[]` hoặc `?::text[]`; `null` khi danh sách rỗng. */
+  private static String sqlArray(Collection<?> values) {
+    if (values == null || values.isEmpty()) return null;
+    return "{" + String.join(",", values.stream().map(String::valueOf).toList()) + "}";
+  }
+
+  /** Tên hiển thị của một khối lồng (đơn vị, chức danh) trong tệp xuất; rỗng khi chưa gán. */
+  private static String cellName(Object block, String key) {
+    return block instanceof Map<?, ?> map ? Objects.toString(map.get(key), "") : "";
+  }
+
+  /** Đọc danh sách mã số từ một tham số lọc, bỏ giá trị sai; rỗng khi không lọc. */
+  private List<Long> idList(String raw) {
+    if (raw == null || raw.isBlank()) return List.of();
+    List<Long> ids = new ArrayList<>();
+    for (String piece : raw.split(",")) {
+      String value = piece.trim();
+      if (value.isEmpty()) continue;
+      try {
+        ids.add(Long.valueOf(value));
+      } catch (NumberFormatException ex) {
+        throw error("MSG-58", "Mã lọc không hợp lệ", HttpStatus.BAD_REQUEST);
+      }
+    }
+    return ids;
+  }
+
   public List<Map<String, Object>> usersForExport(long actor, Map<String, String> filters) {
     if (!hasPermission(actor, "USER_VIEW"))
       throw error("MSG-30", "Thiếu quyền USER_VIEW", HttpStatus.FORBIDDEN);
     String status = filters.get("status"), q = filters.get("q");
-    Long department = null;
-    if (filters.get("departmentId") != null)
-      try {
-        department = Long.valueOf(filters.get("departmentId"));
-      } catch (NumberFormatException ex) {
-        throw error("MSG-58", "departmentId không hợp lệ", HttpStatus.BAD_REQUEST);
-      }
+    List<String> statuses = status == null || status.isBlank() ? null : List.of(status);
+    List<Long> department = idList(filters.get("departmentId"));
+    List<Long> position = idList(filters.get("positionId"));
+    List<Long> role = idList(filters.get("roleId"));
     String sort = filters.getOrDefault("sort", "createdAt,desc");
-    Map<String, Object> first = pagedUsers(0, 100, status, department, q, sort);
+    Map<String, Object> first =
+        pagedUsers(0, 100, statuses, department, position, role, q, sort);
     int pages = ((PageMeta) first.get("meta")).getTotalPages();
     List<Map<String, Object>> result =
         new ArrayList<>((List<Map<String, Object>>) first.get("data"));
@@ -5124,7 +5268,8 @@ public class OrganizationService {
       throw error("MSG-58", "Xuất dữ liệu tối đa 20.000 nhân viên mỗi lần", HttpStatus.BAD_REQUEST);
     for (int p = 1; p < pages; p++)
       result.addAll(
-          (List<Map<String, Object>>) pagedUsers(p, 100, status, department, q, sort).get("data"));
+          (List<Map<String, Object>>)
+              pagedUsers(p, 100, statuses, department, position, role, q, sort).get("data"));
     audit(actor, "USER_EXPORT_DATA", actor, Map.of("rowCount", result.size(), "filters", filters));
     return result;
   }
@@ -5142,8 +5287,8 @@ public class OrganizationService {
             "status:Trạng thái",
             "lockedUntil:Khoá đến",
             "lastLoginAt:Đăng nhập cuối",
-            "departmentId:Mã đơn vị",
-            "positionId:Mã chức danh"));
+            "department:Đơn vị",
+            "position:Chức danh"));
     for (Map<String, Object> r : rows)
       table.add(
           List.of(
@@ -5155,8 +5300,8 @@ public class OrganizationService {
               r.get("status"),
               Objects.toString(r.get("lockedUntil"), ""),
               Objects.toString(r.get("lastLoginAt"), ""),
-              Objects.toString(r.get("departmentId"), ""),
-              Objects.toString(r.get("positionId"), "")));
+              cellName(r.get("department"), "deptName"),
+              cellName(r.get("position"), "positionName")));
     return XlsxWorkbookWriter.write(Map.of("Nhân viên", table));
   }
 

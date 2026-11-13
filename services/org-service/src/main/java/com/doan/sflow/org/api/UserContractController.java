@@ -34,15 +34,25 @@ public class UserContractController {
   public ApiResponse<List<Map<String, Object>>> users(
       @RequestParam(defaultValue = "0") int page,
       @RequestParam(defaultValue = "20") int size,
-      @RequestParam(required = false) String status,
-      @RequestParam(required = false) Long departmentId,
+      @RequestParam(required = false) List<String> status,
+      @RequestParam(required = false) List<Long> departmentId,
+      @RequestParam(required = false) List<Long> positionId,
+      @RequestParam(required = false) List<Long> roleId,
       @RequestParam(required = false) String q,
       @RequestParam(defaultValue = "createdAt,desc") String sort) {
     String[] parts = sort.split(",", -1);
     if (parts.length != 2 || !(parts[1].equals("asc") || parts[1].equals("desc")))
       throw new BusinessException("MSG-58", "Tham số sort không hợp lệ", HttpStatus.BAD_REQUEST);
     Map<String, Object> result =
-        service.pagedUsers(page, size, status, departmentId, q, parts[0] + "," + parts[1]);
+        service.pagedUsers(
+            page,
+            size,
+            status,
+            departmentId,
+            positionId,
+            roleId,
+            q,
+            parts[0] + "," + parts[1]);
     return ApiResponse.ok(
         (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }

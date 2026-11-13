@@ -80,6 +80,8 @@ public class OrganizationService {
   private final JdbcTemplate jdbc;
   private final DataSource dataSource;
   private final DataSource tenantPool;
+  /** Kết nối thẳng MASTER DB — dùng cho bảng nền tảng (`public.tenants`) và hàng đợi thư, không đi qua định tuyến tenant. */
+  private final JdbcTemplate masterJdbc;
   private final ObjectMapper objectMapper;
   private final ObjectProvider<TenantSchemaMigrationRunner> tenantSchemaMigrationRunnerProvider;
   private final SchemaUpgradeWorker schemaUpgradeWorker;
@@ -150,6 +152,7 @@ public class OrganizationService {
     this.jdbc = jdbc;
     this.dataSource = dataSource;
     this.tenantPool = tenantPool;
+    this.masterJdbc = new JdbcTemplate(tenantPool);
     this.objectMapper = objectMapper;
     this.tenantSchemaMigrationRunnerProvider = tenantSchemaMigrationRunnerProvider;
     this.credentialMailOutbox = credentialMailOutbox;
@@ -5305,21 +5308,117 @@ public class OrganizationService {
     return XlsxWorkbookWriter.write(Map.of("Nhân viên", table));
   }
 
+  /** Hồ sơ đầy đủ một nhân viên theo hợp đồng EP-05-24: khối lồng `department`, `position`, `roles`, quyền hiệu lực, đơn vị đang làm trưởng và thống kê đơn từ. */
   public Map<String, Object> user(long id) {
-    return one(
-        "select id,username,full_name as \"fullName\",email,phone,gender,birth_date as"
-            + " \"birthDate\",avatar_url as \"avatarUrl\",language,department_id as"
-            + " \"departmentId\",position_id as \"positionId\",manager_id as"
-            + " \"managerId\",status,must_change_password as"
-            + " \"mustChangePassword\",privacy_notice_ack as \"privacyNoticeAck\",last_login_at as"
-            + " \"lastLoginAt\",created_at as \"createdAt\",updated_at as \"updatedAt\" from users"
-            + " where id=?",
-        id);
+    List<Map<String, Object>> rows =
+        jdbc.queryForList(
+            "select u.id,u.username,u.full_name as \"fullName\",u.email,u.phone,u.gender,"
+                + "u.birth_date as \"dob\",u.avatar_url as \"avatarUrl\",u.language,"
+                + "u.department_id as \"departmentId\",u.position_id as \"positionId\",u.status,"
+                + "u.must_change_password as \"mustChangePassword\",u.locked_until as \"lockedUntil\","
+                + "u.last_login_at as \"lastLoginAt\",u.created_at as \"createdAt\","
+                + "u.updated_at as \"updatedAt\",d.name as \"deptName\","
+                + "p.name as \"positionName\",p.rank_level as \"positionRankLevel\""
+                + " from users u left join departments d on d.id = u.department_id"
+                + " left join positions p on p.id = u.position_id where u.id=?",
+            id);
+    if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy người dùng", HttpStatus.NOT_FOUND);
+    Map<String, Object> row = rows.getFirst();
+    Map<String, Object> result = new LinkedHashMap<>(row);
+    Object departmentId = row.get("departmentId");
+    result.put(
+        "department",
+        departmentId == null
+            ? null
+            : Map.of("id", ((Number) departmentId).longValue(), "deptName", Objects.toString(row.get("deptName"), "")));
+    Object positionId = row.get("positionId");
+    Object rankLevel = row.get("positionRankLevel");
+    result.put(
+        "position",
+        positionId == null
+            ? null
+            : Map.of(
+                "id",
+                ((Number) positionId).longValue(),
+                "positionName",
+                Objects.toString(row.get("positionName"), ""),
+                "rankLevel",
+                rankLevel == null ? 0 : ((Number) rankLevel).intValue()));
+    result.put("roles", rolesOfUser(id));
+    result.put("effectivePermissions", effectivePermissionsOf(id));
+    result.put("managedDepartments", managedDepartmentsOf(id));
+    result.put("ticketStats", ticketStatsOf(id));
+    return result;
   }
 
+  /** Vai trò đang giữ: gán trực tiếp qua `user_roles` và kế thừa qua chức danh (`position_roles`). */
+  private List<Map<String, Object>> rolesOfUser(long userId) {
+    return jdbc.queryForList(
+        "select r.id,r.name as \"roleName\" from (select ur.role_id from user_roles ur where ur.user_id=?"
+            + " union select pr.role_id from position_roles pr join users u on u.position_id = pr.position_id"
+            + " where u.id=?) ids join roles r on r.id = ids.role_id order by r.id",
+        userId,
+        userId);
+  }
+
+  /** Quyền hiệu lực: hợp các tập quyền của mọi vai trò đang giữ, bỏ trùng. */
+  private List<String> effectivePermissionsOf(long userId) {
+    return jdbc.queryForList(
+        "select distinct rp.permission_code from role_permissions rp where rp.role_id in ("
+            + "select role_id from user_roles where user_id=? union "
+            + "select pr.role_id from position_roles pr join users u on u.position_id = pr.position_id where u.id=?)"
+            + " order by rp.permission_code",
+        String.class,
+        userId,
+        userId);
+  }
+
+  /** Các đơn vị người này đang làm trưởng, kèm số nhân viên đang hoạt động trực thuộc. */
+  private List<Map<String, Object>> managedDepartmentsOf(long userId) {
+    return jdbc.queryForList(
+        "select d.id,d.name as \"deptName\","
+            + "(select count(*) from users m where m.department_id = d.id"
+            + " and m.status not in ('INACTIVE','ANONYMIZED')) as \"memberCount\""
+            + " from departments d where d.manager_user_id = ? order by d.id",
+        userId);
+  }
+
+  /** Thống kê đơn từ của một người: đã gửi, đã xử lý, đang giữ chưa xong. */
+  private Map<String, Object> ticketStatsOf(long userId) {
+    Integer submitted =
+        jdbc.queryForObject(
+            "select count(*) from tickets where submitter_id=? and status <> 'DRAFT'", Integer.class, userId);
+    Integer processed =
+        jdbc.queryForObject(
+            "select count(*) from ticket_steps where assignee_user_id=?"
+                + " and status in ('DONE','COMPLETED','FORWARDED','SKIPPED')",
+            Integer.class,
+            userId);
+    Integer pending =
+        jdbc.queryForObject(
+            "select count(*) from ticket_steps where assignee_user_id=?"
+                + " and status in ('PENDING','IN_PROGRESS')",
+            Integer.class,
+            userId);
+    return Map.of(
+        "submitted", submitted == null ? 0 : submitted,
+        "processed", processed == null ? 0 : processed,
+        "pending", pending == null ? 0 : pending);
+  }
+
+  /** Tạo tài khoản nhân viên (EP-05-25): kiểm trùng MSG-61, sinh mật khẩu tạm và xếp MAIL-07 vào hàng đợi; trả `{id, username, mailSent}`. */
   @Transactional
   public Map<String, Object> createUser(Map<String, Object> req) {
     String username = required(req, "username"), fullName = required(req, "fullName");
+    String email = Objects.toString(req.get("email"), "").trim();
+    if (!username.matches("[A-Za-z0-9._-]{3,50}"))
+      throw error("MSG-58", "Tên đăng nhập 3–50 ký tự: chữ, số, chấm, gạch dưới, gạch ngang", HttpStatus.BAD_REQUEST);
+    if (email.isBlank() || !email.matches("(?i)^[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,255}\\.[A-Z]{2,}$"))
+      throw error("MSG-58", "Thư điện tử không hợp lệ", HttpStatus.BAD_REQUEST);
+    if (existingUsers("lower(username)=lower(?)", username) > 0)
+      throw error("MSG-61", "Tên đăng nhập đã được dùng: " + username, HttpStatus.BAD_REQUEST);
+    if (existingUsers("lower(email)=lower(?)", email) > 0)
+      throw error("MSG-61", "Thư điện tử đã được dùng: " + email, HttpStatus.BAD_REQUEST);
     String initial = UUID.randomUUID().toString() + "!A1";
     KeyHolder k = new GeneratedKeyHolder();
     jdbc.update(
@@ -5327,38 +5426,102 @@ public class OrganizationService {
           var p =
               c.prepareStatement(
                   "insert into"
-                      + " users(username,password_hash,full_name,email,phone,department_id,position_id,manager_id,status,must_change_password)"
-                      + " values(?,?,?,?,?,?,?,?, 'ACTIVE',true)",
+                      + " users(username,password_hash,full_name,email,phone,gender,birth_date,language,"
+                      + "department_id,position_id,manager_id,status,must_change_password)"
+                      + " values(?,?,?,?,?,?,?,?,?,?,?,'ACTIVE',?)",
                   new String[] {"id"});
           p.setString(1, username);
           p.setString(2, passwordEncoder.encode(initial));
           p.setString(3, fullName);
-          p.setString(4, (String) req.get("email"));
+          p.setString(4, email);
           p.setString(5, (String) req.get("phone"));
-          setLong(p, 6, number(req.get("departmentId")));
-          setLong(p, 7, number(req.get("positionId")));
-          setLong(p, 8, number(req.get("managerId")));
+          p.setString(6, (String) req.get("gender"));
+          Object dob = req.get("dob");
+          p.setDate(7, dob == null || dob.toString().isBlank() ? null : java.sql.Date.valueOf(dob.toString()));
+          p.setString(8, Objects.toString(req.getOrDefault("language", "vi"), "vi"));
+          setLong(p, 9, number(req.get("departmentId")));
+          setLong(p, 10, number(req.get("positionId")));
+          setLong(p, 11, number(req.get("managerId")));
+          p.setBoolean(12, Boolean.TRUE.equals(req.getOrDefault("mustChangePassword", true)));
           return p;
         },
         k);
-    return user(Objects.requireNonNull(k.getKey()).longValue());
+    long id = Objects.requireNonNull(k.getKey()).longValue();
+    boolean mailSent = enqueueAccountMail(id, username, fullName, email, initial);
+    try {
+      audit(currentActor(), "USER_CREATE", id, Map.of("username", username, "fullName", fullName, "mailSent", mailSent));
+    } catch (Exception ignored) {
+      // Nhật ký không được chặn việc tạo tài khoản
+    }
+    return Map.of("id", id, "username", username, "mailSent", mailSent);
+  }
+
+  private int existingUsers(String condition, Object value) {
+    Integer n =
+        jdbc.queryForObject(
+            "select count(*) from users where " + condition + " and status<>'ANONYMIZED'",
+            Integer.class,
+            value);
+    return n == null ? 0 : n;
+  }
+
+  /**
+   * Xếp thư thông tin tài khoản (MAIL-07) vào hàng đợi trên MASTER DB.
+   *
+   * @return `false` khi dịch vụ thư chưa bật hoặc xếp hàng lỗi — tài khoản vẫn được tạo, giao diện hiện dải báo và
+   *     cho gửi lại qua EP-05-29.
+   */
+  private boolean enqueueAccountMail(long userId, String username, String fullName, String email, String password) {
+    String tenantCode = TenantContext.current();
+    if (tenantCode == null || email.isBlank()) return false;
+    String tenantName;
+    try {
+      tenantName =
+          masterJdbc.queryForObject(
+              "select display_name from public.tenants where code=?", String.class, tenantCode);
+    } catch (Exception ex) {
+      tenantName = tenantCode;
+    }
+    try {
+      return credentialMailOutbox.enqueueUserCredentials(
+          email, fullName, tenantName == null ? tenantCode : tenantName, tenantCode, username, password);
+    } catch (Exception ex) {
+      return false;
+    }
+  }
+
+  /** Khoá người dùng hiện hành từ JWT; dùng cho ghi nhật ký và kiểm quyền ở các thao tác tài khoản. */
+  private long currentActor() {
+    var authentication =
+        org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+    if (authentication
+        instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken token) {
+      return Long.parseLong(token.getToken().getSubject());
+    }
+    throw error("MSG-16", "Cần đăng nhập", HttpStatus.UNAUTHORIZED);
   }
 
   @Transactional
   public Map<String, Object> updateUser(long id, Map<String, Object> req) {
     Map<String, Object> old = user(id);
+    // Giao diện gửi `dob`; nhận thêm `birthDate` để tương thích klient cũ.
+    Object dob = req.containsKey("dob") ? req.get("dob") : req.get("birthDate");
+    if (dob == null) dob = old.get("dob");
     jdbc.update(
         "update users set"
-            + " full_name=?,email=?,phone=?,gender=?,birth_date=?::date,department_id=?,position_id=?,manager_id=?,updated_at=now()"
+            + " full_name=?,email=?,phone=?,gender=?,birth_date=?::date,department_id=?,position_id=?,manager_id=?,"
+            + "language=?,must_change_password=?,updated_at=now()"
             + " where id=?",
         req.getOrDefault("fullName", old.get("fullName")),
         req.getOrDefault("email", old.get("email")),
         req.getOrDefault("phone", old.get("phone")),
         req.getOrDefault("gender", old.get("gender")),
-        req.getOrDefault("birthDate", old.get("birthDate")),
+        dob == null || dob.toString().isBlank() ? null : dob.toString(),
         req.getOrDefault("departmentId", old.get("departmentId")),
         req.getOrDefault("positionId", old.get("positionId")),
         req.getOrDefault("managerId", old.get("managerId")),
+        req.getOrDefault("language", old.get("language")),
+        req.containsKey("mustChangePassword") ? req.get("mustChangePassword") : old.get("mustChangePassword"),
         id);
     return user(id);
   }
@@ -5384,17 +5547,77 @@ public class OrganizationService {
     return user(id);
   }
 
+  /** Đặt lại mật khẩu (EP-05-29): `mode` GENERATE (sinh mật khẩu và gửi MAIL-07) hoặc SPECIFIC (đặt mật khẩu cụ thể); trả `{mailSent}`. */
   @Transactional
-  public Map<String, Object> resetUserPassword(long id) {
-    user(id);
-    String initial = UUID.randomUUID() + "!A1";
+  public Map<String, Object> resetUserPassword(long id, Map<String, Object> req) {
+    Map<String, Object> target = user(id);
+    String mode = Objects.toString(req.getOrDefault("mode", "GENERATE"), "GENERATE");
+    boolean mustChange = Boolean.TRUE.equals(req.getOrDefault("mustChangePassword", true));
+    String initial;
+    if ("SPECIFIC".equals(mode)) {
+      Object candidate = req.get("newPassword");
+      if (candidate == null || candidate.toString().length() < 8)
+        throw error("MSG-25", "Mật khẩu phải có ít nhất 8 ký tự", HttpStatus.BAD_REQUEST);
+      initial = candidate.toString();
+    } else {
+      initial = UUID.randomUUID() + "!A1";
+    }
     jdbc.update(
         "update users set"
-            + " password_hash=?,must_change_password=true,failed_login_attempts=0,locked_until=null,updated_at=now()"
+            + " password_hash=?,must_change_password=?,failed_login_attempts=0,locked_until=null,updated_at=now()"
             + " where id=?",
         passwordEncoder.encode(initial),
+        mustChange,
         id);
-    return Map.of("userId", id, "mustChangePassword", true);
+    boolean mailSent =
+        enqueueAccountMail(
+            id,
+            Objects.toString(target.get("username"), ""),
+            Objects.toString(target.get("fullName"), ""),
+            Objects.toString(target.get("email"), ""),
+            initial);
+    try {
+      audit(
+          currentActor(),
+          "USER_RESET_PASSWORD",
+          id,
+          Map.of("username", target.get("username"), "mode", mode, "mailSent", mailSent));
+    } catch (Exception ignored) {
+      // Nhật ký không được chặn việc đặt lại mật khẩu
+    }
+    return Map.of("mailSent", mailSent);
+  }
+
+  /** Gán vai trò hàng loạt (EP-05-32): `mode` ADD (mặc định, thêm vào) hoặc REPLACE (ghi lại toàn bộ vai trò gán trực tiếp); trả `{updated}`. */
+  @Transactional
+  public Map<String, Object> assignRolesBulk(Map<String, Object> req) {
+    Object rawUsers = req.get("userIds"), rawRoles = req.get("roleIds");
+    if (!(rawUsers instanceof Collection<?> userIds) || userIds.isEmpty())
+      throw error("MSG-58", "userIds phải là mảng khác rỗng", HttpStatus.BAD_REQUEST);
+    if (!(rawRoles instanceof Collection<?> roleIds))
+      throw error("MSG-58", "roleIds phải là mảng", HttpStatus.BAD_REQUEST);
+    String mode = Objects.toString(req.getOrDefault("mode", "ADD"), "ADD");
+    if (!Set.of("ADD", "REPLACE").contains(mode))
+      throw error("MSG-58", "mode phải là ADD hoặc REPLACE", HttpStatus.BAD_REQUEST);
+    int updated = 0;
+    for (Object user : userIds) {
+      if (!(user instanceof Number)) continue;
+      long userId = ((Number) user).longValue();
+      user(userId);
+      if ("REPLACE".equals(mode))
+        jdbc.update("delete from user_roles where user_id=?", userId);
+      for (Object role : roleIds) {
+        if (!(role instanceof Number)) continue;
+        long roleId = ((Number) role).longValue();
+        role(roleId);
+        jdbc.update(
+            "insert into user_roles(user_id,role_id) values(?,?) on conflict do nothing",
+            userId,
+            roleId);
+      }
+      updated++;
+    }
+    return Map.of("updated", updated);
   }
 
   public List<Map<String, Object>> anonymizedUsers() {

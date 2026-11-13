@@ -1402,10 +1402,10 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_05_27(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    if (request == null || request.get("status") == null)
-      throw new BusinessException("MSG-58", "Thiếu status", HttpStatus.BAD_REQUEST);
+    if (request == null || request.get("targetStatus") == null)
+      throw new BusinessException("MSG-58", "Thiếu targetStatus", HttpStatus.BAD_REQUEST);
     return ApiResponse.ok(
-        organizationService.changeUserStatus(Long.parseLong(id), request.get("status").toString()));
+        organizationService.changeUserStatus(Long.parseLong(id), request.get("targetStatus").toString()));
   }
 
   @PostMapping("/api/users/{id}/unlock-login")
@@ -1427,7 +1427,8 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_05_29(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(organizationService.resetUserPassword(Long.parseLong(id)));
+    return ApiResponse.ok(
+        organizationService.resetUserPassword(Long.parseLong(id), request == null ? Map.of() : request));
   }
 
   @DeleteMapping("/api/users/{id}")
@@ -1468,10 +1469,7 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_05_32(
       @RequestBody(required = false) Map<String, Object> request) {
-    throw new BusinessException(
-        "MSG-58",
-        "Endpoint này yêu cầu userId/roleId theo tài liệu đang dùng",
-        HttpStatus.BAD_REQUEST);
+    return ApiResponse.ok(organizationService.assignRolesBulk(request == null ? Map.of() : request));
   }
 
   @GetMapping("/api/users/{id}/personal-data")

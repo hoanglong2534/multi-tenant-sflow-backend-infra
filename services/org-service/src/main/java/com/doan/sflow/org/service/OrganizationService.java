@@ -5325,6 +5325,11 @@ public class OrganizationService {
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy người dùng", HttpStatus.NOT_FOUND);
     Map<String, Object> row = rows.getFirst();
     Map<String, Object> result = new LinkedHashMap<>(row);
+    // Hợp đồng EP-05-24: `dob` là chuỗi `yyyy-MM-dd` (java.sql.Date của JDBC tuần tự hoá thành ISO timestamp).
+    Object dobValue = row.get("dob");
+    result.put(
+        "dob",
+        dobValue == null || dobValue.toString().length() < 10 ? dobValue : dobValue.toString().substring(0, 10));
     Object departmentId = row.get("departmentId");
     result.put(
         "department",

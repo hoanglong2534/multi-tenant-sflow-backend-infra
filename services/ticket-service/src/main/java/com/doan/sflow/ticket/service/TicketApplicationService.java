@@ -436,11 +436,12 @@ public class TicketApplicationService {
     String where =
         " where s.status='PENDING' and s.assignee_user_id is null and"
             + " ws.assignment_strategy='QUEUE' and (?::bigint is null or t.form_id=?) and"
-            + " ws.assignment_type='ROLE' and exists(select 1 from user_roles ur join users u on"
-            + " u.id=ur.user_id where ur.user_id=? and u.status='ACTIVE' and"
-            + " ur.role_id=coalesce(nullif(ws.assignment_value->>'roleId','')::bigint,nullif(ws.assignment_value"
-            + " #>> '{}','')::bigint))";
-    Object[] args = {formId, formId, actor};
+            + " ws.assignment_type='ROLE' and exists(select 1 from users u where u.id=?"
+            + " and u.status='ACTIVE' and coalesce(nullif(ws.assignment_value->>'roleId','')::bigint,"
+            + "nullif(ws.assignment_value #>> '{}','')::bigint) in (select ur.role_id from user_roles ur"
+            + " where ur.user_id=u.id union select pr.role_id from position_roles pr where"
+            + " pr.position_id=u.position_id))";
+    Object[] args = {formId, formId, actor, actor};
     List<Map<String, Object>> data =
         jdbc.queryForList(
             "select t.id,t.ticket_code as \"ticketCode\",t.form_id as \"formId\",s.id as"
@@ -533,8 +534,9 @@ public class TicketApplicationService {
     if (!(role instanceof Number n)) return false;
     Integer count =
         jdbc.queryForObject(
-            "select count(*) from user_roles ur join users u on u.id=ur.user_id where ur.user_id=?"
-                + " and ur.role_id=? and u.status='ACTIVE'",
+            "select count(*) from users u where u.id=? and u.status='ACTIVE' and ? in ("
+                + "select ur.role_id from user_roles ur where ur.user_id=u.id union "
+                + "select pr.role_id from position_roles pr where pr.position_id=u.position_id)",
             Integer.class,
             actor,
             n.longValue());
@@ -815,28 +817,6 @@ public class TicketApplicationService {
       throw error("MSG-30", "Bạn không phải người đang giữ bước", HttpStatus.FORBIDDEN);
   }
 
-  public List<Map<String, Object>> transferCandidates(long ticketId, long actor, String q) {
-    assertCurrentAssignee(ticketId, actor);
-    Long dept =
-        jdbc.query(
-            "select department_id from users where id=?",
-            rs -> rs.next() ? (Long) rs.getObject(1) : null,
-            actor);
-    if (dept == null) return List.of();
-    String like = q == null ? null : "%" + q + "%";
-    return jdbc.queryForList(
-        "select u.id as \"userId\",u.full_name as \"fullName\",u.department_id as"
-            + " \"departmentId\",p.name as \"positionName\" from users u left join positions p on"
-            + " p.id=u.position_id where u.status='ACTIVE' and u.id<>? and u.department_id=? and"
-            + " (?::text is null or lower(u.full_name) like lower(?) or lower(u.username) like"
-            + " lower(?)) order by u.full_name limit 100",
-        actor,
-        dept,
-        q,
-        like,
-        like);
-  }
-
   public List<Map<String, Object>> reassignCandidates(long ticketId, long actor, String q) {
     if (!hasPermission(actor, "TICKET_REASSIGN"))
       throw error("MSG-30", "Thiếu quyền TICKET_REASSIGN", HttpStatus.FORBIDDEN);
@@ -947,13 +927,12 @@ public class TicketApplicationService {
       myTickets.put("items", recent);
       dashboard.put("myTickets", myTickets);
     }
-    if (hasPermission(actor, "TICKET_REASSIGN") || hasPermission(actor, "TICKET_CANCEL")) dashboard.put("requests", dashboardRequests(actor));
     if (hasPermission(actor, "TICKET_VIEW_DEPT")) {
       Map<String,Object> block = dashboardDepartment(actor, selectedDepartmentId);
       if (block != null) dashboard.put("department", block);
     } else if (selectedDepartmentId != null) throw error("MSG-30", "Thiếu quyền TICKET_VIEW_DEPT", HttpStatus.FORBIDDEN);
     if (hasPermission(actor, "TICKET_VIEW_ALL")) dashboard.put("tenant", dashboardTenant());
-    if (hasPermission(actor, "TENANT_ADMIN")) {
+    if (hasRole(actor, "TENANT_ADMIN")) {
       dashboard.put("configWarnings", dashboardConfigWarnings(actor));
     }
     if (hasPermission(actor, "REPORT_VIEW") && reportModuleEnabled()) dashboard.put("reportLinks", true);
@@ -983,26 +962,12 @@ public class TicketApplicationService {
     Map<String,Object> result = new LinkedHashMap<>(); result.put("departments", departments); result.put("selectedId", selectedId); result.put("runningCount", running == null ? 0 : running); result.put("overdueCount", overdue == null ? 0 : overdue); result.put("completedThisMonth", completed == null ? 0 : completed); result.put("overdueTickets", overdueTickets); return result;
   }
 
-  private Map<String,Object> dashboardRequests(long actor) {
-    List<Map<String,Object>> items = new ArrayList<>();
-    if (hasPermission(actor, "TICKET_REASSIGN")) for (Map<String,Object> row : transferRequests(actor, "PENDING")) {
-      Map<String,Object> ticket = (Map<String,Object>) row.get("ticket"), requester = (Map<String,Object>) row.get("requester");
-      items.add(Map.of("kind","TRANSFER","id",row.get("id"),"ticketId",ticket.get("id"),"ticketCode",Objects.toString(ticket.get("ticketCode"),""),"requesterName",Objects.toString(requester.get("fullName"),""),"createdAt",row.get("createdAt")));
-    }
-    if (hasPermission(actor, "TICKET_CANCEL")) for (Map<String,Object> row : cancelRequests(actor, "PENDING")) {
-      Map<String,Object> ticket = (Map<String,Object>) row.get("ticket"), requester = (Map<String,Object>) row.get("requester");
-      items.add(Map.of("kind","CANCEL","id",row.get("id"),"ticketId",ticket.get("id"),"ticketCode",Objects.toString(ticket.get("ticketCode"),""),"requesterName",Objects.toString(requester.get("fullName"),""),"createdAt",row.get("createdAt")));
-    }
-    items.sort(Comparator.comparing(x -> Objects.toString(x.get("createdAt"), "")));
-    return Map.of("total", items.size(), "items", items.stream().limit(5).toList());
-  }
-
   private Map<String,Object> dashboardTenant() {
     Map<String,Object> quota = ticketQuota();
     Map<String,Object> result = new LinkedHashMap<>();
     Long users = jdbc.queryForObject("select count(*) from users where status not in ('ANONYMIZED','INACTIVE')", Long.class);
     // Package limits live in the master registry; the user count comes from the tenant database.
-    Object userLimit = masterJdbc.queryForObject("select coalesce((select p.max_users from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select p.max_users from public.service_packages p where p.id=t.package_id)) from public.tenants t where t.code=?", Object.class, com.doan.sflow.tenancy.TenantContext.current());
+    Object userLimit = masterJdbc.queryForObject("select coalesce((select p.max_users from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date) order by s.start_date desc,s.id desc limit 1),(select p.max_users from public.service_packages p where p.id=t.package_id)) from public.tenants t where t.code=?", Object.class, com.doan.sflow.tenancy.TenantContext.current());
     Map<String,Object> userMetric = new LinkedHashMap<>(); userMetric.put("used", users == null ? 0 : users); userMetric.put("limit", userLimit); result.put("users", userMetric);
     result.put("departmentCount", jdbc.queryForObject("select count(*) from departments", Long.class));
     Map<String,Object> ticketMetric = new LinkedHashMap<>(); ticketMetric.put("used", quota.get("used")); ticketMetric.put("limit", quota.get("limit")); result.put("ticketsThisMonth", ticketMetric);
@@ -1030,7 +995,7 @@ public class TicketApplicationService {
   private long count(String sql) { Long value = jdbc.queryForObject(sql, Long.class); return value == null ? 0 : value; }
 
   private boolean reportModuleEnabled() {
-    Boolean enabled = masterJdbc.queryForObject("select coalesce((select (p.features_json::jsonb->>'report')::boolean from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select coalesce((p.features_json::jsonb->>'report')::boolean,false) from public.service_packages p where p.id=t.package_id),false) from public.tenants t where t.code=?", Boolean.class, com.doan.sflow.tenancy.TenantContext.current());
+    Boolean enabled = masterJdbc.queryForObject("select coalesce((select (p.features_json::jsonb->>'report')::boolean from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date) order by s.start_date desc,s.id desc limit 1),(select coalesce((p.features_json::jsonb->>'report')::boolean,false) from public.service_packages p where p.id=t.package_id),false) from public.tenants t where t.code=?", Boolean.class, com.doan.sflow.tenancy.TenantContext.current());
     return Boolean.TRUE.equals(enabled);
   }
 
@@ -1065,10 +1030,6 @@ public class TicketApplicationService {
     return Map.of("scope", all ? "ALL" : "DEPARTMENT", "total", total == null ? 0 : total,
         "byStatus", byStatus, "byDepartment", byDepartment, "byCategory", byCategory,
         "byForm", formRows, "options", Map.of("categories", categories, "forms", forms));
-  }
-
-  public Map<String, Object> reportProcessingTime(long actor, Map<String, String> filters) {
-    return reportProcessingTime(actor, filters, true);
   }
 
   private void validateReportDates(Map<String, String> filters) {
@@ -1119,39 +1080,6 @@ public class TicketApplicationService {
         f.get("categoryId"), f.get("formCode"), f.get("formCode")};
   }
 
-  private Map<String, Object> reportProcessingTime(
-      long actor, Map<String, String> filters, boolean requireView) {
-    requireReportScope(actor, requireView);
-    if (!reportModuleEnabled()) throw error("MSG-30", "Gói dịch vụ chưa bật mô-đun báo cáo", HttpStatus.FORBIDDEN);
-    validateReportDates(filters);
-    boolean all = hasPermission(actor, "TICKET_VIEW_ALL");
-    String departmentIds = filters.get("departmentId"), formCodes = filters.get("formCode");
-    validateReportDepartments(actor, departmentIds, all);
-    String cte = reportCte(actor, departmentIds, all);
-    String ticketWhere = " where t.status<>'DRAFT' and " + (all ? "true" : "u.department_id in (select id from managed)")
-        + " and (?::text is null or u.department_id in (select id from dept_scope))"
-        + " and (?::text is null or f.form_code=any(string_to_array(?, ',')))";
-    Object[] ticketArgs = {actor, departmentIds, departmentIds, departmentIds, formCodes, formCodes};
-    String ticketFrom = " from tickets t join users u on u.id=t.submitter_id left join form_templates f on f.id=t.form_id";
-    String dateRange = " and t.completed_at::date>=?::date and t.completed_at::date<=?::date";
-    List<Object> summaryArgs = new ArrayList<>(Arrays.asList(ticketArgs)); summaryArgs.add(filters.get("from")); summaryArgs.add(filters.get("to"));
-    Map<String,Object> summaryRow = jdbc.queryForMap(cte + " select count(*) as \"completedCount\",round(avg(extract(epoch from (t.completed_at-t.submitted_at))/3600)::numeric,1) as \"avgTicketHours\",round(100.0*count(*) filter(where t.status='REJECTED')/nullif(count(*),0),1) as \"rejectRate\",round(100.0*count(*) filter(where t.revision_count>0)/nullif(count(*),0),1) as \"revisionRate\"" + ticketFrom + ticketWhere + " and t.completed_at is not null" + dateRange, summaryArgs.toArray());
-    List<Object> assigneeArgs = new ArrayList<>(Arrays.asList(ticketArgs)); assigneeArgs.add(filters.get("from")); assigneeArgs.add(filters.get("to"));
-    List<Map<String,Object>> byAssignee = jdbc.queryForList(cte + " select a.id as \"userId\",a.full_name as \"fullName\",d.name as \"departmentName\",count(*) as \"stepCount\",round(avg(extract(epoch from (s.completed_at-s.started_at))/3600)::numeric,1) as \"avgHoldHours\",count(*) filter(where s.due_date is not null and s.completed_at>s.due_date) as \"overdueCount\",round(100.0*count(*) filter(where s.due_date is not null and s.completed_at>s.due_date)/nullif(count(*),0),1) as \"overdueRate\",coalesce(array_agg(distinct delegator.full_name) filter(where delegator.id is not null),'{}') as \"onBehalfOf\"" + ticketFrom + " join ticket_steps s on s.ticket_id=t.id join users a on a.id=s.assignee_user_id left join departments d on d.id=a.department_id left join users delegator on delegator.id=s.delegated_from_user_id" + ticketWhere + " and s.status='COMPLETED' and s.started_at is not null and s.completed_at::date>=?::date and s.completed_at::date<=?::date group by a.id,a.full_name,d.name order by \"overdueRate\" desc,\"stepCount\" desc", assigneeArgs.toArray());
-    for (Map<String,Object> row : byAssignee) row.put("onBehalfOf", sqlArrayValues(row.get("onBehalfOf")));
-    List<Object> distributionArgs = new ArrayList<>(Arrays.asList(ticketArgs)); distributionArgs.add(filters.get("from")); distributionArgs.add(filters.get("to"));
-    List<Map<String,Object>> distribution = jdbc.queryForList(cte + " select b.bucket,count(t.id) as count from (values ('UNDER_1D',1),('D1_TO_3',2),('D3_TO_7',3),('OVER_7D',4)) b(bucket,ord) left join (select t.id,case when t.completed_at-t.submitted_at<interval '1 day' then 'UNDER_1D' when t.completed_at-t.submitted_at<interval '3 days' then 'D1_TO_3' when t.completed_at-t.submitted_at<interval '7 days' then 'D3_TO_7' else 'OVER_7D' end as bucket" + ticketFrom + ticketWhere + " and t.completed_at is not null" + dateRange + ") t on t.bucket=b.bucket group by b.bucket,b.ord order by b.ord", distributionArgs.toArray());
-    List<Map<String,Object>> forms = jdbc.queryForList("select form_code as \"formCode\",name as \"formName\",id as \"formId\",category_id as \"categoryId\" from form_templates where status='PUBLISHED' order by name");
-    return Map.of("summary", summaryRow, "byAssignee", byAssignee, "distribution", distribution,
-        "options", Map.of("forms", forms));
-  }
-
-  private List<String> sqlArrayValues(Object value) {
-    if (!(value instanceof java.sql.Array array)) return List.of();
-    try { Object raw = array.getArray(); return raw instanceof Object[] values ? Arrays.stream(values).map(Objects::toString).toList() : List.of(); }
-    catch (java.sql.SQLException ex) { return List.of(); }
-  }
-
   private void requireReportScope(long actor, boolean requireView) {
     if (requireView && !hasPermission(actor, "REPORT_VIEW"))
       throw error("MSG-30", "Thiếu quyền REPORT_VIEW", HttpStatus.FORBIDDEN);
@@ -1192,16 +1120,6 @@ public class TicketApplicationService {
     return XlsxWorkbookWriter.write(sheets);
   }
 
-  public byte[] exportProcessingReport(long actor, Map<String, String> filters) {
-    Map<String, Object> report = reportProcessingTime(actor, filters, false);
-    Map<String,Object> summary = (Map<String,Object>) report.get("summary");
-    Map<String, List<List<?>>> sheets = new LinkedHashMap<>();
-    sheets.put("Tổng hợp", List.of(List.of("avgTicketHours", "completedCount", "rejectRate", "revisionRate"), Arrays.asList(summary.get("avgTicketHours"), summary.get("completedCount"), summary.get("rejectRate"), summary.get("revisionRate"))));
-    sheets.put("Theo người xử lý", table((List<Map<String,Object>>) report.get("byAssignee"), "userId:Mã", "fullName:Họ và tên", "departmentName:Đơn vị", "stepCount:Số bước", "avgHoldHours:Giờ giữ TB", "overdueCount:Quá hạn", "overdueRate:Tỉ lệ quá hạn", "onBehalfOf:Thay mặt"));
-    sheets.put("Phân bố", table((List<Map<String,Object>>) report.get("distribution"), "bucket:Khoảng", "count:Số lượng"));
-    return XlsxWorkbookWriter.write(sheets);
-  }
-
   @SuppressWarnings("unchecked")
   private List<List<?>> table(Map<String, Object> report, String key, String... columns) {
     return table((List<Map<String, Object>>) report.get(key), columns);
@@ -1218,335 +1136,6 @@ public class TicketApplicationService {
     return result;
   }
 
-  @Transactional
-  public Map<String, Object> requestCancel(long ticketId, long actor, String reason) {
-    Map<String, Object> t = owned(ticketId, actor);
-    if (!"PENDING".equals(t.get("status")))
-      throw error("MSG-34", "Chỉ đề nghị huỷ đơn đang xử lý", HttpStatus.CONFLICT);
-    if (reason == null || reason.trim().length() < 5 || reason.length() > 2000)
-      throw error("MSG-58", "Lý do phải dài từ 5 đến 2000 ký tự", HttpStatus.BAD_REQUEST);
-    Integer handled =
-        jdbc.queryForObject(
-            "select count(*) from ticket_steps where ticket_id=? and action_at is not null",
-            Integer.class,
-            ticketId);
-    if (handled == null || handled == 0)
-      throw error(
-          "MSG-114",
-          "Đơn chưa được xử lý bước nào; hãy thu hồi đơn",
-          HttpStatus.UNPROCESSABLE_ENTITY);
-    Integer exists =
-        jdbc.queryForObject(
-            "select count(*) from cancel_requests where ticket_id=? and status='PENDING'",
-            Integer.class,
-            ticketId);
-    if (exists != null && exists > 0)
-      throw error("MSG-102", "Đã có đề nghị huỷ đang chờ", HttpStatus.UNPROCESSABLE_ENTITY);
-    Long id =
-        jdbc.queryForObject(
-            "insert into cancel_requests(ticket_id,requester_id,reason) values(?,?,?) returning id",
-            Long.class,
-            ticketId,
-            actor,
-            reason.trim());
-    List<Long> holders =
-        jdbc.query(
-            "select assignee_user_id from ticket_steps where ticket_id=? and status='PENDING' order"
-                + " by step_order limit 1",
-            (rs, n) -> {
-              long x = rs.getLong(1);
-              return rs.wasNull() ? null : x;
-            },
-            ticketId);
-    if (!holders.isEmpty() && holders.getFirst() != null)
-      notifyUser(
-          holders.getFirst(), "CANCEL_REQUESTED", "Có đề nghị huỷ đơn cần quyết định", ticketId);
-    return one(
-        "select id,ticket_id as \"ticketId\",requester_id as"
-            + " \"requesterId\",reason,status,created_at as \"createdAt\" from cancel_requests"
-            + " where id=?",
-        id);
-  }
-
-  public List<Map<String, Object>> cancelRequests(long actor, String status) {
-    if (!hasPermission(actor, "TICKET_CANCEL"))
-      throw error("MSG-30", "Thiếu quyền TICKET_CANCEL", HttpStatus.FORBIDDEN);
-    List<Map<String, Object>> rows = jdbc.queryForList(
-        "select cr.id,cr.ticket_id as \"ticketId\",t.ticket_code as \"ticketCode\",cr.requester_id"
-            + " as \"requesterId\",u.full_name as"
-            + " \"requesterName\",cr.reason,cr.status,cr.created_at as \"createdAt\",cr.decided_by"
-            + " as \"decidedBy\",cr.decided_at as \"decidedAt\",cr.decision_note as \"decisionNote\" from cancel_requests cr join"
-            + " tickets t on t.id=cr.ticket_id join users u on u.id=cr.requester_id where (?::text"
-            + " is null or cr.status = any(string_to_array(?, ','))) and exists(select 1 from ticket_steps s where"
-            + " s.ticket_id=t.id and s.assignee_user_id=? and s.status='PENDING' and s.step_order=(select min(cs.step_order) from ticket_steps cs where cs.ticket_id=t.id and cs.status='PENDING')) order by"
-            + " cr.created_at",
-        status,
-        status,
-        actor);
-    return requestRows(rows, false, actor);
-  }
-
-  private List<Map<String, Object>> requestRows(List<Map<String, Object>> raw, boolean transfer, long actor) {
-    List<Map<String, Object>> result = new ArrayList<>();
-    for (Map<String, Object> source : raw) {
-      long ticketId = ((Number) source.get("ticketId")).longValue();
-      Map<String, Object> row = new LinkedHashMap<>();
-      row.put("id", source.get("id"));
-      row.put("ticket", jdbc.queryForMap("select t.id,t.ticket_code as \"ticketCode\",f.name as \"formName\" from tickets t join form_templates f on f.id=t.form_id where t.id=?", ticketId));
-      row.put("requester", userPerson(((Number) source.get("requesterId")).longValue()));
-      row.put("reason", Objects.toString(source.get("reason"), ""));
-      row.put("createdAt", source.get("createdAt")); row.put("status", source.get("status"));
-      Object decidedId = source.get("decidedBy");
-      row.put("decidedBy", decidedId == null ? null : userPerson(((Number) decidedId).longValue()));
-      row.put("decisionNote", source.get("decisionNote")); row.put("decidedAt", source.get("decidedAt"));
-      if (transfer) {
-        long stepId = ((Number) source.get("ticketStepId")).longValue();
-        row.put("step", jdbc.queryForMap("select s.id,s.step_order as \"stepNo\",coalesce(s.step_name,w.name,'') as \"stepName\" from ticket_steps s left join workflow_steps w on w.id=s.workflow_step_id where s.id=?", stepId));
-        Object proposedId = source.get("targetUserId");
-        if (proposedId == null) row.put("proposedUser", null);
-        else row.put("proposedUser", jdbc.queryForMap("select u.id,u.full_name as \"fullName\",u.avatar_url as \"avatarUrl\",d.name as \"departmentName\",p.name as \"positionName\",(select count(*) from ticket_steps ts where ts.assignee_user_id=u.id and ts.status='PENDING') as \"openStepCount\" from users u left join departments d on d.id=u.department_id left join positions p on p.id=u.position_id where u.id=?", proposedId));
-        Object assignedId = source.get("assignedUserId");
-        row.put("assignedUser", assignedId == null ? null : userPerson(((Number) assignedId).longValue()));
-      } else {
-        Integer processed = jdbc.queryForObject("select count(*) from ticket_steps where ticket_id=? and status='COMPLETED'", Integer.class, ticketId);
-        Integer total = jdbc.queryForObject("select count(*) from ticket_steps where ticket_id=?", Integer.class, ticketId);
-        Integer holderStep = jdbc.query("select step_order from ticket_steps where ticket_id=? and assignee_user_id=? and status='PENDING' order by step_order limit 1", rs -> rs.next() ? rs.getInt(1) : null, ticketId, actor);
-        int completed = processed == null ? 0 : processed;
-        row.put("processedSteps", completed); row.put("remainingSteps", Math.max(0, (total == null ? 0 : total) - completed));
-        row.put("holderStepNo", holderStep);
-      }
-      result.add(row);
-    }
-    return result;
-  }
-
-  private Map<String, Object> userPerson(long id) {
-    return jdbc.queryForMap("select id,full_name as \"fullName\",avatar_url as \"avatarUrl\" from users where id=?", id);
-  }
-
-  @Transactional
-  public Map<String, Object> decideCancel(
-      long requestId, long actor, boolean approve, String note) {
-    Map<String, Object> r =
-        lockOne(
-            "select id,ticket_id,requester_id,status from cancel_requests where id=? for update",
-            requestId);
-    if (!"PENDING".equals(r.get("status")))
-      throw error("MSG-105", "Đề nghị đã được quyết định", HttpStatus.CONFLICT);
-    long ticket = ((Number) r.get("ticket_id")).longValue();
-    List<Long> holders =
-        jdbc.query(
-            "select assignee_user_id from ticket_steps where ticket_id=? and status='PENDING' order"
-                + " by step_order limit 1 for update",
-            (rs, n) -> {
-              long x = rs.getLong(1);
-              return rs.wasNull() ? null : x;
-            },
-            ticket);
-    if (holders.isEmpty() || holders.getFirst() == null || holders.getFirst() != actor)
-      throw error("MSG-30", "Chỉ người đang giữ bước mới được quyết định", HttpStatus.FORBIDDEN);
-    if (!approve && (note == null || note.trim().length() < 5 || note.length() > 2000))
-      throw error("MSG-58", "Lý do từ chối phải dài từ 5 đến 2000 ký tự", HttpStatus.BAD_REQUEST);
-    String state = approve ? "APPROVED" : "REJECTED";
-    jdbc.update(
-        "update cancel_requests set status=?,decision_note=?,decided_by=?,decided_at=now() where"
-            + " id=?",
-        state,
-        note,
-        actor,
-        requestId);
-    if (approve) {
-      jdbc.update("update tickets set status='CANCELLED',updated_at=now() where id=?", ticket);
-      jdbc.update(
-          "update ticket_steps set status='SKIPPED' where ticket_id=? and status='PENDING'",
-          ticket);
-    }
-    long requester = ((Number) r.get("requester_id")).longValue();
-    notifyUser(
-        requester,
-        "REQUEST_DECIDED",
-        approve
-            ? "Đề nghị huỷ đã được chấp thuận"
-            : "Đề nghị huỷ bị từ chối" + (note == null ? "" : ": " + note),
-        ticket);
-    return one(
-        "select id,ticket_id as \"ticketId\",requester_id as"
-            + " \"requesterId\",reason,status,decision_note as \"decisionNote\",decided_by as"
-            + " \"decidedBy\",decided_at as \"decidedAt\" from cancel_requests where id=?",
-        requestId);
-  }
-
-  @Transactional
-  public Map<String, Object> requestTransfer(
-      long ticketId, long actor, Long target, String reason) {
-    Map<String, Object> t = detail(ticketId, actor, false);
-    if (reason == null || reason.trim().length() < 5 || reason.length() > 2000)
-      throw error("MSG-58", "Lý do phải dài từ 5 đến 2000 ký tự", HttpStatus.BAD_REQUEST);
-    List<Map<String, Object>> steps =
-        jdbc.queryForList(
-            "select id,assignee_user_id from ticket_steps where ticket_id=? and status='PENDING'"
-                + " order by step_order limit 1 for update",
-            ticketId);
-    if (steps.isEmpty()
-        || !(steps.getFirst().get("assignee_user_id") instanceof Number n)
-        || n.longValue() != actor)
-      throw error("MSG-30", "Bạn không được giao bước hiện tại", HttpStatus.FORBIDDEN);
-    Long step = ((Number) steps.getFirst().get("id")).longValue();
-    Integer exists =
-        jdbc.queryForObject(
-            "select count(*) from transfer_requests where ticket_step_id=? and status='PENDING'",
-            Integer.class,
-            step);
-    if (exists != null && exists > 0)
-      throw error(
-          "MSG-115", "Đã có đề nghị chuyển việc cho bước này", HttpStatus.UNPROCESSABLE_ENTITY);
-    Long dept =
-        jdbc.query(
-            "select department_id from users where id=?",
-            rs -> rs.next() ? (Long) rs.getObject(1) : null,
-            actor);
-    Long manager =
-        dept == null
-            ? null
-            : jdbc.query(
-                "select manager_user_id from departments where id=?",
-                rs -> rs.next() ? (Long) rs.getObject(1) : null,
-                dept);
-    if (dept == null || manager == null)
-      throw error("MSG-103", "Đơn vị chưa có trưởng đơn vị", HttpStatus.UNPROCESSABLE_ENTITY);
-    if (target != null) {
-      Long targetDept =
-          jdbc.query(
-              "select department_id from users where id=? and status='ACTIVE'",
-              rs -> rs.next() ? (Long) rs.getObject(1) : null,
-              target);
-      if (targetDept == null || !dept.equals(targetDept))
-        throw error(
-            "MSG-100", "Người nhận phải thuộc cùng đơn vị", HttpStatus.UNPROCESSABLE_ENTITY);
-    }
-    Long requestId =
-        jdbc.queryForObject(
-            "insert into transfer_requests(ticket_step_id,requester_id,target_user_id,reason)"
-                + " values(?,?,?,?) returning id",
-            Long.class,
-            step,
-            actor,
-            target,
-            reason.trim());
-    notifyUser(manager, "TRANSFER_REQUESTED", "Có đề nghị chuyển việc cần quyết định", ticketId);
-    return one(
-        "select id,ticket_step_id as \"ticketStepId\",requester_id as"
-            + " \"requesterId\",target_user_id as \"targetUserId\",reason,status,created_at as"
-            + " \"createdAt\" from transfer_requests where id=?",
-        requestId);
-  }
-
-  public List<Map<String, Object>> transferRequests(long actor, String status) {
-    if (!hasPermission(actor, "TICKET_REASSIGN"))
-      throw error("MSG-30", "Thiếu quyền TICKET_REASSIGN", HttpStatus.FORBIDDEN);
-    List<Map<String, Object>> rows = jdbc.queryForList(
-        "select r.id,r.ticket_step_id as \"ticketStepId\",s.ticket_id as \"ticketId\",t.ticket_code"
-            + " as \"ticketCode\",r.requester_id as \"requesterId\",u.full_name as"
-            + " \"requesterName\",r.target_user_id as"
-            + " \"targetUserId\",r.assigned_user_id as \"assignedUserId\",r.decided_by as \"decidedBy\",r.decided_at as \"decidedAt\",r.reason,r.status,r.created_at as \"createdAt\",r.decision_note as"
-            + " \"decisionNote\" from transfer_requests r join ticket_steps s on"
-            + " s.id=r.ticket_step_id join tickets t on t.id=s.ticket_id join users u on"
-            + " u.id=r.requester_id join users requester on requester.id=r.requester_id where"
-            + " (?::text is null or r.status = any(string_to_array(?, ','))) and ?=(with recursive chain(id,parent_id,manager_user_id,depth) as (select d.id,d.parent_id,d.manager_user_id,0 from departments d join users requester on requester.department_id=d.id where requester.id=r.requester_id union all select p.id,p.parent_id,p.manager_user_id,c.depth+1 from departments p join chain c on p.id=c.parent_id) select manager_user_id from chain where manager_user_id is not null order by depth limit 1) order by r.created_at",
-        status,
-        status,
-        actor);
-    return requestRows(rows, true, actor);
-  }
-
-  @Transactional
-  public Map<String, Object> decideTransfer(
-      long requestId, long actor, Long assignedUser, String note, boolean approve) {
-    Map<String, Object> r =
-        lockOne(
-            "select r.id,r.ticket_step_id,r.requester_id,r.target_user_id,r.status,s.ticket_id from"
-                + " transfer_requests r join ticket_steps s on s.id=r.ticket_step_id where r.id=?"
-                + " for update",
-            requestId);
-    if (!"PENDING".equals(r.get("status")))
-      throw error("MSG-105", "Đề nghị đã được quyết định", HttpStatus.CONFLICT);
-    long step = ((Number) r.get("ticket_step_id")).longValue(),
-        ticket = ((Number) r.get("ticket_id")).longValue();
-    Long requester = ((Number) r.get("requester_id")).longValue();
-    Long to =
-        assignedUser != null
-            ? assignedUser
-            : (r.get("target_user_id") instanceof Number n ? n.longValue() : null);
-    if (approve) {
-      if (to == null)
-        throw error("MSG-58", "toUserId bắt buộc khi chấp thuận", HttpStatus.BAD_REQUEST);
-      Long targetDept =
-          jdbc.query(
-              "select department_id from users where id=? and status='ACTIVE'",
-              rs -> rs.next() ? (Long) rs.getObject(1) : null,
-              to);
-      Long requesterDept =
-          jdbc.query(
-              "select department_id from users where id=?",
-              rs -> rs.next() ? (Long) rs.getObject(1) : null,
-              requester);
-      Boolean manager =
-          jdbc.queryForObject(
-              "with recursive managed(id) as (select id from departments where manager_user_id=?"
-                  + " union all select d.id from departments d join managed m on d.parent_id=m.id)"
-                  + " select exists(select 1 from managed where id=? )",
-              Boolean.class,
-              actor,
-              requesterDept);
-      Boolean targetInScope =
-          jdbc.queryForObject(
-              "with recursive managed(id) as (select id from departments where manager_user_id=?"
-                  + " union all select d.id from departments d join managed m on d.parent_id=m.id)"
-                  + " select exists(select 1 from managed where id=? )",
-              Boolean.class,
-              actor,
-              targetDept);
-      if (!Boolean.TRUE.equals(manager) || !Boolean.TRUE.equals(targetInScope))
-        throw error(
-            "MSG-100",
-            "Người nhận phải thuộc đơn vị do bạn phụ trách",
-            HttpStatus.UNPROCESSABLE_ENTITY);
-      jdbc.update(
-          "update ticket_steps set assignee_user_id=? where id=? and status='PENDING'", to, step);
-      jdbc.update(
-          "update transfer_requests set"
-              + " status='APPROVED',assigned_user_id=?,decided_by=?,decision_note=?,decided_at=now()"
-              + " where id=?",
-          to,
-          actor,
-          note,
-          requestId);
-      notifyUser(to, "TICKET_ASSIGNED", "Bạn được giao xử lý một đơn", ticket);
-    } else {
-      if (note == null || note.trim().length() < 5 || note.length() > 2000)
-        throw error("MSG-58", "Lý do từ chối phải dài từ 5 đến 2000 ký tự", HttpStatus.BAD_REQUEST);
-      jdbc.update(
-          "update transfer_requests set"
-              + " status='REJECTED',decided_by=?,decision_note=?,decided_at=now() where id=?",
-          actor,
-          note.trim(),
-          requestId);
-    }
-    notifyUser(
-        requester,
-        "REQUEST_DECIDED",
-        approve
-            ? "Đề nghị chuyển việc đã được chấp thuận"
-            : "Đề nghị chuyển việc bị từ chối" + (note == null ? "" : ": " + note),
-        ticket);
-    return one(
-        "select id,ticket_step_id as \"ticketStepId\",requester_id as"
-            + " \"requesterId\",target_user_id as \"targetUserId\",assigned_user_id as"
-            + " \"assignedUserId\",reason,status,decision_note as \"decisionNote\",decided_by as"
-            + " \"decidedBy\",decided_at as \"decidedAt\" from transfer_requests where id=?",
-        requestId);
-  }
-
   private Map<String, Object> lockOne(String sql, Object... args) {
     List<Map<String, Object>> rows = jdbc.queryForList(sql, args);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy đề nghị", HttpStatus.NOT_FOUND);
@@ -1558,7 +1147,7 @@ public class TicketApplicationService {
       throw error("MSG-30", "Thiếu quyền TICKET_CREATE", HttpStatus.FORBIDDEN);
     String like = query == null || query.isBlank() ? null : "%" + query.trim() + "%";
     List<Map<String, Object>> forms = jdbc.queryForList(
-        "select f.id,f.form_code as \"formCode\",f.name as \"formName\",f.description,f.category_id as \"categoryId\",fc.name as \"categoryName\",f.current_version as version,(select count(*) from form_fields ff where ff.form_id=f.id) as \"fieldCount\",greatest(1,ceil((select coalesce(sum(case ff.field_type when 'TEXT' then 0.3 when 'TEXTAREA' then 1.0 when 'NUMBER' then 0.2 when 'DATE' then 0.3 when 'SELECT' then 0.2 when 'CHECKBOX' then 0.2 when 'FILE' then 1.0 else 0 end),0) from form_fields ff where ff.form_id=f.id))::integer as \"estimatedMinutes\",(select count(*) from tickets t where t.form_id=f.id and t.submitter_id=? and t.status<>'DRAFT') as \"myTicketCount\" from form_templates f left join form_categories fc on fc.id=f.category_id where f.status='PUBLISHED' and exists(select 1 from workflows w where w.form_id=f.id and w.status='PUBLISHED') and (?::text is null or f.name ilike ? or f.description ilike ?) and (?::bigint is null or f.category_id=?) order by f.name,f.id",
+        "select f.id,f.form_code as \"formCode\",f.name as \"formName\",f.description,f.category_id as \"categoryId\",fc.name as \"categoryName\",f.current_version as version,(select count(*) from form_fields ff where ff.form_id=f.id) as \"fieldCount\",greatest(1,ceil((select coalesce(sum(case ff.field_type when 'TEXT' then 0.3 when 'TEXTAREA' then 1.0 when 'NUMBER' then 0.2 when 'DATE' then 0.3 when 'SELECT' then 0.2 when 'CHECKBOX' then 0.2 when 'FILE' then 1.0 else 0 end),0) from form_fields ff where ff.form_id=f.id)))::integer as \"estimatedMinutes\",(select count(*) from tickets t where t.form_id=f.id and t.submitter_id=? and t.status<>'DRAFT') as \"myTicketCount\" from form_templates f left join form_categories fc on fc.id=f.category_id where f.status='PUBLISHED' and exists(select 1 from workflows w where w.form_id=f.id and w.status='PUBLISHED') and (?::text is null or f.name ilike ? or f.description ilike ?) and (?::bigint is null or f.category_id=?) order by f.name,f.id",
         actor, like, like, like, categoryId, categoryId);
     Map<Object, Map<String, Object>> groups = new LinkedHashMap<>();
     for (Map<String, Object> form : forms) {
@@ -1579,7 +1168,7 @@ public class TicketApplicationService {
     String tenantCode = com.doan.sflow.tenancy.TenantContext.current();
     // Package/limit come from the master registry; the used count comes from the tenant database.
     Map<String, Object> plan = masterJdbc.queryForMap(
-        "select coalesce((select p.package_name from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select p.package_name from public.service_packages p where p.id=t.package_id)) as \"packageName\",coalesce((select p.max_tickets_per_month from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status='ACTIVE' order by s.start_date desc limit 1),(select p.max_tickets_per_month from public.service_packages p where p.id=t.package_id)) as \"limit\" from public.tenants t where t.code=?",
+        "select coalesce((select p.package_name from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date) order by s.start_date desc,s.id desc limit 1),(select p.package_name from public.service_packages p where p.id=t.package_id)) as \"packageName\",coalesce((select p.max_tickets_per_month from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date) order by s.start_date desc,s.id desc limit 1),(select p.max_tickets_per_month from public.service_packages p where p.id=t.package_id)) as \"limit\" from public.tenants t where t.code=?",
         tenantCode);
     Map<String, Object> used = jdbc.queryForMap(
         "select (select count(*) from tickets x where x.status<>'DRAFT' and x.submitted_at>=date_trunc('month',current_date)) as used,to_char(current_date,'YYYY-MM') as month");
@@ -1686,10 +1275,6 @@ public class TicketApplicationService {
           "MSG-101",
           "Đơn đã có bước được xử lý; hãy gửi đề nghị huỷ",
           HttpStatus.UNPROCESSABLE_ENTITY);
-    jdbc.update(
-        "delete from transfer_requests where ticket_step_id in (select id from ticket_steps where"
-            + " ticket_id=?)",
-        id);
     jdbc.update("delete from ticket_steps where ticket_id=?", id);
     jdbc.update("update tickets set status='RECALLED',updated_at=now() where id=?", id);
     return detail(id, actor, true);
@@ -1759,8 +1344,6 @@ public class TicketApplicationService {
             "DELEGATION_RECEIVED",
             "ACCOUNT_CREATED",
             "INVOICE_CREATED",
-            "TRANSFER_REQUESTED",
-            "CANCEL_REQUESTED",
             "REQUEST_DECIDED",
             "CONFIG_WARNING",
             "TICKET_CANCELLED");
@@ -1854,7 +1437,7 @@ public class TicketApplicationService {
     return t;
   }
 
-  private List<Map<String, Object>> frontendSteps(long ticketId) {
+  List<Map<String, Object>> frontendSteps(long ticketId) {
     List<Map<String, Object>> rows = jdbc.queryForList(
         "select s.id,s.workflow_step_id,s.assignee_user_id,s.delegated_from_user_id,s.status,s.comment,s.action_at,s.started_at,s.completed_at,s.due_date,s.step_name,s.step_type,s.assigned_by_rule,s.created_from,s.step_order,u.full_name assignee_name,u.avatar_url assignee_avatar,d.full_name delegated_name,d.avatar_url delegated_avatar from ticket_steps s left join users u on u.id=s.assignee_user_id left join users d on d.id=s.delegated_from_user_id where s.ticket_id=? order by s.step_order,s.id",
         ticketId);
@@ -1872,9 +1455,9 @@ public class TicketApplicationService {
       step.put("assignee", person(row.get("assignee_user_id"), row.get("assignee_name"), row.get("assignee_avatar")));
       step.put("delegatedFrom", person(row.get("delegated_from_user_id"), row.get("delegated_name"), row.get("delegated_avatar")));
       Object rule = row.get("assigned_by_rule");
-      step.put("assignedByRule", Set.of("ROUND_ROBIN", "LOAD_BALANCING", "QUEUE", "MANUAL").contains(rule) ? rule : null);
+      step.put("assignedByRule", rule instanceof String value && Set.of("ROUND_ROBIN", "LOAD_BALANCING", "QUEUE", "MANUAL").contains(value) ? value : null);
       Object from = row.get("created_from");
-      step.put("createdFrom", Set.of("RULE", "MANUAL_FORWARD", "DELEGATION").contains(from) ? from : "RULE");
+      step.put("createdFrom", from instanceof String value && Set.of("RULE", "MANUAL_FORWARD", "DELEGATION").contains(value) ? value : "RULE");
       step.put("startedAt", row.get("started_at"));
       step.put("completedAt", row.get("completed_at"));
       step.put("dueDate", row.get("due_date"));
@@ -1923,14 +1506,6 @@ public class TicketApplicationService {
     List<Map<String, Object>> steps = (List<Map<String, Object>>) t.get("steps");
     Map<String, Object> current = steps.stream().filter(s -> "IN_PROGRESS".equals(s.get("status"))).findFirst().orElse(null);
     t.put("currentStepId", current == null ? null : current.get("id"));
-    List<Map<String, Object>> pending = jdbc.queryForList(
-        "select cr.reason,u.full_name,cr.created_at from cancel_requests cr join users u on u.id=cr.requester_id where cr.ticket_id=? and cr.status='PENDING' order by cr.created_at desc limit 1", t.get("id"));
-    List<Map<String, Object>> transfer = jdbc.queryForList(
-        "select 1 from transfer_requests r join ticket_steps s on s.id=r.ticket_step_id where s.ticket_id=? and r.status='PENDING' limit 1", t.get("id"));
-    Map<String, Object> pendingRequests = new LinkedHashMap<>();
-    pendingRequests.put("cancelRequest", pending.isEmpty() ? null : Map.of("requesterName", pending.getFirst().get("full_name"), "createdAt", pending.getFirst().get("created_at")));
-    pendingRequests.put("transferRequest", !transfer.isEmpty());
-    t.put("pendingRequests", pendingRequests);
     t.put("allowedActions", allowedActions(t, current, actor));
   }
 
@@ -1966,12 +1541,10 @@ public class TicketApplicationService {
         if (hasPermission(actor, "TICKET_PROCESS")) actions.add("APPROVE");
         if (hasPermission(actor, "TICKET_FORWARD")) actions.add("FORWARD");
         if (hasPermission(actor, "TICKET_REASSIGN")) actions.add("REASSIGN");
-        if (hasPermission(actor, "TICKET_REASSIGN")) actions.add("TRANSFER_REQUEST");
       }
     }
     if ("DRAFT".equals(status) || "RECALLED".equals(status)) actions.add("RESUBMIT");
     if ("REVISION_REQUESTED".equals(status)) actions.add("RESUBMIT");
-    if ("PENDING".equals(status) && ((Number) t.get("submitter_id")).longValue() == actor) actions.add("CANCEL_REQUEST");
     if (("PENDING".equals(status) && ((Number) t.get("submitter_id")).longValue() == actor) || "DRAFT".equals(status)) actions.add("ADD_ATTACHMENT");
     return actions;
   }
@@ -2163,9 +1736,12 @@ public class TicketApplicationService {
       if (role instanceof Number n) {
         List<Long> users =
             jdbc.query(
-                "select ur.user_id from user_roles ur join users u on u.id=ur.user_id where"
-                    + " ur.role_id=? and u.status='ACTIVE' order by ur.user_id",
+                "select u.id from users u where u.status='ACTIVE' and u.id in (select ur.user_id"
+                    + " from user_roles ur where ur.role_id=? union select holder.id from users holder"
+                    + " join position_roles pr on pr.position_id=holder.position_id where"
+                    + " pr.role_id=?) order by u.id",
                 (rs, i) -> rs.getLong(1),
+                n.longValue(),
                 n.longValue());
         return users.isEmpty() ? null : users.getFirst();
       }
@@ -2290,27 +1866,24 @@ public class TicketApplicationService {
         + " and (?::date is null or (t.submitted_at at time zone 'Asia/Ho_Chi_Minh')::date>=?::date)"
         + " and (?::date is null or (t.submitted_at at time zone 'Asia/Ho_Chi_Minh')::date<=?::date)"
         + " and (?::boolean is distinct from true or (t.status='PENDING' and exists(select 1 from ticket_steps ox where ox.ticket_id=t.id and ox.status='PENDING' and ox.due_date<now() and ox.step_order=(select min(os.step_order) from ticket_steps os where os.ticket_id=t.id and os.status='PENDING'))))"
-        + " and (?::bigint is null or exists(select 1 from ticket_steps hs where hs.ticket_id=t.id and hs.assignee_user_id=? and hs.status in ('DONE','COMPLETED') and (?::date is null or (hs.completed_at at time zone 'Asia/Ho_Chi_Minh')::date>=?::date) and (?::date is null or (hs.completed_at at time zone 'Asia/Ho_Chi_Minh')::date<=?::date)))"
         + " and (?::date is null or (t.completed_at at time zone 'Asia/Ho_Chi_Minh')::date>=?::date)"
         + " and (?::date is null or (t.completed_at at time zone 'Asia/Ho_Chi_Minh')::date<=?::date)"
-        + " and (?::text is null or case when t.completed_at is null or t.submitted_at is null then null when t.completed_at-t.submitted_at<interval '1 day' then 'UNDER_1D' when t.completed_at-t.submitted_at<interval '3 days' then 'D1_TO_3' when t.completed_at-t.submitted_at<interval '7 days' then 'D3_TO_7' else 'OVER_7D' end=?)"
         + " and (?::text is null or exists(with recursive scope(id) as (select unnest(string_to_array(?, ',')::bigint[]) union all select d.id from departments d join scope s on d.parent_id=s.id) select 1 from scope where id=(select u.department_id from users u where u.id=t.submitter_id)))";
   }
 
   private Object[] listFilterArgs(Map<String,String> f) {
     return new Object[] {f.get("categoryId"),f.get("categoryId"),f.get("formId"),f.get("formId"),
         f.get("submittedFrom"),f.get("submittedFrom"),f.get("submittedTo"),f.get("submittedTo"),
-        f.get("overdueOnly"),f.get("handledBy"),f.get("handledBy"),f.get("handledFrom"),f.get("handledFrom"),f.get("handledTo"),f.get("handledTo"),
-        f.get("completedFrom"),f.get("completedFrom"),f.get("completedTo"),f.get("completedTo"),f.get("duration"),f.get("duration"),f.get("departmentId"),f.get("departmentId")};
+        f.get("overdueOnly"),f.get("completedFrom"),f.get("completedFrom"),f.get("completedTo"),f.get("completedTo"),
+        f.get("departmentId"),f.get("departmentId")};
   }
 
   private void validateListFilters(Map<String,String> f) {
     try {
       for (String key : List.of("categoryId","formId","departmentId")) if (f.get(key)!=null) for (String item : f.get(key).split(",")) Long.parseLong(item.trim());
-      for (String key : List.of("handledBy","delegationId")) if (f.get(key)!=null) Long.parseLong(f.get(key));
+      if (f.get("delegationId")!=null) Long.parseLong(f.get("delegationId"));
       if (f.get("status")!=null) for (String status : f.get("status").split(",")) if (!Set.of("DRAFT","PENDING","REVISION_REQUESTED","APPROVED","REJECTED","CANCELLED","RECALLED").contains(status)) throw new IllegalArgumentException();
-      for (String key : List.of("submittedFrom","submittedTo","handledFrom","handledTo","completedFrom","completedTo")) if (f.get(key)!=null) java.time.LocalDate.parse(f.get(key));
-      if (f.get("duration")!=null && !Set.of("UNDER_1D","D1_TO_3","D3_TO_7","OVER_7D").contains(f.get("duration"))) throw new IllegalArgumentException();
+      for (String key : List.of("submittedFrom","submittedTo","completedFrom","completedTo")) if (f.get(key)!=null) java.time.LocalDate.parse(f.get(key));
       if (f.get("overdueOnly")!=null && !Set.of("true","false").contains(f.get("overdueOnly").toLowerCase(Locale.ROOT))) throw new IllegalArgumentException();
       if (f.get("awaitingMyAssignment")!=null && !Set.of("true","false").contains(f.get("awaitingMyAssignment").toLowerCase(Locale.ROOT))) throw new IllegalArgumentException();
     } catch (Exception ex) { throw error("MSG-58", "Bộ lọc đơn không hợp lệ", HttpStatus.BAD_REQUEST); }
@@ -2383,12 +1956,31 @@ public class TicketApplicationService {
   private boolean hasPermission(long actor, String permission) {
     Integer n =
         jdbc.queryForObject(
-            "select count(*) from user_roles ur join role_permissions rp on rp.role_id=ur.role_id"
-                + " where ur.user_id=? and rp.permission_code=?",
+            "select count(*) from role_permissions rp where rp.permission_code=? and rp.role_id in ("
+                + "select role_id from user_roles where user_id=? union "
+                + "select pr.role_id from position_roles pr join users u on u.position_id=pr.position_id"
+                + " where u.id=?)",
             Integer.class,
+            permission,
             actor,
-            permission);
+            actor);
     return n != null && n > 0;
+  }
+
+  /** Quản trị doanh nghiệp theo vai trò — `TENANT_ADMIN` không còn là mã quyền (BE-64). */
+  private boolean hasRole(long actor, String roleName) {
+    Boolean allowed =
+        jdbc.queryForObject(
+            "select exists(select 1 from roles r where (r.role_code=? or r.name=?) and ("
+                + "r.id in (select role_id from user_roles where user_id=?) or "
+                + "r.id in (select pr.role_id from position_roles pr join users u on"
+                + " u.position_id=pr.position_id where u.id=?)))",
+            Boolean.class,
+            roleName,
+            roleName,
+            actor,
+            actor);
+    return Boolean.TRUE.equals(allowed);
   }
 
   private void notifyUser(long userId, String type, String title, long ticketId) {

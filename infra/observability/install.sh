@@ -11,7 +11,7 @@ kubectl -n "${NAMESPACE}" create secret generic grafana-admin \
 kubectl apply -f "${ROOT}/loki.yaml"
 kubectl apply -f "${ROOT}/promtail.yaml"
 kubectl apply -f "${ROOT}/grafana.yaml"
-kubectl apply -f "${ROOT}/grafana-ingress-route.yaml"
+kubectl -n "${NAMESPACE}" delete ingressroute grafana --ignore-not-found=true
 
 kubectl -n "${NAMESPACE}" rollout status deployment/loki --timeout=180s
 kubectl -n "${NAMESPACE}" rollout status daemonset/promtail --timeout=180s

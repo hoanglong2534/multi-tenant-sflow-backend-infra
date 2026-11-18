@@ -76,7 +76,7 @@ public class TicketContractController {
 
   private Map<String,String> ticketFilters(MultiValueMap<String,String> params, boolean includeDepartment) {
     Map<String,String> result = new java.util.LinkedHashMap<>();
-    for (String key : List.of("categoryId","formId","submittedFrom","submittedTo","overdueOnly","handledBy","handledFrom","handledTo","completedFrom","completedTo","duration")) {
+    for (String key : List.of("categoryId","formId","submittedFrom","submittedTo","overdueOnly","completedFrom","completedTo")) {
       List<String> values = params.get(key); if (values != null && !values.isEmpty()) result.put(key, String.join(",", values));
     }
     if (includeDepartment && params.get("departmentId") != null) result.put("departmentId", String.join(",", params.get("departmentId")));

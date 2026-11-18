@@ -93,6 +93,8 @@ public class TenantSecurityConfiguration {
                     .permitAll()
                     .requestMatchers("/internal/tenants", "/internal/tenants/**")
                     .permitAll()
+                    .requestMatchers(HttpMethod.POST, "/internal/permissions/evict")
+                    .permitAll()
                     .requestMatchers("/internal/**")
                     .authenticated()
                     .anyRequest()

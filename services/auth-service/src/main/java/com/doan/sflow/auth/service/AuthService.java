@@ -60,11 +60,13 @@ public class AuthService {
   public Map<String, Object> loginInfo(String tenantCode) {
     validateTenantCode(tenantCode);
     try {
+      // Doanh nghiệp tạm khoá hoặc hết hạn vẫn hiện tên, logo để người dùng biết đường liên hệ
+      // (BE-55); chỉ doanh nghiệp chưa khởi tạo xong hoặc đã chấm dứt mới trả 404 MSG-32.
       return masterJdbc.queryForMap(
           "select code as \"tenantCode\", coalesce(branding_display_name,display_name) as"
               + " \"displayName\", logo_url as \"logoUrl\", primary_color as \"primaryColor\","
               + " default_language as \"defaultLanguage\" from public.tenants where code=? and"
-              + " status='ACTIVE'",
+              + " status in ('ACTIVE','SUSPENDED','EXPIRED')",
           tenantCode);
     } catch (org.springframework.dao.EmptyResultDataAccessException e) {
       throw error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND);
@@ -73,7 +75,7 @@ public class AuthService {
 
   public Map<String, Object> login(String tenant, String username, String password) {
     validateTenantCode(tenant);
-    requireActiveTenant(tenant);
+    requireTenantUsableForLogin(tenant);
     if (username == null || username.isBlank() || password == null || password.isBlank()) {
       throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
     }
@@ -90,7 +92,7 @@ public class AuthService {
       throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
     Instant locked = instant(user.get("locked_until"));
     if (locked != null && locked.isAfter(Instant.now()))
-      throw error("MSG-13", "Tài khoản đang bị khóa", HttpStatus.FORBIDDEN);
+      throw error("MSG-12", "Tài khoản của bạn đang bị khoá. Vui lòng liên hệ quản trị viên.", HttpStatus.FORBIDDEN);
     if (!passwords.matches(password, (String) user.get("password_hash"))) {
       int attempts = ((Number) user.getOrDefault("failed_login_attempts", 0)).intValue() + 1;
       jdbc.update(
@@ -106,7 +108,7 @@ public class AuthService {
           HttpStatus.UNAUTHORIZED);
     }
     if (!"ACTIVE".equals(user.get("status")))
-      throw error("MSG-13", "Tài khoản không hoạt động", HttpStatus.FORBIDDEN);
+      throw error("MSG-12", "Tài khoản của bạn đang bị khoá. Vui lòng liên hệ quản trị viên.", HttpStatus.FORBIDDEN);
     jdbc.update(
         "update users set failed_login_attempts=0, locked_until=null, last_login_at=now() where"
             + " id=?",
@@ -145,7 +147,7 @@ public class AuthService {
     Map<String, Object> admin = rows.getFirst();
     Instant locked = instant(admin.get("locked_until"));
     if (locked != null && locked.isAfter(Instant.now()))
-      throw error("MSG-13", "Tài khoản đang bị khóa", HttpStatus.FORBIDDEN);
+      throw error("MSG-12", "Tài khoản của bạn đang bị khoá. Vui lòng liên hệ quản trị viên.", HttpStatus.FORBIDDEN);
     if (!passwords.matches(password, (String) admin.get("password_hash"))) {
       platformLoginAudit(((Number) admin.get("id")).longValue(), "LOGIN_FAILED", username);
       int attempts = ((Number) admin.getOrDefault("failed_login_attempts", 0)).intValue() + 1;
@@ -162,7 +164,7 @@ public class AuthService {
           HttpStatus.UNAUTHORIZED);
     }
     if (!"ACTIVE".equals(admin.get("status")))
-      throw error("MSG-13", "Tài khoản không hoạt động", HttpStatus.FORBIDDEN);
+      throw error("MSG-12", "Tài khoản của bạn đang bị khoá. Vui lòng liên hệ quản trị viên.", HttpStatus.FORBIDDEN);
     long id = ((Number) admin.get("id")).longValue();
     platformLoginAudit(id, "LOGIN", username);
     masterJdbc.update(
@@ -260,7 +262,7 @@ public class AuthService {
     Set<String> userPermissions = permissions.getPermissions(id, tenant);
     result.put("permissions", userPermissions.stream().sorted().toList());
     result.put("tenant", loginInfo(tenant));
-    result.put("isTenantAdmin", userPermissions.contains("TENANT_ADMIN"));
+    result.put("isTenantAdmin", isTenantAdmin(id));
     result.put("managedDepartmentIds", jdbc.queryForList(
         "select id from departments where manager_user_id=? order by id", Long.class, id));
     result.put("actingFor", jdbc.queryForList(
@@ -295,8 +297,11 @@ public class AuthService {
     p.put("position_name", positionId == null ? null : jdbc.queryForObject(
         "select name from positions where id=?", String.class, positionId));
     p.put("role_names", jdbc.queryForList(
-        "select r.name from roles r join user_roles ur on ur.role_id=r.id where ur.user_id=? order by r.name",
+        "select r.name from roles r where r.id in (select role_id from user_roles where user_id=?"
+            + " union select pr.role_id from position_roles pr join users u on"
+            + " u.position_id=pr.position_id where u.id=?) order by r.name",
         String.class,
+        subject(jwt),
         subject(jwt)));
     return p;
   }
@@ -567,6 +572,47 @@ public class AuthService {
     }
   }
 
+  /**
+   * Doanh nghiệp cần vào được trang đăng nhập và báo lý do rõ ràng khi không thể sử dụng (BE-55):
+   * tạm khoá → `MSG-13`, hết hạn → `MSG-14` kèm ngày; chưa khởi tạo xong hoặc đã chấm dứt
+   * thì coi như không tồn tại (`MSG-32`).
+   */
+  private void requireTenantUsableForLogin(String tenant) {
+    Map<String, Object> row;
+    try {
+      row = masterJdbc.queryForMap(
+          "select display_name,status,expire_date from public.tenants where code=?", tenant);
+    } catch (org.springframework.dao.EmptyResultDataAccessException e) {
+      throw error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND);
+    }
+    String status = Objects.toString(row.get("status"), "");
+    String name = Objects.toString(row.get("display_name"), tenant);
+    switch (status) {
+      case "ACTIVE" -> { return; }
+      case "SUSPENDED" -> throw error(
+          "MSG-13",
+          "Doanh nghiệp " + name + " đang tạm khoá nên hiện không đăng nhập được. Vui lòng liên hệ bộ phận hỗ trợ.",
+          HttpStatus.FORBIDDEN);
+      case "EXPIRED" -> throw error(
+          "MSG-14",
+          "Dịch vụ của doanh nghiệp " + name + " đã hết hạn"
+              + (row.get("expire_date") == null ? "" : " ngày " + apiDate(row.get("expire_date")))
+              + ". Vui lòng liên hệ bộ phận hỗ trợ để gia hạn.",
+          HttpStatus.FORBIDDEN);
+      default -> throw error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND);
+    }
+  }
+
+  private String apiDate(Object value) {
+    if (value == null) return "";
+    if (value instanceof java.sql.Date date) return date.toString();
+    if (value instanceof java.time.LocalDate date) return date.toString();
+    if (value instanceof java.time.LocalDateTime dateTime) return dateTime.toLocalDate().toString();
+    if (value instanceof java.time.Instant instant) return java.time.LocalDate.ofInstant(instant, java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toString();
+    if (value instanceof java.sql.Timestamp ts) return ts.toLocalDateTime().toLocalDate().toString();
+    return value.toString();
+  }
+
   private String requireTenantToken(Jwt jwt) {
     if (jwt == null || jwt.getClaimAsString("tenant") == null)
       throw error("MSG-16", "Mã thông báo không thuộc phạm vi tenant", HttpStatus.FORBIDDEN);
@@ -600,6 +646,23 @@ public class AuthService {
     List<Map<String, Object>> rows = jdbc.queryForList("select * from users where id=?", id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy người dùng", HttpStatus.NOT_FOUND);
     return rows.getFirst();
+  }
+
+  /**
+   * Quản trị doanh nghiệp xác định theo vai trò, không theo mã quyền: `TENANT_ADMIN`
+   * không còn nằm trong danh mục quyền (BE-64) nên không được xuất hiện ở `permissions`.
+   */
+  private boolean isTenantAdmin(long userId) {
+    Boolean allowed =
+        jdbc.queryForObject(
+            "select exists(select 1 from roles r where (r.role_code='TENANT_ADMIN' or r.name='TENANT_ADMIN') and ("
+                + "r.id in (select role_id from user_roles where user_id=?) or "
+                + "r.id in (select pr.role_id from position_roles pr join users u on"
+                + " u.position_id=pr.position_id where u.id=?)))",
+            Boolean.class,
+            userId,
+            userId);
+    return Boolean.TRUE.equals(allowed);
   }
 
   private BusinessException error(String code, String message, HttpStatus status) {

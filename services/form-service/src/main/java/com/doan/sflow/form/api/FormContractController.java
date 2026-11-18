@@ -33,7 +33,7 @@ public class FormContractController {
       @RequestParam(defaultValue = "0") int page,
       @RequestParam(defaultValue = "20") int size,
       @RequestParam(required = false) List<String> status,
-      @RequestParam(required = false) Long categoryId,
+      @RequestParam(required = false) List<Long> categoryId,
       @RequestParam(required = false) String formType,
       @RequestParam(required = false) Long workflowId,
       @RequestParam(required = false) String q,

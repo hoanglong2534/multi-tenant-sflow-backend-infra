@@ -129,4 +129,15 @@ public class GlobalExceptionHandler {
             .build();
     return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(ApiResponse.fail(error));
   }
+
+  /** Đường dẫn không còn tồn tại (endpoint đã gỡ) trả 404 theo hợp đồng, không phải 500. */
+  @ExceptionHandler(org.springframework.web.servlet.resource.NoResourceFoundException.class)
+  public ResponseEntity<ApiResponse<Void>> handleNoResource(
+      org.springframework.web.servlet.resource.NoResourceFoundException ex) {
+    MDC.put("errorCode", "MSG-32");
+    MDC.put("errorMessage", "Không tìm thấy nội dung");
+    ApiError error =
+        ApiError.builder().code("MSG-32").message("Không tìm thấy nội dung").build();
+    return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.fail(error));
+  }
 }

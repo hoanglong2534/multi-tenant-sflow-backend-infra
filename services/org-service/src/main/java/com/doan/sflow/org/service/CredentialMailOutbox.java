@@ -122,6 +122,60 @@ public class CredentialMailOutbox {
     return true;
   }
 
+  /**
+   * Thư thông tin tài khoản quản trị nền tảng (tạo mới hoặc đặt lại mật khẩu) — BE-26.
+   * Đi cùng hàng đợi dùng chung; `mailSent` phản ánh việc đã xếp thư thành công.
+   */
+  public boolean enqueuePlatformAdminCredentials(String recipient, String fullName, String username,
+      String password, boolean reset) {
+    if (!enabled || aesKey == null) return false;
+    String action = reset ? "đã được đặt lại" : "đã được tạo trên SFLOW";
+    String body = "Xin chào " + fullName + ",\n\n"
+        + "Tài khoản quản trị nền tảng " + username + " của bạn " + action + ".\n"
+        + "Đường dẫn đăng nhập: https://sflow.io.vn/login\n"
+        + "Tên đăng nhập: " + username + "\n"
+        + "Mật khẩu tạm thời: " + password + "\n\n"
+        + "Vui lòng đổi mật khẩu ngay sau lần đăng nhập đầu tiên.\n"
+        + "Trân trọng,\nSFLOW — lienhe@sflow.io.vn";
+    String html = "<p>Xin chào " + html(fullName) + ",</p>"
+        + "<p>Tài khoản quản trị nền tảng <b>" + html(username) + "</b> của bạn " + action + ".</p>"
+        + "<p>Tên đăng nhập: <b>" + html(username) + "</b><br>"
+        + "Mật khẩu tạm thời: <b>" + html(password) + "</b></p>"
+        + "<p>Vui lòng đổi mật khẩu ngay sau lần đăng nhập đầu tiên.</p>"
+        + "<p>Trân trọng,<br>SFLOW — lienhe@sflow.io.vn</p>";
+    masterJdbc.update("insert into public.mail_outbox(tenant_id,recipient_email,subject,encrypted_body) values(null,?,?,?)",
+        recipient,
+        (reset ? "Mật khẩu mới cho tài khoản quản trị SFLOW — " : "Tài khoản quản trị SFLOW — ")
+            + username,
+        encrypt(body + "\n--SFLOW-HTML--\n" + html));
+    return true;
+  }
+
+  /**
+   * Thư báo hoá đơn kèm đường dẫn thanh toán (MAIL-08) — dùng khi lập hoá đơn và *Gửi lại thư* (BE-26).
+   */
+  public boolean enqueueInvoiceMail(String recipient, String tenantName, String invoiceNo,
+      String amount, String dueDate, String paymentUrl) {
+    if (!enabled || aesKey == null || recipient == null || recipient.isBlank()) return false;
+    String body = "Xin chào,\n\n"
+        + "SFLOW gửi bạn hoá đơn " + invoiceNo + " của doanh nghiệp " + tenantName + ".\n"
+        + "Số tiền: " + amount + "\n"
+        + "Hạn thanh toán: " + dueDate + "\n"
+        + "Đường dẫn thanh toán: " + paymentUrl + "\n\n"
+        + "Trân trọng,\nSFLOW — lienhe@sflow.io.vn";
+    String html = "<p>Xin chào,</p>"
+        + "<p>SFLOW gửi bạn hoá đơn <b>" + html(invoiceNo) + "</b> của doanh nghiệp "
+        + html(tenantName) + ".</p>"
+        + "<p>Số tiền: <b>" + html(amount) + "</b><br>Hạn thanh toán: <b>" + html(dueDate) + "</b></p>"
+        + "<p><a href=\"" + html(paymentUrl) + "\">Thanh toán trực tuyến</a></p>"
+        + "<p>Trân trọng,<br>SFLOW — lienhe@sflow.io.vn</p>";
+    masterJdbc.update("insert into public.mail_outbox(tenant_id,recipient_email,subject,encrypted_body) values(null,?,?,?)",
+        recipient,
+        "Hoá đơn " + invoiceNo + " — SFLOW",
+        encrypt(body + "\n--SFLOW-HTML--\n" + html));
+    return true;
+  }
+
   @Scheduled(fixedDelayString = "${SFLOW_MAIL_POLL_DELAY_MS:15000}")
   public void deliverPendingMessages() {
     if (!enabled) return;

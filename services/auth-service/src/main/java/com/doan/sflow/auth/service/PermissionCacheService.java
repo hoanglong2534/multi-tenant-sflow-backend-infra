@@ -23,13 +23,22 @@ public class PermissionCacheService {
         key ->
             Set.copyOf(
                 jdbc.query(
-                    "select distinct rp.permission_code from user_roles ur join role_permissions rp"
-                        + " on rp.role_id=ur.role_id where ur.user_id=?",
+                    "select distinct rp.permission_code from role_permissions rp where rp.role_id in ("
+                        + "select role_id from user_roles where user_id=? union "
+                        + "select pr.role_id from position_roles pr join users u on"
+                        + " u.position_id=pr.position_id where u.id=?)",
                     (rs, row) -> rs.getString(1),
+                    userId,
                     userId)));
   }
 
   public void evict(Long userId, String tenantCode) {
     cache.invalidate(tenantCode + ":" + userId);
+  }
+
+  /** Xoá mọi mục cache quyền của người dùng (mọi tenant) — dùng khi đổi chức danh/vai trò. */
+  public void evictUser(Long userId) {
+    String suffix = ":" + userId;
+    cache.asMap().keySet().removeIf(key -> key.endsWith(suffix));
   }
 }

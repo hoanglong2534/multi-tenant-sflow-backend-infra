@@ -62,8 +62,16 @@ public class TenantSchemaMigrationRunner implements ApplicationRunner {
     List<String> codes =
         jdbc.queryForList(
             "select code from public.tenants where status='ACTIVE' order by id", String.class);
-    for (String code : codes) migrateTenant(code);
-    log.info("Applied tenant schema migrations for {} active tenants", codes.size());
+    int migrated = 0;
+    for (String code : codes) {
+      try {
+        migrateTenant(code);
+        migrated++;
+      } catch (RuntimeException ex) {
+        log.error("Tenant schema migration failed at startup; tenantCode={}", code, ex);
+      }
+    }
+    log.info("Applied tenant schema migrations for {}/{} active tenants", migrated, codes.size());
   }
 
   public void migrateTenant(String tenantCode) {

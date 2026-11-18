@@ -60,4 +60,34 @@ class TenantFilterTest {
     assertEquals("ptit", contextSeenByHandler.get());
     assertNull(TenantContext.current());
   }
+
+  @Test
+  void internalPermissionEvictionUsesInternalTokenWithoutTenantJwt() throws Exception {
+    MockHttpServletRequest request =
+        new MockHttpServletRequest("POST", "/internal/permissions/evict");
+    request.addHeader("X-Internal-Token", "internal-token");
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    AtomicReference<String> contextSeenByHandler = new AtomicReference<>("handler-not-called");
+
+    filter.doFilter(
+        request, response, (req, res) -> contextSeenByHandler.set(TenantContext.current()));
+
+    assertEquals(200, response.getStatus());
+    assertNull(contextSeenByHandler.get());
+    assertNull(TenantContext.current());
+  }
+
+  @Test
+  void internalPermissionEvictionRejectsMissingInternalToken() throws Exception {
+    MockHttpServletRequest request =
+        new MockHttpServletRequest("POST", "/internal/permissions/evict");
+    MockHttpServletResponse response = new MockHttpServletResponse();
+    AtomicReference<String> contextSeenByHandler = new AtomicReference<>("handler-not-called");
+
+    filter.doFilter(
+        request, response, (req, res) -> contextSeenByHandler.set("handler-called"));
+
+    assertEquals(403, response.getStatus());
+    assertEquals("handler-not-called", contextSeenByHandler.get());
+  }
 }

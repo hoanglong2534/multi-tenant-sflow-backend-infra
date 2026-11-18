@@ -80,9 +80,14 @@ public class DelegationService {
   public List<Map<String, Object>> candidates(long actor, String query) {
     String like = query == null || query.isBlank() ? null : "%" + query.trim() + "%";
     return jdbc.queryForList(
-        "select id,username,full_name as \"fullName\",email from users where status='ACTIVE' and"
-            + " id<>? and (?::text is null or lower(full_name) like lower(?) or lower(username)"
-            + " like lower(?)) order by full_name,id limit 50",
+        "select u.id,u.username,u.full_name as \"fullName\",u.email,"
+            + "u.avatar_url as \"avatarUrl\",d.name as \"departmentName\","
+            + "p.name as \"positionName\",(select count(*) from ticket_steps s "
+            + "where s.assignee_user_id=u.id and s.status='PENDING') as \"openStepCount\" "
+            + "from users u left join departments d on d.id=u.department_id "
+            + "left join positions p on p.id=u.position_id where u.status='ACTIVE' and"
+            + " u.id<>? and (?::text is null or lower(u.full_name) like lower(?) or"
+            + " lower(u.username) like lower(?)) order by u.full_name,u.id limit 50",
         actor,
         like,
         like,

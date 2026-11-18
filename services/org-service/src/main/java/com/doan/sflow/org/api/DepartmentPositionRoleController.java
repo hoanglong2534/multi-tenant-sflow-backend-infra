@@ -2,6 +2,7 @@ package com.doan.sflow.org.api;
 
 import com.doan.sflow.org.service.OrganizationService;
 import com.doan.sflow.response.ApiResponse;
+import com.doan.sflow.response.PageMeta;
 import java.net.URI;
 import java.util.*;
 import org.springframework.http.ResponseEntity;
@@ -17,7 +18,15 @@ public class DepartmentPositionRoleController {
 
   @GetMapping("/api/departments")
   public ApiResponse<List<Map<String, Object>>> departments() {
-    return ApiResponse.ok(service.departmentTree());
+    List<Map<String, Object>> rows = service.departmentTree();
+    return ApiResponse.ok(
+        rows,
+        PageMeta.builder()
+            .page(0)
+            .size(rows.size())
+            .totalElements(rows.size())
+            .totalPages(rows.isEmpty() ? 0 : 1)
+            .build());
   }
 
   @PostMapping("/api/departments")

@@ -44,6 +44,7 @@ Useful LogQL queries:
 {namespace="sflow-app"} |= "requestId="
 ```
 
-The stack is intentionally ClusterIP-only. Do not expose Grafana through the
-public application host until authentication, TLS, and access policy are
-configured.
+The stack is intentionally ClusterIP-only. The install script removes the
+legacy public IngressRoute; keep Grafana available only through `kubectl
+port-forward` until a reviewed access policy, individual Viewer accounts, and
+TLS are in place.

@@ -417,7 +417,7 @@ public class WorkflowService {
     Object arg;
     switch (approver) {
       case "SPECIFIC_USER" -> { sql = "select ?::bigint as id"; arg = userId; }
-      case "SPECIFIC_ROLE" -> { sql = "select user_id as id from user_roles where role_id=?"; arg = roleId; }
+      case "SPECIFIC_ROLE" -> { sql = "select u.id from users u cross join (select ?::bigint as rid) wanted where u.status='ACTIVE' and (exists(select 1 from user_roles ur where ur.user_id=u.id and ur.role_id=wanted.rid) or exists(select 1 from position_roles pr where pr.position_id=u.position_id and pr.role_id=wanted.rid)) order by u.id"; arg = roleId; }
       case "DEPARTMENT_POOL" -> { sql = "select id from users where department_id=? and status='ACTIVE'"; arg = departmentId; }
       case "DEPARTMENT_MANAGER" -> {
         sql = "select d.manager_user_id as id from users requester join departments d on d.id=requester.department_id where requester.id=?";
@@ -558,7 +558,7 @@ public class WorkflowService {
     jdbc.update(
         "insert into workflow_steps(workflow_id,name,step_code,step_type,assignment_type,assignment_value,step_order,conditions,can_delegate,"
             + "approver_type,approver_rank_level,approver_user_id,approver_role_id,handling_department_id,fallback_user_id,sla_hours)"
-            + " values(?,?,?,?,?,?,?,?::jsonb,?,?,?,?,?,?,?,?)",
+            + " values(?,?,?,?,?,?::jsonb,?,?::jsonb,?,?,?,?,?,?,?,?)",
         workflowId,
         name,
         stepCode,

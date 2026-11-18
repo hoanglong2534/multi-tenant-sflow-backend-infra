@@ -219,7 +219,8 @@ public class AdditionalFormContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_06_16(
       @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(service.archive(Long.parseLong(id)));
+    Object reason = request == null ? null : request.get("reason");
+    return ApiResponse.ok(service.archive(Long.parseLong(id), reason == null ? null : reason.toString()));
   }
 
   @PostMapping("/api/forms/{id}/duplicate")

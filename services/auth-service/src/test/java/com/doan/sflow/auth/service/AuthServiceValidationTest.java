@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -88,8 +87,8 @@ class AuthServiceValidationTest {
   void bindsTenantContextAroundTenantLoginLookup() {
     JdbcTemplate tenantJdbc = mock(JdbcTemplate.class);
     JdbcTemplate masterJdbc = mock(JdbcTemplate.class);
-    when(masterJdbc.queryForObject(anyString(), eq(Long.class), any(Object[].class)))
-        .thenReturn(42L);
+    when(masterJdbc.queryForMap(anyString(), any(Object[].class)))
+        .thenReturn(Map.of("display_name", "PTIT", "status", "ACTIVE"));
     List<String> contextsSeenByTenantQueries = new ArrayList<>();
     when(tenantJdbc.queryForList(anyString(), any(Object[].class)))
         .thenAnswer(

@@ -223,9 +223,9 @@ public class AuthContractController {
             (String) t.get("displayName"),
             (String) t.get("logoUrl"),
             (String) t.get("primaryColor")),
-        (java.util.List<String>) m.get("permissions"),
+        (List<String>) m.get("permissions"),
         (Boolean) m.get("isTenantAdmin"),
-        (java.util.List<Long>) m.get("managedDepartmentIds"),
+        (List<Long>) m.get("managedDepartmentIds"),
         actingFor,
         (java.util.Map<String, Boolean>) m.get("modules"),
         (Boolean) m.get("mustChangePassword"),
@@ -307,11 +307,11 @@ public class AuthContractController {
   public record Me(
       MeUser user,
       TenantBranding tenant,
-      java.util.List<String> permissions,
+      List<String> permissions,
       boolean isTenantAdmin,
-      java.util.List<Long> managedDepartmentIds,
-      java.util.List<ActingFor> actingFor,
-      java.util.Map<String, Boolean> modules,
+      List<Long> managedDepartmentIds,
+      List<ActingFor> actingFor,
+      Map<String, Boolean> modules,
       boolean mustChangePassword,
       boolean privacyNoticeRequired) {}
 

@@ -449,54 +449,6 @@ public class AdditionalTicketContractController {
     return ApiResponse.ok(service.recall(Long.parseLong(id), currentUser()));
   }
 
-  @PostMapping("/api/tickets/{id}/cancel-requests")
-  @Operation(
-      operationId = "ep_08_24",
-      summary = "Đề nghị huỷ đơn đã qua ít nhất một bước",
-      description = "EP-08-24 · Quyền: `TICKET_CANCEL` ⚙ OWNER")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_24(
-      @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(
-        service.requestCancel(
-            Long.parseLong(id),
-            currentUser(),
-            request == null ? null : (String) request.get("reason")));
-  }
-
-  @GetMapping("/api/tickets/{id}/transfer-candidates")
-  @Operation(
-      operationId = "ep_08_25",
-      summary = "Người trong cùng đơn vị để đề xuất nhận việc",
-      description = "EP-08-25 · Quyền: AUTH ⚙ ASSIGNEE")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_25(
-      @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        Map.of(
-            "candidates",
-            service.transferCandidates(
-                Long.parseLong(id), currentUser(), queryParameters.getFirst("q"))));
-  }
-
-  @PostMapping("/api/tickets/{id}/transfer-requests")
-  @Operation(
-      operationId = "ep_08_26",
-      summary = "Xin chuyển việc được giao",
-      description = "EP-08-26 · Quyền: AUTH ⚙ ASSIGNEE")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_26(
-      @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    Object raw = request == null ? null : request.get("proposedUserId");
-    Long target = raw instanceof Number n ? n.longValue() : null;
-    return ApiResponse.ok(
-        service.requestTransfer(
-            Long.parseLong(id),
-            currentUser(),
-            target,
-            request == null ? null : (String) request.get("reason")));
-  }
-
   @PostMapping("/api/tickets/{id}/resubmit")
   @Operation(
       operationId = "ep_08_27",
@@ -553,98 +505,6 @@ public class AdditionalTicketContractController {
     return ApiResponse.ok(service.release(Long.parseLong(id), currentUser()));
   }
 
-  @GetMapping("/api/tickets/transfer-requests")
-  @Operation(
-      operationId = "ep_08_31",
-      summary = "Đề nghị chuyển việc chờ tôi quyết định",
-      description = "EP-08-31 · Quyền: `TICKET_REASSIGN` ⚙ DEPT_MANAGER")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<List<Map<String, Object>>> ep_08_31(
-      @RequestParam MultiValueMap<String, String> queryParameters) {
-    List<Map<String, Object>> rows = service.transferRequests(currentUser(), normalizeRequestStatus(queryParameters.getFirst("status")));
-    return page(rows, queryParameters);
-  }
-
-  @PostMapping("/api/tickets/transfer-requests/{id}/approve")
-  @Operation(
-      operationId = "ep_08_32",
-      summary = "Chấp thuận chuyển việc — một giao dịch",
-      description = "EP-08-32 · Quyền: `TICKET_REASSIGN` ⚙ DEPT_MANAGER")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_32(
-      @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    Object raw = request == null ? null : request.get("toUserId");
-    Long assigned = raw instanceof Number n ? n.longValue() : null;
-    return ApiResponse.ok(
-        service.decideTransfer(
-            Long.parseLong(id),
-            currentUser(),
-            assigned,
-            request == null ? null : (String) request.get("note"),
-            true));
-  }
-
-  @PostMapping("/api/tickets/transfer-requests/{id}/reject")
-  @Operation(
-      operationId = "ep_08_33",
-      summary = "Từ chối đề nghị chuyển việc kèm lý do",
-      description = "EP-08-33 · Quyền: `TICKET_REASSIGN` ⚙ DEPT_MANAGER")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_33(
-      @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(
-        service.decideTransfer(
-            Long.parseLong(id),
-            currentUser(),
-            null,
-            request == null ? null : (String) request.get("reason"),
-            false));
-  }
-
-  @GetMapping("/api/tickets/cancel-requests")
-  @Operation(
-      operationId = "ep_08_34",
-      summary = "Đề nghị huỷ đơn chờ tôi quyết định",
-      description = "EP-08-34 · Quyền: `TICKET_CANCEL` ⚙ HOLDER")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<List<Map<String, Object>>> ep_08_34(
-      @RequestParam MultiValueMap<String, String> queryParameters) {
-    List<Map<String, Object>> rows = service.cancelRequests(currentUser(), normalizeRequestStatus(queryParameters.getFirst("status")));
-    return page(rows, queryParameters);
-  }
-
-  @PostMapping("/api/tickets/cancel-requests/{id}/approve")
-  @Operation(
-      operationId = "ep_08_35",
-      summary = "Chấp thuận huỷ đơn — các bước còn lại bỏ qua",
-      description = "EP-08-35 · Quyền: `TICKET_CANCEL` ⚙ HOLDER")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_35(
-      @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(
-        service.decideCancel(
-            Long.parseLong(id),
-            currentUser(),
-            true,
-            request == null ? null : (String) request.get("note")));
-  }
-
-  @PostMapping("/api/tickets/cancel-requests/{id}/reject")
-  @Operation(
-      operationId = "ep_08_36",
-      summary = "Từ chối đề nghị huỷ kèm lý do — đơn chạy tiếp",
-      description = "EP-08-36 · Quyền: `TICKET_CANCEL` ⚙ HOLDER")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_36(
-      @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(
-        service.decideCancel(
-            Long.parseLong(id),
-            currentUser(),
-            false,
-            request == null ? null : (String) request.get("reason")));
-  }
-
   @GetMapping("/api/tickets/delegations")
   @Operation(
       operationId = "ep_08_37",
@@ -668,10 +528,9 @@ public class AdditionalTicketContractController {
   @io.swagger.v3.oas.annotations.responses.ApiResponse(
       responseCode = "200",
       description = "Người dùng có thể nhận ủy quyền")
-  public ApiResponse<Map<String, Object>> ep_08_38(
+  public ApiResponse<List<Map<String, Object>>> ep_08_38(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        Map.of("candidates", delegations.candidates(currentUser(), queryParameters.getFirst("q"))));
+    return ApiResponse.ok(delegations.candidates(currentUser(), queryParameters.getFirst("q")));
   }
 
   @PostMapping("/api/tickets/delegations")
@@ -846,39 +705,6 @@ public class AdditionalTicketContractController {
         .body(bytes);
   }
 
-  @GetMapping("/api/reports/processing-time")
-  @Operation(
-      operationId = "ep_10_09",
-      summary = "Báo cáo thời gian xử lý theo người và theo tổng thời gian đơn",
-      description =
-          "EP-10-09 · Quyền: `REPORT_VIEW` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL`")
-  @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_10_09(
-      @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        service.reportProcessingTime(currentUser(), reportFilters(queryParameters)));
-  }
-
-  @GetMapping("/api/reports/processing-time/export")
-  @Operation(
-      operationId = "ep_10_10",
-      summary = "Xuất báo cáo thời gian xử lý — 3 trang tính",
-      description =
-          "EP-10-10 · Quyền: `REPORT_EXPORT` · lọc theo `TICKET_VIEW_DEPT`, `TICKET_VIEW_ALL`")
-  @SecurityRequirement(name = "bearerAuth")
-  public ResponseEntity<byte[]> ep_10_10(
-      @RequestParam MultiValueMap<String, String> queryParameters) {
-    byte[] bytes =
-        service.exportProcessingReport(currentUser(), reportFilters(queryParameters));
-    return ResponseEntity.ok()
-        .header(
-            HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"processing-time-report.xlsx\"")
-        .contentType(
-            MediaType.parseMediaType(
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
-        .body(bytes);
-  }
-
   private int parseInt(MultiValueMap<String, String> params, String key, int fallback) {
     try {
       return params.getFirst(key) == null ? fallback : Integer.parseInt(params.getFirst(key));
@@ -904,7 +730,7 @@ public class AdditionalTicketContractController {
 
   private Map<String,String> ticketFilters(MultiValueMap<String,String> params, boolean includeDepartment) {
     Map<String,String> filters = new java.util.LinkedHashMap<>();
-    for (String key : List.of("categoryId","formId","submittedFrom","submittedTo","overdueOnly","handledBy","handledFrom","handledTo","completedFrom","completedTo","duration","delegationId","awaitingMyAssignment")) {
+    for (String key : List.of("categoryId","formId","submittedFrom","submittedTo","overdueOnly","completedFrom","completedTo","delegationId","awaitingMyAssignment")) {
       String value = joined(params, key); if (value != null) filters.put(key, value);
     }
     if (includeDepartment && joined(params,"departmentId") != null) filters.put("departmentId", joined(params,"departmentId"));
@@ -920,10 +746,6 @@ public class AdditionalTicketContractController {
     PageMeta meta = PageMeta.builder().page(page).size(size).totalElements(rows.size())
         .totalPages((int) Math.ceil(rows.size() / (double) size)).sort("createdAt,desc").build();
     return ApiResponse.ok(rows.subList(start, end), meta);
-  }
-
-  private String normalizeRequestStatus(String status) {
-    return "DECIDED".equals(status) ? "APPROVED,REJECTED,CANCELLED" : status;
   }
 
   private long currentUser() {

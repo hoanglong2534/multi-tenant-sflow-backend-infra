@@ -119,7 +119,7 @@ spec:
     spec:
       containers:
         - name: grafana
-          image: grafana/grafana:11.1.0
+          image: grafana/grafana:11.6.16
           ports:
             - name: http
               containerPort: 3000
@@ -129,9 +129,9 @@ spec:
             - name: GF_USERS_ALLOW_SIGN_UP
               value: "false"
             - name: GF_SERVER_ROOT_URL
-              value: "https://sflow.io.vn/admin/grafana"
+              value: "http://localhost:3000/"
             - name: GF_SERVER_SERVE_FROM_SUB_PATH
-              value: "true"
+              value: "false"
             - name: GF_SECURITY_ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:

@@ -2,9 +2,10 @@ apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
   name: legacy-tenant-resource-path
+  namespace: sflow-app
 spec:
   replacePathRegex:
-    regex: ^/api/t/(users|departments|roles|positions|permissions|forms|workflows|tickets|notifications|reports|delegations|transfer-requests|cancel-requests)(/.*)?$
+    regex: ^/api/t/(users|departments|roles|positions|permissions|forms|workflows|tickets|notifications|reports|delegations)(/.*)?$
     replacement: /api/$1$2
 ---
 apiVersion: traefik.io/v1alpha1
@@ -50,7 +51,7 @@ spec:
       services:
         - name: ticket-service
           port: 8085
-    - match: Host(`sflow.io.vn`) && PathRegexp(`^/api/t/(notifications|delegations|transfer-requests|cancel-requests)(/.*)?$`)
+    - match: Host(`sflow.io.vn`) && PathRegexp(`^/api/t/(notifications|delegations)(/.*)?$`)
       kind: Rule
       middlewares:
         - name: legacy-tenant-resource-path

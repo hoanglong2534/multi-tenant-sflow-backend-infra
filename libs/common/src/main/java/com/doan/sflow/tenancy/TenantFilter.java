@@ -122,8 +122,10 @@ public class TenantFilter extends OncePerRequestFilter {
 
   private boolean isInternalUserCall(HttpServletRequest request) {
     String path = request.getRequestURI();
-    return isInternalApi(request) && !path.startsWith("/internal/tenants/")
-        && !path.equals("/internal/tenants");
+    return isInternalApi(request)
+        && !path.startsWith("/internal/tenants/")
+        && !path.equals("/internal/tenants")
+        && !("POST".equals(request.getMethod()) && "/internal/permissions/evict".equals(path));
   }
 
   private String tenantCodeFromPreLoginPath(HttpServletRequest request) {

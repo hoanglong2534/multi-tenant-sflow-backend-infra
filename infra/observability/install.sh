@@ -11,12 +11,9 @@ kubectl -n "${NAMESPACE}" create secret generic grafana-admin \
 kubectl apply -f "${ROOT}/loki.yaml"
 kubectl apply -f "${ROOT}/promtail.yaml"
 kubectl apply -f "${ROOT}/grafana.yaml"
-kubectl -n "${NAMESPACE}" delete ingressroute grafana --ignore-not-found=true
+kubectl apply -f "${ROOT}/grafana-ingress-route.yaml"
 
 kubectl -n "${NAMESPACE}" rollout status deployment/loki --timeout=180s
 kubectl -n "${NAMESPACE}" rollout status daemonset/promtail --timeout=180s
 kubectl -n "${NAMESPACE}" rollout status deployment/grafana --timeout=180s
 
-echo "Grafana: kubectl -n ${NAMESPACE} port-forward svc/grafana 3000:3000"
-echo "Username: admin"
-echo "Password: kubectl -n ${NAMESPACE} get secret grafana-admin -o jsonpath='{.data.password}' | base64 -d"

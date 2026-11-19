@@ -1,7 +1,6 @@
 # SFLOW log monitoring
 
-This stack keeps application logs in Kubernetes and provides searchable views
-without exposing a monitoring service publicly:
+This stack keeps application logs in Kubernetes and provides searchable views:
 
 - **Promtail** reads pod stdout from the node and sends it to Loki.
 - **Loki** stores log chunks on a `local-path` PVC for seven days.
@@ -14,14 +13,17 @@ Install from the backend repository root:
 bash infra/observability/install.sh
 ```
 
-Open Grafana locally:
+## Access
+
+- **From the app UI (System Admin):** `https://sflow.io.vn/admin/grafana/` (served via Traefik IngressRoute in `grafana-ingress-route.yaml`, Grafana configured with subpath).
+- **Locally (port-forward):**
 
 ```bash
 kubectl -n sflow-observability port-forward svc/grafana 3000:3000
+# then open http://localhost:3000
 ```
 
-Then open `http://localhost:3000`, sign in as `admin`, and retrieve the generated
-password with:
+Sign in as `admin`. Retrieve the password with:
 
 ```bash
 kubectl -n sflow-observability get secret grafana-admin \
@@ -43,8 +45,3 @@ Useful LogQL queries:
 {namespace="sflow-app"} |~ "status=5[0-9][0-9]"
 {namespace="sflow-app"} |= "requestId="
 ```
-
-The stack is intentionally ClusterIP-only. The install script removes the
-legacy public IngressRoute; keep Grafana available only through `kubectl
-port-forward` until a reviewed access policy, individual Viewer accounts, and
-TLS are in place.

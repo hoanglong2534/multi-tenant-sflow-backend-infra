@@ -1,0 +1,157 @@
+# RAG service (Python, FastAPI) — assistant & knowledge base (MOD-11).
+# Manifests integrated from sflow-rag/deploy/k8s. Requires:
+# - Secret sflow-backend-secrets (shared): SFLOW_JWT_SECRET_BASE64, SFLOW_APP_AES_KEY_BASE64, SFLOW_INTERNAL_TOKEN
+# - Secret rag-service-secrets: GEMINI_API_KEY
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-service-config
+data:
+  APP_ENV: "prod"
+
+  SFLOW_URL_PLATFORM: "http://org-service:8082"
+  SFLOW_URL_ORG: "http://org-service:8082"
+  SFLOW_URL_TICKET: "http://ticket-service:8085"
+
+  REDIS_URL: "redis://redis-service.sflow-shared-infra:6379/0"
+  UPLOAD_DIR: "/data/uploads"
+
+  LLM_PROVIDER: "gemini"
+  EMBEDDING_MODEL: "gemini-embedding-2"
+  CHAT_MODEL: "gemini-flash-lite-latest"
+  AI_DAILY_CALL_CAP: "800"
+  EMBEDDING_BATCH_SIZE: "20"
+  EMBEDDING_REQUESTS_PER_MINUTE: "90"
+
+  # Tối ưu token/lượt gọi: giảm số đoạn đưa vào prompt và số ứng viên truy xuất.
+  RETRIEVAL_TOP_K: "3"
+  RETRIEVAL_CANDIDATES: "10"
+  RETRIEVAL_HYBRID: "false"
+
+  TENANT_POOL_MAX_SIZE: "2"
+  TENANT_POOL_IDLE_SECONDS: "1800"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rag-service-uploads
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: local-path
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-service
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-service
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rag-service
+    spec:
+      terminationGracePeriodSeconds: 30
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: rag-service
+          image: ghcr.io/doan/sflow-rag-service:0.0.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8086
+          envFrom:
+            - configMapRef:
+                name: rag-service-config
+          env:
+            - name: SFLOW_JWT_SECRET_BASE64
+              valueFrom:
+                secretKeyRef:
+                  name: sflow-backend-secrets
+                  key: SFLOW_JWT_SECRET_BASE64
+            - name: SFLOW_APP_AES_KEY_BASE64
+              valueFrom:
+                secretKeyRef:
+                  name: sflow-backend-secrets
+                  key: SFLOW_APP_AES_KEY_BASE64
+            - name: SFLOW_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: sflow-backend-secrets
+                  key: SFLOW_INTERNAL_TOKEN
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: rag-service-secrets
+                  key: GEMINI_API_KEY
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: uploads
+              mountPath: /data/uploads
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: rag-service-uploads
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-service
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rag-service
+  ports:
+    - name: http
+      port: 8086
+      targetPort: http

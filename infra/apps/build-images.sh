@@ -4,6 +4,7 @@ set -euo pipefail
 REGISTRY="${REGISTRY:?Set REGISTRY, for example docker.io/your-dockerhub-user}"
 TAG="${TAG:-0.0.1}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+RAG_ROOT="${RAG_ROOT:-${ROOT}/../SaaS-Multi-tenant-SFLOW/sflow-rag}"
 
 declare -A IMAGES=(
   [auth-service]=sflow-auth-service
@@ -22,5 +23,14 @@ for module in "${!IMAGES[@]}"; do
     "${ROOT}"
   docker push "${image}"
 done
+
+if [[ -f "${RAG_ROOT}/Dockerfile" ]]; then
+  rag_image="${REGISTRY}/sflow-rag-service:${TAG}"
+  echo "Building ${rag_image} from ${RAG_ROOT}"
+  docker build --tag "${rag_image}" "${RAG_ROOT}"
+  docker push "${rag_image}"
+else
+  echo "Skipping rag-service image build: ${RAG_ROOT}/Dockerfile not found (set RAG_ROOT if needed)." >&2
+fi
 
 echo "Images pushed with tag ${TAG}"

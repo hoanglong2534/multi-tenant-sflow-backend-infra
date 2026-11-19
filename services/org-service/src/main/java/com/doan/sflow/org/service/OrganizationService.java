@@ -2805,28 +2805,32 @@ public class OrganizationService {
     long days = java.time.temporal.ChronoUnit.DAYS.between(start, end) + 1;
     java.time.LocalDate previousStart = start.minusDays(days), previousEnd = start.minusDays(1);
     Map<String, Object> result = new LinkedHashMap<>();
-    result.put("firstMonth", jdbc.queryForObject("select to_char(min(created_at),'YYYY-MM') from public.tenants", String.class));
-    result.put("tenantTotal", jdbc.queryForObject("select count(*) from public.tenants where status<>'DELETED'", Long.class));
-    result.put("newInPeriod", jdbc.queryForObject("select count(*) from public.tenants where created_at::date between ? and ?", Long.class, start, end));
+    result.put("firstMonth", masterJdbc.queryForObject("select to_char(min(created_at),'YYYY-MM') from public.tenants", String.class));
+    result.put("tenantTotal", masterJdbc.queryForObject("select count(*) from public.tenants where status<>'DELETED'", Long.class));
+    result.put("newInPeriod", masterJdbc.queryForObject("select count(*) from public.tenants where created_at::date between ? and ?", Long.class, start, end));
     Map<String, Object> byStatus = new LinkedHashMap<>();
     for (String status : List.of("PENDING", "PROVISIONING", "PROVISION_FAILED", "ACTIVE", "SUSPENDED", "EXPIRED", "TERMINATED")) {
       // DB lưu trạng thái chấm dứt là `DELETED`; hợp đồng FE là `TERMINATED`.
-      Long count =
-          jdbc.queryForObject(
-              "TERMINATED".equals(status)
-                  ? "select count(*) from public.tenants where status in ('TERMINATED','DELETED')"
-                  : "select count(*) from public.tenants where status=?",
-              Long.class,
-              status);
+      Long count;
+      if ("TERMINATED".equals(status)) {
+        count =
+            masterJdbc.queryForObject(
+                "select count(*) from public.tenants where status in ('TERMINATED','DELETED')",
+                Long.class);
+      } else {
+        count =
+            masterJdbc.queryForObject(
+                "select count(*) from public.tenants where status=?", Long.class, status);
+      }
       byStatus.put(status, count == null ? 0 : count);
     }
     result.put("byStatus", byStatus);
     result.put("revenue", paidRevenue(start, end));
     result.put("previousRevenue", paidRevenue(previousStart, previousEnd));
-    result.put("outstanding", jdbc.queryForMap(
+    result.put("outstanding", masterJdbc.queryForMap(
         "select count(*) count,coalesce(sum(amount),0) amount from public.invoices where status in ('PENDING','PROCESSING','FAILED')"));
     List<Map<String, Object>> packageCounts = new ArrayList<>();
-    for (Map<String, Object> row : jdbc.queryForList(
+    for (Map<String, Object> row : masterJdbc.queryForList(
         "select p.id package_id,p.package_name,count(t.id) tenant_count from public.service_packages p"
             + " left join public.tenants t on t.status<>'DELETED' and coalesce((select s.package_id"
             + " from public.tenant_subscriptions s where s.tenant_id=t.id"
@@ -2842,7 +2846,7 @@ public class OrganizationService {
     alerts.put("overQuota", List.of());
     alerts.put("outdatedSchema", List.of());
     List<Map<String, Object>> expiring = new ArrayList<>();
-    for (Map<String, Object> row : jdbc.queryForList(
+    for (Map<String, Object> row : masterJdbc.queryForList(
         "select t.id tenant_id,t.code tenant_code,t.display_name tenant_name,s.end_date expire_date,(s.end_date-current_date) days_left from public.tenants t join public.tenant_subscriptions s on s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date) where t.status='ACTIVE' and s.end_date between current_date and current_date+30 order by s.end_date")) {
       expiring.add(Map.of("tenantId", row.get("tenant_id"), "tenantCode", row.get("tenant_code"),
           "tenantName", row.get("tenant_name"), "expireDate", apiDate(row.get("expire_date")), "daysLeft", row.get("days_left")));
@@ -2865,7 +2869,7 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     java.time.LocalDate start = java.time.LocalDate.parse(from), end = java.time.LocalDate.parse(to);
     Map<String, Object> result = new LinkedHashMap<>();
-    Map<String, Object> summary = jdbc.queryForMap(
+    Map<String, Object> summary = masterJdbc.queryForMap(
         "select coalesce(sum(amount) filter(where status='PAID'),0) collected,"
             + "count(*) filter(where status='PAID') paid_count,"
             + "coalesce(sum(amount) filter(where status in ('PENDING','PROCESSING','FAILED')),0) outstanding,"
@@ -2876,12 +2880,12 @@ public class OrganizationService {
     List<Map<String, Object>> byMonth = new ArrayList<>();
     for (java.time.YearMonth cursor = java.time.YearMonth.from(start); !cursor.isAfter(java.time.YearMonth.from(end)); cursor = cursor.plusMonths(1)) {
       java.time.LocalDate monthStart = cursor.atDay(1), monthEnd = cursor.atEndOfMonth();
-      Map<String, Object> agg = jdbc.queryForMap("select coalesce(sum(amount),0) amount,count(*) invoice_count from public.invoices where status='PAID' and paid_at::date between ? and ?", monthStart, monthEnd);
+      Map<String, Object> agg = masterJdbc.queryForMap("select coalesce(sum(amount),0) amount,count(*) invoice_count from public.invoices where status='PAID' and paid_at::date between ? and ?", monthStart, monthEnd);
       byMonth.add(Map.of("month", cursor.toString(), "amount", agg.get("amount"), "count", agg.get("invoice_count")));
     }
     result.put("byMonth", byMonth);
     List<Map<String, Object>> byPackage = new ArrayList<>();
-    for (Map<String, Object> row : jdbc.queryForList(
+    for (Map<String, Object> row : masterJdbc.queryForList(
         "select p.id package_id,p.package_name,sum(i.amount) amount,count(*) invoice_count from public.invoices i join public.tenant_subscriptions s on s.id=i.subscription_id join public.service_packages p on p.id=s.package_id where i.status='PAID' and i.paid_at::date between ? and ? group by p.id,p.package_name order by sum(i.amount) desc", start, end)) {
       byPackage.add(Map.of("packageId", row.get("package_id"), "packageName", row.get("package_name"), "amount", row.get("amount"), "count", row.get("invoice_count")));
     }
@@ -2889,7 +2893,7 @@ public class OrganizationService {
     java.time.LocalDate unpaidFrom = month == null ? start : java.time.YearMonth.parse(month).atDay(1);
     java.time.LocalDate unpaidTo = month == null ? end : java.time.YearMonth.parse(month).atEndOfMonth();
     List<Map<String, Object>> unpaidInvoices = new ArrayList<>();
-    for (Map<String, Object> row : jdbc.queryForList(
+    for (Map<String, Object> row : masterJdbc.queryForList(
         "select i.id invoice_id,i.invoice_number invoice_no,t.display_name tenant_name,i.amount,i.due_date,"
             + "greatest(current_date-coalesce(i.due_date,current_date),0) overdue_days,i.status from public.invoices i join public.tenants t on t.id=i.tenant_id "
             + "where i.status in ('PENDING','PROCESSING','FAILED') and i.created_at::date between ? and ? order by overdue_days desc,i.due_date", unpaidFrom, unpaidTo)) {
@@ -2898,12 +2902,12 @@ public class OrganizationService {
           "overdueDays", row.get("overdue_days"), "status", row.get("status")));
     }
     result.put("unpaidInvoices", unpaidInvoices);
-    result.put("packages", jdbc.queryForList("select id,name from (select id,package_name name from public.service_packages) p order by name"));
+    result.put("packages", masterJdbc.queryForList("select id,name from (select id,package_name name from public.service_packages) p order by name"));
     return result;
   }
 
   private java.math.BigDecimal paidRevenue(java.time.LocalDate from, java.time.LocalDate to) {
-    return jdbc.queryForObject("select coalesce(sum(amount),0) from public.invoices where status='PAID' and paid_at::date between ? and ?", java.math.BigDecimal.class, from, to);
+    return masterJdbc.queryForObject("select coalesce(sum(amount),0) from public.invoices where status='PAID' and paid_at::date between ? and ?", java.math.BigDecimal.class, from, to);
   }
 
   public Map<String, Object> platformAuditLogs(
@@ -2943,7 +2947,7 @@ public class OrganizationService {
             + " then (l.detail->>'tenantId')::bigint end=?::bigint)");
     Collections.addAll(args, tenantId, tenantId);
     List<Map<String, Object>> rows = new ArrayList<>();
-    List<Map<String, Object>> rawRows = jdbc.queryForList(
+    List<Map<String, Object>> rawRows = masterJdbc.queryForList(
         "select l.id,l.actor_admin_id,l.action,l.detail,l.created_at,"
             + "a.full_name actor_name,t.id tenant_id,t.code tenant_code,t.display_name tenant_name "
             + "from public.platform_audit_logs l left join public.system_admins a on a.id=l.actor_admin_id "
@@ -2969,7 +2973,7 @@ public class OrganizationService {
       item.put("ipAddress", null);
       rows.add(item);
     }
-    Long total = jdbc.queryForObject(
+    Long total = masterJdbc.queryForObject(
         "select count(*) from public.platform_audit_logs l" + where, Long.class, args.toArray());
     return Map.of("data", rows, "meta", PageMeta.builder().page(page).size(size)
         .totalElements(total == null ? 0 : total)

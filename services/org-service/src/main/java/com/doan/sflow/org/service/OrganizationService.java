@@ -75,8 +75,27 @@ public class OrganizationService {
           Map.entry("status", "u.status"),
           Map.entry("department", "d.name"),
           Map.entry("position", "p.name"));
-  /** Ba trạng thái tài khoản hợp lệ của bộ lọc (EP-05-22). */
-  private static final List<String> USER_STATUSES = List.of("ACTIVE", "LOCKED", "ANONYMIZED");
+  /** Các trạng thái tài khoản hợp lệ của bộ lọc (EP-05-22) — khớp ràng buộc `ck_users_status` của CSDL tenant. */
+  private static final List<String> USER_STATUSES =
+      List.of("ACTIVE", "LOCKED", "ANONYMIZED", "INACTIVE");
+
+  /** Chuẩn hoá bộ lọc trạng thái: mặc định ACTIVE, bỏ giá trị rỗng và từ chối giá trị không hợp lệ. */
+  static List<String> normalizeUserStatuses(List<String> statuses) {
+    List<String> statusList =
+        statuses == null
+            ? List.of()
+            : statuses.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(value -> !value.isEmpty())
+                .toList();
+    if (statusList.isEmpty()) return List.of("ACTIVE");
+    for (String status : statusList)
+      if (!USER_STATUSES.contains(status))
+        throw new BusinessException("MSG-58", "status không hợp lệ", HttpStatus.BAD_REQUEST);
+    return statusList;
+  }
+
   private final JdbcTemplate jdbc;
   private final DataSource dataSource;
   private final DataSource tenantPool;
@@ -5331,18 +5350,7 @@ public class OrganizationService {
     String col = USER_SORT_COLUMNS.get(field);
     if (col == null || !("asc".equals(direction) || "desc".equals(direction)))
       throw error("MSG-58", "Trường sắp xếp không hợp lệ", HttpStatus.BAD_REQUEST);
-    List<String> statusList =
-        statuses == null
-            ? List.of()
-            : statuses.stream()
-                .filter(Objects::nonNull)
-                .map(String::trim)
-                .filter(value -> !value.isEmpty())
-                .toList();
-    if (statusList.isEmpty()) statusList = List.of("ACTIVE");
-    for (String status : statusList)
-      if (!USER_STATUSES.contains(status))
-        throw error("MSG-58", "status không hợp lệ", HttpStatus.BAD_REQUEST);
+    List<String> statusList = normalizeUserStatuses(statuses);
 
     String statusArray = sqlArray(statusList);
     String departmentArray = sqlArray(departmentIds);

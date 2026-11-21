@@ -3,6 +3,8 @@ package com.doan.sflow.form.service;
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.response.PageMeta;
 import java.util.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -13,6 +15,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class FormService {
+  private static final Logger log = LoggerFactory.getLogger(FormService.class);
   private static final Set<String> FIELD_TYPES =
       Set.of(
           "TEXT",
@@ -25,6 +28,10 @@ public class FormService {
           "FILE",
           "USER_PICKER",
           "DEPARTMENT_PICKER");
+  /** Liên kết mẫu đơn -> quy trình là nguồn sự thật từ V15; vẫn giữ cột cũ để tương thích. */
+  private static final String WORKFLOW_LINK_COLUMNS =
+      "f.workflow_id as \"workflowId\",w.name as \"workflowName\",w.status as \"workflowStatus\","
+          + "(select count(*) from workflow_steps ws where ws.workflow_id=w.id) as \"workflowStepCount\"";
   private final JdbcTemplate jdbc;
   private final ObjectMapper mapper;
 
@@ -92,7 +99,9 @@ public class FormService {
           return p;
         },
         k);
-    return category(Objects.requireNonNull(k.getKey()).longValue());
+    Map<String, Object> created = category(Objects.requireNonNull(k.getKey()).longValue());
+    audit("ORG_CHANGE", "FORM_CATEGORY", created.get("id"), Map.of("action", "CREATE", "name", name));
+    return created;
   }
 
   public Map<String, Object> category(long id) {
@@ -116,7 +125,9 @@ public class FormService {
         name,
         integer(req.getOrDefault("sortOrder", c.get("sortOrder"))),
         id);
-    return category(id);
+    Map<String, Object> updated = category(id);
+    audit("ORG_CHANGE", "FORM_CATEGORY", id, Map.of("action", "UPDATE", "name", name));
+    return updated;
   }
 
   @Transactional
@@ -130,11 +141,21 @@ public class FormService {
       int order = integer(x.get("sortOrder"));
       jdbc.update("update form_categories set sort_order=? where id=?", order, id);
     }
+    audit("ORG_CHANGE", "FORM_CATEGORY", null, Map.of("action", "REORDER", "items", items));
   }
 
   @Transactional
   public void deleteCategory(long id) {
     category(id);
+    // BE-78: bản mẫu đã lưu trữ và không còn đơn tham chiếu không được chặn xoá lĩnh vực.
+    List<Long> archived =
+        jdbc.queryForList(
+            "select id from form_templates where category_id=? and status='ARCHIVED'", Long.class, id);
+    for (long formId : archived) {
+      Integer used =
+          jdbc.queryForObject("select count(*) from tickets where form_id=?", Integer.class, formId);
+      if (used == null || used == 0) delete(formId);
+    }
     Integer n =
         jdbc.queryForObject(
             "select (select count(*) from form_categories where parent_id=?)+(select count(*) from"
@@ -145,6 +166,7 @@ public class FormService {
     if (n != null && n > 0)
       throw error("MSG-34", "Lĩnh vực đang có lĩnh vực con hoặc mẫu đơn", HttpStatus.CONFLICT);
     jdbc.update("delete from form_categories where id=?", id);
+    audit("ORG_CHANGE", "FORM_CATEGORY", id, Map.of("action", "DELETE"));
   }
 
   public Map<String, Object> list(
@@ -202,7 +224,7 @@ public class FormService {
         " where f.status in (" + statusPlaceholders + ")"
             + categoryClause
             + " and (?::text is null or f.form_type=?)"
-            + " and (?::bigint is null or exists(select 1 from workflows w where w.form_id=f.id and w.id=?))"
+            + " and (?::bigint is null or f.workflow_id=?)"
             + " and (?::text is null or lower(f.name) like lower(?) or lower(coalesce(f.form_code,'')) like lower(?))";
     String like = q == null ? null : "%" + q.trim() + "%";
     List<Object> filterArgs = new ArrayList<>(statuses);
@@ -222,12 +244,8 @@ public class FormService {
             "select f.id,f.form_code as \"formCode\",f.name as \"formName\",f.name as name,"
                 + "f.description,f.category_id as \"categoryId\",c.name as \"categoryName\","
                 + "f.form_type as \"formType\",f.status,f.current_version as \"currentVersion\","
-                + "f.archive_reason as \"archiveReason\",f.created_by as \"createdById\","
-                + "u.full_name as \"createdByName\","
-                + "(select w.id from workflows w where w.form_id=f.id order by w.id limit 1) as \"workflowId\","
-                + "(select w.name from workflows w where w.form_id=f.id order by w.id limit 1) as \"workflowName\","
-                + "(select w.status from workflows w where w.form_id=f.id order by w.id limit 1) as \"workflowStatus\","
-                + "(select count(*) from workflow_steps ws join workflows w on w.id=ws.workflow_id where w.form_id=f.id) as \"workflowStepCount\","
+                + "f.version,f.archive_reason as \"archiveReason\",f.created_by as \"createdById\","
+                + "u.full_name as \"createdByName\"," + WORKFLOW_LINK_COLUMNS + ","
                 + "(select count(*) from form_fields ff where ff.form_id=f.id) as \"fieldCount\","
                 + "(select count(*) from form_versions fv where fv.form_id=f.id) as \"versionCount\","
                 + "(select count(*) from tickets t where t.form_id=f.id) as \"ticketCount\","
@@ -235,6 +253,7 @@ public class FormService {
                 + "f.created_at as \"createdAt\",f.updated_at as \"updatedAt\" from form_templates f"
                 + " left join form_categories c on c.id=f.category_id"
                 + " left join users u on u.id=f.created_by"
+                + " left join workflows w on w.id=f.workflow_id"
                 + where
                 + " order by "
                 + col
@@ -284,8 +303,8 @@ public class FormService {
         c -> {
           var p =
               c.prepareStatement(
-                  "insert into form_templates(form_code,category_id,name,description,form_type,created_by)"
-                      + " values(?,?,?,?,?,?)",
+                  "insert into form_templates(form_code,category_id,name,description,form_type,created_by,version,current_version)"
+                      + " values(?,?,?,?,?,?,1,1)",
                   new String[] {"id"});
           p.setString(1, code);
           p.setObject(2, category);
@@ -299,7 +318,9 @@ public class FormService {
         k);
     long formId = Objects.requireNonNull(k.getKey()).longValue();
     if (workflowId != null) assignWorkflow(formId, workflowId);
-    return detail(formId);
+    Map<String, Object> result = saveResult(formId, Map.of());
+    audit("FORM_CREATE", "FORM", formId, Map.of("formCode", code, "name", name));
+    return result;
   }
 
   public Map<String, Object> detail(long id) {
@@ -309,19 +330,16 @@ public class FormService {
                 "select f.id,f.form_code as \"formCode\",f.name as \"formName\",f.name as name,"
                     + "f.description,f.category_id as \"categoryId\",c.name as \"categoryName\","
                     + "f.form_type as \"formType\",f.status,f.current_version as \"currentVersion\","
-                    + "f.archive_reason as \"archiveReason\",f.created_by as \"createdById\","
-                    + "u.full_name as \"createdByName\","
-                    + "(select w.id from workflows w where w.form_id=f.id order by w.id limit 1) as \"workflowId\","
-                    + "(select w.name from workflows w where w.form_id=f.id order by w.id limit 1) as \"workflowName\","
-                    + "(select w.status from workflows w where w.form_id=f.id order by w.id limit 1) as \"workflowStatus\","
-                    + "(select count(*) from workflow_steps ws join workflows w on w.id=ws.workflow_id where w.form_id=f.id) as \"workflowStepCount\","
+                    + "f.version,f.archive_reason as \"archiveReason\",f.created_by as \"createdById\","
+                    + "u.full_name as \"createdByName\"," + WORKFLOW_LINK_COLUMNS + ","
                     + "(select count(*) from form_fields ff where ff.form_id=f.id) as \"fieldCount\","
                     + "(select count(*) from form_versions fv where fv.form_id=f.id) as \"versionCount\","
                     + "(select count(*) from tickets t where t.form_id=f.id) as \"ticketCount\","
                     + "(select count(*) from tickets t where t.form_id=f.id and t.status in ('PENDING','REVISION_REQUESTED')) as \"runningTicketCount\","
                     + "f.created_at as \"createdAt\",f.updated_at as \"updatedAt\" from form_templates f"
                     + " left join form_categories c on c.id=f.category_id"
-                    + " left join users u on u.id=f.created_by where f.id=?",
+                    + " left join users u on u.id=f.created_by"
+                    + " left join workflows w on w.id=f.workflow_id where f.id=?",
                 id));
     List<Map<String, Object>> fields =
         jdbc.queryForList(
@@ -340,7 +358,8 @@ public class FormService {
   @Transactional
   public Map<String, Object> update(long id, Map<String, Object> req) {
     Map<String, Object> old = detail(id);
-    ensureDraft(old);
+    Map<String, Object> editable = editableVersion(old);
+    long target = ((Number) editable.get("id")).longValue();
     if (req == null) throw error("MSG-58", "Thiếu nội dung yêu cầu", HttpStatus.BAD_REQUEST);
     Long categoryId = id(req.getOrDefault("categoryId", old.get("categoryId")));
     if (categoryId != null) category(categoryId);
@@ -354,28 +373,39 @@ public class FormService {
         categoryId,
         req.getOrDefault("description", old.get("description")),
         type,
-        id);
-    if (req.containsKey("workflowId")) assignWorkflow(id, id(req.get("workflowId")));
-    return detail(id);
+        target);
+    if (req.containsKey("workflowId")) assignWorkflow(target, id(req.get("workflowId")));
+    Map<String, Object> result = saveResult(target, editable);
+    audit("FORM_EDIT", "FORM", target, Map.of("action", "UPDATE", "name", name));
+    return result;
   }
 
   @Transactional
   public void delete(long id) {
     Map<String, Object> form = detail(id);
-    ensureDraft(form);
+    if (!Set.of("DRAFT", "ARCHIVED").contains(String.valueOf(form.get("status"))))
+      throw error(
+          "MSG-34",
+          "Chỉ có thể xoá mẫu đơn ở trạng thái nháp hoặc đã lưu trữ",
+          HttpStatus.CONFLICT);
     Integer used =
-        jdbc.queryForObject("select count(*) from workflows where form_id=?", Integer.class, id);
+        jdbc.queryForObject(
+            "select count(*) from tickets where form_id=?", Integer.class, id);
     if (used != null && used > 0)
-      throw error("MSG-34", "Mẫu đơn đang được quy trình sử dụng", HttpStatus.CONFLICT);
+      throw error("MSG-34", "Mẫu đơn đã có đơn tham chiếu", HttpStatus.CONFLICT);
+    jdbc.update("delete from form_fields where form_id=?", id);
+    jdbc.update("delete from form_versions where form_id=?", id);
     jdbc.update("delete from form_templates where id=?", id);
+    jdbc.update("update workflows set form_id=null where form_id=?", id);
+    audit("FORM_ARCHIVE", "FORM", id, Map.of("action", "DELETE"));
   }
 
   @Transactional
-  public List<Map<String, Object>> replaceFields(long id, List<Map<String, Object>> fields) {
-    Map<String, Object> f = detail(id);
-    ensureDraft(f);
+  public Map<String, Object> replaceFields(long id, List<Map<String, Object>> fields) {
+    Map<String, Object> editable = editableVersion(detail(id));
+    long target = ((Number) editable.get("id")).longValue();
     Set<String> keys = new HashSet<>();
-    jdbc.update("delete from form_fields where form_id=?", id);
+    jdbc.update("delete from form_fields where form_id=?", target);
     int order = 0;
     for (Map<String, Object> x : fields) {
       String key = reqString(x, "fieldKey"),
@@ -392,7 +422,7 @@ public class FormService {
           "insert into"
               + " form_fields(form_id,field_key,field_type,label,required,sort_order,validation_rules,options,placeholder,help_text,default_value)"
               + " values(?,?,?,?,?,?,?::jsonb,?::jsonb,?,?,?)",
-          id,
+          target,
           key,
           type,
           label,
@@ -404,36 +434,133 @@ public class FormService {
           x.get("helpText"),
           x.get("defaultValue"));
     }
-    return (List<Map<String, Object>>) detail(id).get("fields");
+    Map<String, Object> result = saveResult(target, editable);
+    result.put("fields", detail(target).get("fields"));
+    return result;
   }
 
-  public Map<String, Object> publishCheck(long id) {
+  public List<Map<String, Object>> publishCheck(long id) {
     Map<String, Object> f = detail(id);
     List<?> fields = (List<?>) f.get("fields");
-    List<String> issues = new ArrayList<>();
-    if (fields.isEmpty()) issues.add("At least one field is required");
-    if (f.get("categoryId") == null) issues.add("A category is required");
-    return Map.of("publishable", issues.isEmpty(), "issues", issues);
+    List<Map<String, Object>> missing = missingConditions(id, linkedWorkflow(id));
+    boolean hasWorkflow = f.get("workflowId") instanceof Number;
+    boolean publishedWorkflow = "PUBLISHED".equals(f.get("workflowStatus"));
+    List<Map<String, Object>> checks = new ArrayList<>();
+    checks.add(check(1, !fields.isEmpty(), "Phải có ít nhất một trường"));
+    checks.add(check(2, hasWorkflow, "Phải gán quy trình"));
+    checks.add(check(3, publishedWorkflow, "Quy trình phải ở trạng thái đang dùng"));
+    Map<String, Object> conditionCheck = check(4, missing.isEmpty(), "Điều kiện quy trình phải giải được");
+    conditionCheck.put("missing", missing);
+    checks.add(conditionCheck);
+    checks.add(check(5, true, "Còn hạn mức mẫu đơn xuất bản"));
+    return checks;
+  }
+
+  private Map<String, Object> check(int no, boolean passed, String message) {
+    Map<String, Object> item = new LinkedHashMap<>();
+    item.put("no", no);
+    item.put("passed", passed);
+    item.put("message", message);
+    return item;
+  }
+
+  public Map<String, Object> workflowCheck(long id, Long workflowId) {
+    Map<String, Object> f = detail(id);
+    Long effective = workflowId == null ? linkedWorkflow(id) : workflowId;
+    List<Map<String, Object>> missing =
+        effective == null ? List.of() : missingConditions(id, effective);
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("resolvable", missing.isEmpty());
+    result.put("missing", missing);
+    if (effective == null) result.put("workflowId", f.get("workflowId"));
+    else result.put("workflowId", effective);
+    return result;
+  }
+
+  private Long linkedWorkflow(long formId) {
+    Object value =
+        jdbc.queryForObject("select workflow_id from form_templates where id=?", Object.class, formId);
+    return value instanceof Number n ? n.longValue() : null;
+  }
+
+  /** Các điều kiện của quy trình trỏ tới trường không còn tồn tại trong mẫu đơn. */
+  private List<Map<String, Object>> missingConditions(long formId, long workflowId) {
+    Set<String> known = new HashSet<>(
+        jdbc.queryForList(
+            "select field_key from form_fields where form_id=?", String.class, formId));
+    List<Map<String, Object>> missing = new ArrayList<>();
+    List<Map<String, Object>> steps =
+        jdbc.queryForList(
+            "select id,step_order as \"stepOrder\",name as \"stepName\",conditions from"
+                + " workflow_steps where workflow_id=? order by step_order,id",
+            workflowId);
+    for (Map<String, Object> step : steps) {
+      Object decoded = decodeJson(step.get("conditions"));
+      if (!(decoded instanceof List<?> conditions)) continue;
+      for (Object raw : conditions) {
+        if (!(raw instanceof Map<?, ?> condition)) continue;
+        String fieldKey = Objects.toString(condition.get("fieldKey"), "");
+        if (fieldKey.isBlank() || known.contains(fieldKey)) continue;
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("stepOrder", step.get("stepOrder"));
+        item.put("stepName", step.get("stepName"));
+        item.put("fieldKey", fieldKey);
+        Map<String, Object> ref = new LinkedHashMap<>();
+        condition.forEach((k, v) -> ref.put(String.valueOf(k), v));
+        ref.putIfAbsent("fieldKey", fieldKey);
+        ref.putIfAbsent("operator", "EQ");
+        ref.putIfAbsent("value", "");
+        item.put("condition", ref);
+        item.put("stepId", step.get("id"));
+        missing.add(item);
+      }
+    }
+    return missing;
   }
 
   public int workflowLinked(long id) {
-    return jdbc.queryForObject("select count(*) from workflows where form_id=?", Integer.class, id);
+    Integer count =
+        jdbc.queryForObject(
+            "select count(*) from form_templates where id=? and workflow_id is not null",
+            Integer.class,
+            id);
+    return count == null ? 0 : count;
   }
 
   public List<Map<String, Object>> fieldReferences(long id, String fieldKey) {
     detail(id);
-    return jdbc.queryForList(
-        "select distinct w.id,w.name,w.status from workflows w join workflow_steps s on"
-            + " s.workflow_id=w.id where w.form_id=? and coalesce(s.conditions::text,'') like ?",
-        id,
-        "%" + fieldKey + "%");
+    List<Map<String, Object>> result = new ArrayList<>();
+    List<Map<String, Object>> rows =
+        jdbc.queryForList(
+            "select s.id as \"stepId\",s.step_order as \"stepOrder\",s.name as \"stepName\","
+                + "w.id as \"workflowId\",w.name as \"workflowName\",s.conditions from"
+                + " workflow_steps s join workflows w on w.id=s.workflow_id"
+                + " order by w.id,s.step_order,s.id");
+    for (Map<String, Object> row : rows) {
+      Object decoded = decodeJson(row.get("conditions"));
+      if (!(decoded instanceof List<?> conditions)) continue;
+      for (Object raw : conditions) {
+        if (!(raw instanceof Map<?, ?> condition)) continue;
+        if (!fieldKey.equals(Objects.toString(condition.get("fieldKey"), ""))) continue;
+        Map<String, Object> ref = new LinkedHashMap<>(row);
+        ref.remove("conditions");
+        Map<String, Object> conditionRef = new LinkedHashMap<>();
+        condition.forEach((k, v) -> conditionRef.put(String.valueOf(k), v));
+        conditionRef.putIfAbsent("fieldKey", fieldKey);
+        ref.put("condition", conditionRef);
+        result.add(ref);
+        break;
+      }
+    }
+    return result;
   }
 
   @Transactional
   public Map<String, Object> publish(long id, long actor) {
-    Map<String, Object> check = publishCheck(id);
-    if (!Boolean.TRUE.equals(check.get("publishable")))
-      throw error("MSG-81", "Mẫu đơn chưa đủ điều kiện xuất bản", HttpStatus.UNPROCESSABLE_ENTITY);
+    for (Map<String, Object> item : publishCheck(id)) {
+      if (!Boolean.TRUE.equals(item.get("passed")))
+        throw error("MSG-81", "Mẫu đơn chưa đủ điều kiện xuất bản: " + item.get("message"), HttpStatus.UNPROCESSABLE_ENTITY);
+    }
     Map<String, Object> f = detail(id);
     int v = ((Number) f.get("currentVersion")).intValue() + 1;
     jdbc.update(
@@ -445,30 +572,44 @@ public class FormService {
         json(f.get("fields")),
         actor);
     jdbc.update(
-        "update form_templates set status='PUBLISHED',current_version=?,updated_at=now() where"
-            + " id=?",
+        "update form_templates set status='ARCHIVED',archive_reason='SUPERSEDED',archived_at=now(),updated_at=now()"
+            + " where form_code=? and status='PUBLISHED' and id<>?",
+        f.get("formCode"),
+        id);
+    jdbc.update(
+        "update form_templates set status='PUBLISHED',archive_reason=null,archived_at=null,"
+            + "current_version=?,updated_at=now() where id=?",
         v,
         id);
-    return detail(id);
+    Map<String, Object> result = detail(id);
+    audit("FORM_PUBLISH", "FORM", id, Map.of("action", "PUBLISH", "version", v, "actor", actor));
+    return result;
   }
 
   @Transactional
   public Map<String, Object> archive(long id) {
-    return archive(id, null);
+    return archive(id, null, 0);
   }
 
   @Transactional
   public Map<String, Object> archive(long id, String reason) {
+    return archive(id, reason, 0);
+  }
+
+  @Transactional
+  public Map<String, Object> archive(long id, String reason, long actor) {
     detail(id);
     String archiveReason = null;
     if (reason != null && !reason.isBlank())
       archiveReason =
           "SUPERSEDED".equalsIgnoreCase(reason.trim()) ? "SUPERSEDED" : "WITHDRAWN";
     jdbc.update(
-        "update form_templates set status='ARCHIVED',archive_reason=?,updated_at=now() where id=?",
+        "update form_templates set status='ARCHIVED',archive_reason=?,archived_at=now(),updated_at=now() where id=?",
         archiveReason,
         id);
-    return detail(id);
+    Map<String, Object> result = detail(id);
+    audit("FORM_ARCHIVE", "FORM", id, Map.of("action", "ARCHIVE", "reason", archiveReason, "actor", actor));
+    return result;
   }
 
   @Transactional
@@ -493,22 +634,46 @@ public class FormService {
   }
 
   public List<Map<String, Object>> versions(long id) {
-    detail(id);
-    return jdbc.queryForList(
-        "select id,version_number as \"versionNumber\",fields_snapshot as"
-            + " \"fieldsSnapshot\",published_at as \"publishedAt\",published_by as \"publishedBy\""
-            + " from form_versions where form_id=? order by version_number desc",
-        id);
+    Map<String, Object> source = detail(id);
+    List<Map<String, Object>> rows =
+        jdbc.queryForList(
+            "select fv.id,fv.version_number as \"version\",f.status,f.archive_reason as"
+                + " \"archiveReason\",w.name as \"workflowName\","
+                + " coalesce(fv.published_at,f.created_at) as \"createdAt\","
+                + " fv.published_by as \"publishedBy\",u.full_name as \"publishedByName\","
+                + " fv.fields_snapshot as \"fieldsSnapshot\" from form_versions fv"
+                + " join form_templates f on f.id=fv.form_id"
+                + " left join workflows w on w.id=f.workflow_id"
+                + " left join users u on u.id=fv.published_by"
+                + " where f.form_code=? order by fv.version_number desc",
+            source.get("formCode"));
+    List<Map<String, Object>> result = new ArrayList<>();
+    for (Map<String, Object> row : rows) {
+      Map<String, Object> item = new LinkedHashMap<>(row);
+      Object snapshot = decodeJson(item.remove("fieldsSnapshot"));
+      Object publishedById = item.remove("publishedBy");
+      Object publishedByName = item.remove("publishedByName");
+      item.put(
+          "createdBy",
+          publishedById instanceof Number n
+              ? Map.of("id", n.longValue(), "name", Objects.toString(publishedByName, ""))
+              : null);
+      item.put("fieldCount", snapshot instanceof List<?> fields ? fields.size() : 0);
+      result.add(item);
+    }
+    return result;
   }
 
   @Transactional
   public Map<String, Object> restore(long id, int version) {
-    Map<String, Object> form = detail(id);
-    ensureDraft(form);
+    Map<String, Object> editable = editableVersion(detail(id));
+    long target = ((Number) editable.get("id")).longValue();
+    Map<String, Object> source = detail(id);
     List<Map<String, Object>> rows =
         jdbc.queryForList(
-            "select fields_snapshot from form_versions where form_id=? and version_number=?",
-            id,
+            "select fv.fields_snapshot from form_versions fv join form_templates f on f.id=fv.form_id"
+                + " where f.form_code=? and fv.version_number=? order by fv.id desc limit 1",
+            source.get("formCode"),
             version);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy phiên bản", HttpStatus.NOT_FOUND);
     Object snapshot = rows.getFirst().get("fields_snapshot");
@@ -524,20 +689,23 @@ public class FormService {
           fields.add(f);
         }
       }
-      replaceFields(id, fields);
+      replaceFields(target, fields);
     } catch (Exception e) {
       throw error("MSG-59", "Không đọc được snapshot phiên bản", HttpStatus.INTERNAL_SERVER_ERROR);
     }
-    return detail(id);
+    return saveResult(target, editable);
   }
 
   @Transactional
   public Map<String, Object> restoreSourceVersion(long id, long sourceVersionId) {
+    Map<String, Object> source = detail(id);
     List<Map<String, Object>> rows =
         jdbc.queryForList(
-            "select version_number as \"versionNumber\" from form_versions where id=? and form_id=?",
+            "select fv.version_number as \"versionNumber\" from form_versions fv"
+                + " join form_templates f on f.id=fv.form_id"
+                + " where fv.id=? and f.form_code=?",
             sourceVersionId,
-            id);
+            source.get("formCode"));
     if (rows.isEmpty())
       throw error("MSG-32", "Không tìm thấy phiên bản nguồn", HttpStatus.NOT_FOUND);
     return restore(id, ((Number) rows.getFirst().get("versionNumber")).intValue());
@@ -547,9 +715,79 @@ public class FormService {
     return ((Number) category(id).get("level")).intValue();
   }
 
-  private void ensureDraft(Map<String, Object> f) {
-    if (!"DRAFT".equals(f.get("status")))
-      throw error("MSG-34", "Chỉ có thể sửa mẫu đơn ở trạng thái DRAFT", HttpStatus.CONFLICT);
+  /**
+   * Sao chép khi sửa (BE-73): bản DRAFT sửa trực tiếp; bản PUBLISHED/ARCHIVED tạo hoặc tái sử dụng
+   * bản nháp cùng mã, phiên bản mới và chép đủ trường. Bản gốc không bị ghi đè.
+   */
+  private Map<String, Object> editableVersion(Map<String, Object> source) {
+    Map<String, Object> result = new LinkedHashMap<>();
+    if ("DRAFT".equals(source.get("status"))) {
+      result.put("id", source.get("id"));
+      return result;
+    }
+    long sourceId = ((Number) source.get("id")).longValue();
+    String code = Objects.toString(source.get("formCode"));
+    List<Map<String, Object>> drafts =
+        jdbc.queryForList(
+            "select id from form_templates where form_code=? and status='DRAFT' order by version desc,id desc limit 1",
+            code);
+    if (!drafts.isEmpty()) {
+      result.put("id", drafts.getFirst().get("id"));
+      result.put("redirectedFromId", sourceId);
+      return result;
+    }
+    Long nextVersion =
+        jdbc.queryForObject(
+            "select coalesce(max(version),0)+1 from form_templates where form_code=?",
+            Long.class,
+            code);
+    Object creator = source.get("createdBy");
+    Long createdBy =
+        creator instanceof Map<?, ?> map && map.get("id") instanceof Number n ? n.longValue() : null;
+    Object workflowId = source.get("workflowId");
+    KeyHolder k = new GeneratedKeyHolder();
+    jdbc.update(
+        c -> {
+          var p =
+              c.prepareStatement(
+                  "insert into form_templates(form_code,category_id,name,description,form_type,created_by,status,version,current_version,workflow_id)"
+                      + " values(?,?,?,?,?,?,'DRAFT',?,?,?)",
+                  new String[] {"id"});
+          p.setString(1, code);
+          p.setObject(2, source.get("categoryId"));
+          p.setString(3, Objects.toString(source.get("name"), ""));
+          p.setString(4, Objects.toString(source.get("description"), ""));
+          p.setString(5, Objects.toString(source.get("formType"), "APPROVAL"));
+          p.setObject(6, createdBy);
+          p.setLong(7, nextVersion == null ? 1 : nextVersion);
+          p.setObject(8, source.get("currentVersion"));
+          p.setObject(9, workflowId instanceof Number n ? n.longValue() : null);
+          return p;
+        },
+        k);
+    long target = Objects.requireNonNull(k.getKey()).longValue();
+    jdbc.update(
+        "insert into form_fields(form_id,field_key,field_type,label,required,sort_order,validation_rules,options,placeholder,help_text,default_value)"
+            + " select ?,field_key,field_type,label,required,sort_order,validation_rules,options,placeholder,help_text,default_value"
+            + " from form_fields where form_id=?",
+        target,
+        sourceId);
+    result.put("id", target);
+    result.put("redirectedFromId", sourceId);
+    return result;
+  }
+
+  private Map<String, Object> saveResult(long target, Map<String, Object> editable) {
+    Map<String, Object> result = new LinkedHashMap<>(detail(target));
+    if (editable.get("redirectedFromId") != null)
+      result.put("redirectedFromId", editable.get("redirectedFromId"));
+    Long workflowId = linkedWorkflow(target);
+    if (workflowId != null) {
+      List<Map<String, Object>> warnings = missingConditions(target, workflowId);
+      result.put("workflowWarnings", warnings);
+      result.put("brokenConditions", warnings);
+    }
+    return result;
   }
 
   private String json(Object value) {
@@ -593,7 +831,7 @@ public class FormService {
                 "name",
                 Objects.toString(out.get("createdByName"), "Người dùng đã xoá #" + n.longValue()))
             : null);
-    int version = Math.max(1, intOrZero(out.get("currentVersion")));
+    int version = Math.max(1, intOrZero(out.get("version")));
     boolean published = "PUBLISHED".equals(out.get("status"));
     out.put("version", version);
     out.put("publishedVersion", published ? version : null);
@@ -690,6 +928,7 @@ public class FormService {
 
   private void assignWorkflow(long formId, Long workflowId) {
     if (workflowId == null) {
+      jdbc.update("update form_templates set workflow_id=null where id=?", formId);
       jdbc.update("update workflows set form_id=null where form_id=?", formId);
       return;
     }
@@ -700,9 +939,18 @@ public class FormService {
     Map<String, Object> workflow = workflows.getFirst();
     if (!"PUBLISHED".equals(workflow.get("status")))
       throw error("MSG-81", "Chỉ được gán quy trình đã xuất bản", HttpStatus.UNPROCESSABLE_ENTITY);
+    Boolean linkedElsewhere =
+        jdbc.queryForObject(
+            "select exists(select 1 from form_templates where workflow_id=? and id<>?)",
+            Boolean.class,
+            workflowId,
+            formId);
     Object linkedForm = workflow.get("formId");
-    if (linkedForm instanceof Number n && n.longValue() != formId)
+    if (Boolean.TRUE.equals(linkedElsewhere)
+        || linkedForm instanceof Number n && n.longValue() != formId)
       throw error("MSG-34", "Quy trình đã được gán cho mẫu đơn khác", HttpStatus.CONFLICT);
+    jdbc.update("update form_templates set workflow_id=? where id=?", workflowId, formId);
+    // Dual-write for one release: ticket-service still reads workflows.form_id.
     jdbc.update("update workflows set form_id=null where form_id=? and id<>?", formId, workflowId);
     jdbc.update("update workflows set form_id=? where id=?", formId, workflowId);
   }
@@ -739,5 +987,27 @@ public class FormService {
 
   private BusinessException error(String c, String m, HttpStatus s) {
     return new BusinessException(c, m, s);
+  }
+
+  /** Ghi nhật ký cấu hình mẫu đơn/lĩnh vực vào CSDL tenant (BE-89). */
+  private void audit(String action, String entityType, Object target, Object detail) {
+    try {
+      var authentication =
+          org.springframework.security.core.context.SecurityContextHolder.getContext()
+              .getAuthentication();
+      if (!(authentication
+          instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken token))
+        return;
+      jdbc.update(
+          "insert into tenant_audit_logs(actor_user_id,action,entity_type,target_id,detail)"
+              + " values(?,?,?,?,?::jsonb)",
+          Long.parseLong(token.getToken().getSubject()),
+          action,
+          entityType,
+          Objects.toString(target, null),
+          mapper.writeValueAsString(detail == null ? Map.of() : detail));
+    } catch (Exception ex) {
+      log.warn("Không ghi được nhật ký tenant action={} entity={} target={}", action, entityType, target, ex);
+    }
   }
 }

@@ -478,7 +478,9 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_03_20(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(organizationService.tenantSubscriptions(currentPlatformAdmin(), Long.parseLong(id)));
+    Map<String, Object> result = organizationService.tenantSubscriptions(currentPlatformAdmin(),
+        Long.parseLong(id), parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 100));
+    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
   }
 
   @PostMapping("/api/admin/tenants/{id}/subscriptions")
@@ -622,7 +624,8 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_03_31(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(Map.of("url", "/api/payment/invoices/" + id));
+    return ApiResponse.ok(Map.of("url",
+        organizationService.paymentLink(currentPlatformAdmin(), Long.parseLong(id))));
   }
 
   @GetMapping("/api/admin/usages")
@@ -982,8 +985,7 @@ public class AdditionalOrgContractController {
       @PathVariable("invoiceNo") String invoiceNo,
       @RequestBody(required = false) Map<String, Object> request) {
     return ApiResponse.ok(
-        organizationService.createPaymentUrl(
-            currentUser(), invoiceNo, request == null ? Map.of() : request));
+        organizationService.createPaymentUrl(invoiceNo, request == null ? Map.of() : request));
   }
 
   @GetMapping("/api/payment/vnpay-return")
@@ -1176,6 +1178,7 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_05_12(
       @RequestParam MultiValueMap<String, String> queryParameters) {
+    organizationService.requirePermission(currentUser(), "POSITION_VIEW");
     Map<String, Object> result = organizationService.pagedPositionContract(
         parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 20),
         queryParameters.getFirst("departmentId") == null ? null :
@@ -1227,6 +1230,7 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_05_16(
       @RequestParam MultiValueMap<String, String> queryParameters) {
+    organizationService.requirePermission(currentUser(), "ROLE_VIEW");
     Map<String, Object> result = organizationService.pagedRoleContract(
         parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 20),
         queryParameters.getFirst("sort"));
@@ -1241,6 +1245,7 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_05_17(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
+    organizationService.requirePermission(currentUser(), "ROLE_VIEW");
     return ApiResponse.ok(organizationService.roleContract(Long.parseLong(id)));
   }
 
@@ -1288,6 +1293,7 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_05_21(
       @RequestParam MultiValueMap<String, String> queryParameters) {
+    organizationService.requirePermission(currentUser(), "ROLE_VIEW");
     return ApiResponse.ok(organizationService.permissionGroups());
   }
 
@@ -1325,6 +1331,7 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_05_24(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
+    organizationService.requirePermission(currentUser(), "USER_VIEW");
     return ApiResponse.ok(organizationService.user(Long.parseLong(id)));
   }
 
@@ -1462,14 +1469,13 @@ public class AdditionalOrgContractController {
       summary = "Tệp mẫu nhập nhân viên theo danh mục hiện tại",
       description = "EP-05-35 · Quyền: `USER_CREATE`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_05_35(
-      @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        Map.of(
-            "columns",
-            List.of("username", "fullName", "email", "departmentCode", "roleCodes"),
-            "format",
-            "json"));
+  public ResponseEntity<byte[]> ep_05_35() {
+    return ResponseEntity.ok()
+        .header("Content-Disposition", "attachment; filename=mau-nhap-nhan-vien.xlsx")
+        .contentType(
+            org.springframework.http.MediaType.parseMediaType(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+        .body(organizationService.importTemplate(currentUser()));
   }
 
   @PostMapping("/api/users/import/preview")
@@ -1478,10 +1484,8 @@ public class AdditionalOrgContractController {
       summary = "Đọc và kiểm tệp — chưa ghi gì",
       description = "EP-05-36 · Quyền: `USER_CREATE`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_05_36(
-      @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(
-        organizationService.importPreview(currentUser(), request == null ? Map.of() : request));
+  public ApiResponse<Map<String, Object>> ep_05_36(@RequestPart("file") MultipartFile file) {
+    return ApiResponse.ok(organizationService.importPreviewFile(currentUser(), file));
   }
 
   @PostMapping("/api/users/import")

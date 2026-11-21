@@ -3,6 +3,7 @@ package com.doan.sflow.auth.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -12,6 +13,7 @@ import com.doan.sflow.auth.security.JwtService;
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.tenancy.TenantContext;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -19,6 +21,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class AuthServiceValidationTest {
@@ -80,6 +83,50 @@ class AuthServiceValidationTest {
                     tenantToken, "current", "new-password-123", "different-password"));
 
     assertEquals("MSG-58", error.getCode());
+    assertEquals(400, error.getStatus().value());
+  }
+
+  private Jwt tenantToken() {
+    return Jwt.withTokenValue("token")
+        .header("alg", "HS256")
+        .subject("7")
+        .claim("tenant", "acme")
+        .issuedAt(Instant.now())
+        .expiresAt(Instant.now().plusSeconds(60))
+        .build();
+  }
+
+  @Test
+  void rejectsFutureBirthDate() {
+    BusinessException error =
+        assertThrows(
+            BusinessException.class,
+            () -> service.updateProfile(tenantToken(), Map.of("birthDate", "2999-01-01")));
+
+    assertEquals("MSG-58", error.getCode());
+    assertEquals(400, error.getStatus().value());
+  }
+
+  @Test
+  void acceptsValidPngAvatarAndRejectsNonImage() {
+    byte[] png =
+        Base64.getDecoder()
+            .decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC");
+    Map<String, Object> result =
+        service.updateAvatar(
+            tenantToken(), new MockMultipartFile("file", "avatar.png", "image/png", png));
+
+    assertTrue(String.valueOf(result.get("avatarUrl")).startsWith("data:image/png;base64,"));
+
+    BusinessException error =
+        assertThrows(
+            BusinessException.class,
+            () ->
+                service.updateAvatar(
+                    tenantToken(),
+                    new MockMultipartFile("file", "notes.txt", "text/plain", "hello".getBytes())));
+    assertEquals("MSG-84", error.getCode());
     assertEquals(400, error.getStatus().value());
   }
 

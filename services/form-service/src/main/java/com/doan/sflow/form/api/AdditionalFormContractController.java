@@ -151,10 +151,10 @@ public class AdditionalFormContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_06_11(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    long formId = Long.parseLong(id);
-    service.detail(formId);
-    Integer linked = service.workflowLinked(formId);
-    return ApiResponse.ok(Map.of("workflowLinked", linked > 0, "workflowCount", linked));
+    String raw = queryParameters.getFirst("workflowId");
+    Long workflowId = null;
+    if (raw != null && !raw.isBlank()) workflowId = Long.parseLong(raw);
+    return ApiResponse.ok(service.workflowCheck(Long.parseLong(id), workflowId));
   }
 
   @PutMapping("/api/forms/{id}/fields")
@@ -168,9 +168,15 @@ public class AdditionalFormContractController {
     Object fields = request == null ? null : request.get("fields");
     if (!(fields instanceof List<?> list))
       throw new BusinessException("MSG-58", "fields phải là mảng", HttpStatus.BAD_REQUEST);
-    return ApiResponse.ok(
-        Map.of(
-            "fields", service.replaceFields(Long.parseLong(id), (List<Map<String, Object>>) list)));
+    List<Map<String, Object>> items = new java.util.ArrayList<>();
+    for (Object item : list) {
+      if (!(item instanceof Map<?, ?> raw))
+        throw new BusinessException("MSG-58", "fields phải chứa object", HttpStatus.BAD_REQUEST);
+      Map<String, Object> normalized = new java.util.HashMap<>();
+      raw.forEach((key, value) -> normalized.put(String.valueOf(key), value));
+      items.add(normalized);
+    }
+    return ApiResponse.ok(service.replaceFields(Long.parseLong(id), items));
   }
 
   @GetMapping("/api/forms/{id}/fields/{fieldKey}/references")
@@ -179,12 +185,11 @@ public class AdditionalFormContractController {
       summary = "Điều kiện quy trình đang tham chiếu một trường",
       description = "EP-06-13 · Quyền: `FORM_EDIT`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_06_13(
+  public ApiResponse<List<Map<String, Object>>> ep_06_13(
       @PathVariable("id") String id,
       @PathVariable("fieldKey") String fieldKey,
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        Map.of("references", service.fieldReferences(Long.parseLong(id), fieldKey)));
+    return ApiResponse.ok(service.fieldReferences(Long.parseLong(id), fieldKey));
   }
 
   @GetMapping("/api/forms/{id}/publish-check")
@@ -193,7 +198,7 @@ public class AdditionalFormContractController {
       summary = "Năm điều kiện xuất bản — trả danh sách đạt, chưa đạt",
       description = "EP-06-14 · Quyền: `FORM_PUBLISH`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_06_14(
+  public ApiResponse<List<Map<String, Object>>> ep_06_14(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
     return ApiResponse.ok(service.publishCheck(Long.parseLong(id)));
   }
@@ -218,9 +223,15 @@ public class AdditionalFormContractController {
       description = "EP-06-16 · Quyền: `FORM_ARCHIVE`")
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_06_16(
-      @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
+      @AuthenticationPrincipal Jwt jwt,
+      @PathVariable("id") String id,
+      @RequestBody(required = false) Map<String, Object> request) {
     Object reason = request == null ? null : request.get("reason");
-    return ApiResponse.ok(service.archive(Long.parseLong(id), reason == null ? null : reason.toString()));
+    return ApiResponse.ok(
+        service.archive(
+            Long.parseLong(id),
+            reason == null ? null : reason.toString(),
+            Long.parseLong(jwt.getSubject())));
   }
 
   @PostMapping("/api/forms/{id}/duplicate")
@@ -246,9 +257,9 @@ public class AdditionalFormContractController {
       summary = "Các phiên bản cùng mã mẫu đơn kèm số đơn neo vào",
       description = "EP-06-18 · Quyền: `FORM_VIEW` · lọc theo `TICKET_VIEW_ALL`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_06_18(
+  public ApiResponse<List<Map<String, Object>>> ep_06_18(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(Map.of("versions", service.versions(Long.parseLong(id))));
+    return ApiResponse.ok(service.versions(Long.parseLong(id)));
   }
 
   @PostMapping("/api/forms/{id}/restore-version")

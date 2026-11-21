@@ -3,6 +3,8 @@ package com.doan.sflow.auth.service;
 import com.doan.sflow.auth.security.JwtService;
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.tenancy.TenantContext;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -12,7 +14,10 @@ import java.time.LocalDate;
 import java.util.*;
 import java.util.Base64;
 import java.util.function.Supplier;
+import javax.imageio.ImageIO;
 import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
@@ -20,11 +25,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AuthService {
   private static final long TOKEN_TTL = 8 * 60 * 60;
+  private static final Logger log = LoggerFactory.getLogger(AuthService.class);
   private final JdbcTemplate jdbc;
   /**
    * Master database (tenant registry, platform admins, reset tokens, packages). The routing
@@ -114,6 +121,7 @@ public class AuthService {
             + " id=?",
         user.get("id"));
     long id = ((Number) user.get("id")).longValue();
+    tenantAudit(id, "LOGIN", "SESSION", Map.of("username", username));
     return Map.of(
         "token",
         jwtService.generateTenantToken(id, tenant, TOKEN_TTL),
@@ -194,6 +202,25 @@ public class AuthService {
     masterJdbc.update("insert into public.platform_audit_logs(actor_admin_id,action,detail) "
             + "values(?,?,jsonb_build_object('username',?))", actorId, action,
         Objects.toString(username, ""));
+  }
+
+  /**
+   * Ghi nhật ký doanh nghiệp mà không làm hỏng luồng nghiệp vụ chính (BE-89). Bảng nhật ký nằm
+   * trong cùng CSDL tenant với bảng `users`, nên phải gọi khi TenantContext đang được gắn.
+   */
+  private void tenantAudit(long actor, String action, String entityType, Object detail) {
+    try {
+      String json = new tools.jackson.databind.ObjectMapper().writeValueAsString(detail);
+      jdbc.update(
+          "insert into tenant_audit_logs(actor_user_id,action,entity_type,detail,created_at)"
+              + " values(?,?,?,?::jsonb,now())",
+          actor,
+          action,
+          entityType,
+          json);
+    } catch (Exception ex) {
+      log.warn("Không ghi được nhật ký tenant action={} actor={}", action, actor, ex);
+    }
   }
 
   public Map<String, Object> platformMe(Jwt jwt) {
@@ -319,7 +346,9 @@ public class AuthService {
     String birthDate = stringValue(input.get("birthDate"));
     if (birthDate != null && !birthDate.isBlank())
       try {
-        LocalDate.parse(birthDate);
+        LocalDate parsed = LocalDate.parse(birthDate);
+        if (parsed.isAfter(LocalDate.now()))
+          throw error("MSG-58", "Ngày sinh không được ở tương lai", HttpStatus.BAD_REQUEST);
       } catch (java.time.format.DateTimeParseException e) {
         throw error("MSG-58", "Ngày sinh không hợp lệ", HttpStatus.BAD_REQUEST);
       }
@@ -351,17 +380,30 @@ public class AuthService {
     jdbc.update("update users set avatar_url=null,updated_at=now() where id=?", subject(jwt));
   }
 
+  /** Ảnh đại diện được lưu dưới dạng data URL trong `users.avatar_url` (BE-87). */
   @Transactional
-  public Map<String, Object> updateAvatar(Jwt jwt, String avatarUrl) {
+  public Map<String, Object> updateAvatar(Jwt jwt, MultipartFile file) {
     requireTenantToken(jwt);
-    if (avatarUrl == null
-        || avatarUrl.isBlank()
-        || avatarUrl.length() > 2048
-        || !avatarUrl.matches("https?://.+"))
-      throw error("MSG-58", "URL ảnh đại diện không hợp lệ", HttpStatus.BAD_REQUEST);
+    if (file == null || file.isEmpty() || file.getSize() > 2 * 1024 * 1024)
+      throw error("MSG-84", "Ảnh đại diện tối đa 2 MB", HttpStatus.BAD_REQUEST);
+    String filename = Objects.toString(file.getOriginalFilename(), "").toLowerCase(Locale.ROOT);
+    String type;
+    if (filename.endsWith(".png")) type = "image/png";
+    else if (filename.endsWith(".jpg") || filename.endsWith(".jpeg")) type = "image/jpeg";
+    else throw error("MSG-84", "Chỉ nhận ảnh đại diện PNG hoặc JPEG", HttpStatus.BAD_REQUEST);
+    byte[] bytes;
+    try {
+      bytes = file.getBytes();
+      BufferedImage image = ImageIO.read(new ByteArrayInputStream(bytes));
+      if (image == null || image.getWidth() < 1 || image.getHeight() < 1)
+        throw error("MSG-84", "Ảnh đại diện không hợp lệ", HttpStatus.BAD_REQUEST);
+    } catch (java.io.IOException ex) {
+      throw error("MSG-84", "Không đọc được ảnh đại diện", HttpStatus.BAD_REQUEST);
+    }
+    String avatarUrl = "data:" + type + ";base64," + Base64.getEncoder().encodeToString(bytes);
     jdbc.update(
         "update users set avatar_url=?,updated_at=now() where id=?", avatarUrl, subject(jwt));
-    return me(jwt);
+    return Map.of("avatarUrl", avatarUrl);
   }
 
   @Transactional

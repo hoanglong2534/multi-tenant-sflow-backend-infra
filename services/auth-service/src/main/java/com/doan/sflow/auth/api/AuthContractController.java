@@ -23,7 +23,9 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @Tag(name = "Authentication", description = "Tenant sign-in and current identity")
@@ -148,10 +150,11 @@ public class AuthContractController {
   }
 
   @PutMapping("/api/t/profile/avatar")
-  @Operation(operationId = "ep_04_18", summary = "Update profile avatar")
+  @Operation(operationId = "ep_04_18", summary = "Upload profile avatar")
+  @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> updateAvatar(
-      @AuthenticationPrincipal Jwt jwt, @RequestBody AvatarRequest request) {
-    return ApiResponse.ok(authService.updateAvatar(jwt, request.avatarUrl()));
+      @AuthenticationPrincipal Jwt jwt, @RequestPart("file") MultipartFile file) {
+    return ApiResponse.ok(authService.updateAvatar(jwt, file));
   }
 
   @DeleteMapping("/api/t/profile/avatar")

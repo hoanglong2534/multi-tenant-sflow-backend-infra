@@ -62,7 +62,7 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 @Slf4j
 public class OrganizationService {
-  private static final String LATEST_TENANT_SCHEMA_VERSION = "13";
+  private static final String LATEST_TENANT_SCHEMA_VERSION = "16";
   /** Cột sắp xếp danh sách nhân viên nhận được — khoá là tên trường trên giao diện (EP-05-22). */
   private static final Map<String, String> USER_SORT_COLUMNS =
       Map.ofEntries(
@@ -140,6 +140,9 @@ public class OrganizationService {
 
   @Value("${sflow.payment.vnpay-url:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}")
   private String vnpayUrl;
+
+  @Value("${sflow.payment.public-base-url:https://sflow.io.vn}")
+  private String publicBaseUrl;
 
   @Value("${SFLOW_DB_NAME:sflow}")
   private String databaseName;
@@ -897,7 +900,7 @@ public class OrganizationService {
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("info", tenantDetailApi(actor, id));
     result.put("connection", tenantConnectionInfo(code));
-    result.put("subscriptions", tenantSubscriptions(actor, id));
+    result.put("subscriptions", tenantSubscriptions(actor, id, 0, 100).get("data"));
     result.put("invoices", tenantInvoiceBriefs(id));
     result.put("usage", tenantUsageApi(actor, id,
         java.time.YearMonth.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toString()));
@@ -1123,6 +1126,9 @@ public class OrganizationService {
     if (!Set.of("ACTIVE", "SUSPENDED", "TERMINATED").contains(targetStatus))
       throw error("MSG-58", "Trạng thái tenant không hợp lệ", HttpStatus.BAD_REQUEST);
     Map<String, Object> tenant = tenantDetail(actor, id);
+    String currentStatus = Objects.toString(tenant.get("status"), "");
+    if ("DELETED".equals(currentStatus) || "TERMINATED".equals(currentStatus))
+      throw error("MSG-34", "Doanh nghiệp đã chấm dứt; chỉ có thể xoá dữ liệu sau 90 ngày", HttpStatus.CONFLICT);
     if (!"ACTIVE".equals(targetStatus)
         && (reason == null || reason.trim().length() < 5 || reason.trim().length() > 500))
       throw error("MSG-58", "Lý do phải có từ 5 đến 500 ký tự", HttpStatus.BAD_REQUEST);
@@ -1312,20 +1318,38 @@ public class OrganizationService {
     }
   }
 
-  public List<Map<String, Object>> tenantSubscriptions(long actor, long id) {
+  /**
+   * BE-70: one row per contract period, current (non-cancelled) invoice only, and a per-tenant
+   * sequential `no` instead of leaking the primary key.
+   */
+  public Map<String, Object> tenantSubscriptions(long actor, long id, int page, int size) {
     tenantDetail(actor, id);
-    List<Map<String, Object>> rows = jdbc.queryForList(
-        "select s.*,p.package_name,i.id invoice_id,i.invoice_number,i.status invoice_status "
-            + "from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id "
-            + "left join public.invoices i on i.subscription_id=s.id where s.tenant_id=? "
-            + "order by s.start_date desc limit 5", id);
-    return rows.stream().map(this::subscriptionApiItem).toList();
+    String sql = "select * from ("
+        + "select s.*,p.package_name,"
+        + " row_number() over (order by s.created_at,s.id) as period_no,"
+        + " i.id invoice_id,i.invoice_number,i.status invoice_status"
+        + " from public.tenant_subscriptions s"
+        + " join public.service_packages p on p.id=s.package_id"
+        + " left join lateral ("
+        + "  select i2.id,i2.invoice_number,i2.status from public.invoices i2"
+        + "  where i2.subscription_id=s.id and i2.status<>'CANCELLED'"
+        + "  order by case when i2.status='PAID' then 0 else 1 end,i2.created_at desc,i2.id desc limit 1"
+        + " ) i on true"
+        + " where s.tenant_id=?"
+        + ") x order by created_at desc,id desc limit ? offset ?";
+    List<Map<String, Object>> rows = jdbc.queryForList(sql, id, size, page * (long) size);
+    Long total = jdbc.queryForObject(
+        "select count(*) from public.tenant_subscriptions where tenant_id=?", Long.class, id);
+    long count = total == null ? 0 : total;
+    return Map.of("data", rows.stream().map(this::subscriptionApiItem).toList(), "meta",
+        PageMeta.builder().page(page).size(size).totalElements(count)
+            .totalPages((int) Math.ceil(count / (double) size)).build());
   }
 
   private Map<String, Object> subscriptionApiItem(Map<String, Object> row) {
     Map<String, Object> item = new LinkedHashMap<>();
     item.put("id", row.get("id"));
-    item.put("no", row.get("id"));
+    item.put("no", row.get("period_no"));
     item.put("package", Map.of("id", row.get("package_id"), "packageName", row.get("package_name")));
     item.put("startDate", apiDate(row.get("start_date")));
     item.put("endDate", apiDate(row.get("end_date")));
@@ -1560,10 +1584,12 @@ public class OrganizationService {
     }
     Long total = jdbc.queryForObject("select count(*) from public.invoices i join public.tenants t on t.id=i.tenant_id" + where, Long.class, args);
     Map<String, Object> summary = jdbc.queryForMap(
-        "select coalesce(sum(amount) filter(where status='PAID'),0) paid_amount,"
-            + "coalesce(sum(amount) filter(where status in ('PENDING','PROCESSING','FAILED')),0) unpaid_amount,"
-            + "count(*) filter(where status in ('PENDING','PROCESSING','FAILED') and due_date<current_date) overdue_count,"
-            + "count(*) filter(where status='FAILED') failed_count from public.invoices");
+        "select coalesce(sum(i.amount) filter(where i.status='PAID'),0) paid_amount,"
+            + "coalesce(sum(i.amount) filter(where i.status in ('PENDING','PROCESSING','FAILED')),0) unpaid_amount,"
+            + "count(*) filter(where i.status in ('PENDING','PROCESSING','FAILED') and i.due_date<current_date) overdue_count,"
+            + "count(*) filter(where i.status='FAILED') failed_count from public.invoices i join"
+            + " public.tenants t on t.id=i.tenant_id" + where,
+        args);
     return Map.of(
         "data", rows,
         "meta", PageMeta.builder()
@@ -1626,7 +1652,7 @@ public class OrganizationService {
         "select code,display_name,admin_email from public.tenants where id=?", tenantId);
     String mailTo = Objects.toString(tenant.get("admin_email"), "");
     String code = Objects.toString(tenant.get("code"), "");
-    String paymentUrl = "https://sflow.io.vn/t/" + code + "/billing/invoices/" + invoiceNo;
+    String paymentUrl = signedPaymentPageUrl(invoiceNo);
     boolean mailSent = credentialMailOutbox.enqueueInvoiceMail(
         mailTo,
         Objects.toString(tenant.get("display_name"), code),
@@ -1715,14 +1741,20 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     if (!Set.of("PAID", "CANCELLED").contains(status))
       throw error("MSG-58", "Trạng thái hoá đơn không hợp lệ", HttpStatus.BAD_REQUEST);
-    Long tenantId = jdbc.queryForObject(
-        "select tenant_id from public.invoices where id=?", Long.class, id);
-    jdbc.update(
+    Map<String, Object> invoice =
+        jdbc.queryForMap("select tenant_id,status from public.invoices where id=?", id);
+    Long tenantId = invoice.get("tenant_id") instanceof Number n ? n.longValue() : null;
+    String currentStatus = Objects.toString(invoice.get("status"), "");
+    if (!Set.of("PENDING", "FAILED").contains(currentStatus))
+      throw error("MSG-34", "Chỉ hoá đơn chờ thanh toán hoặc thanh toán lỗi được cập nhật", HttpStatus.CONFLICT);
+    int updated = jdbc.update(
         "update public.invoices set status=?,paid_at=case when ?='PAID' then now() else paid_at"
-            + " end,updated_at=now() where id=?",
+            + " end,updated_at=now() where id=? and status in ('PENDING','FAILED')",
         status,
         status,
         id);
+    if (updated == 0)
+      throw error("MSG-34", "Hoá đơn đã được cập nhật ở nơi khác; hãy tải lại", HttpStatus.CONFLICT);
     // Nhật ký nền tảng cho lập / huỷ / đánh dấu đã thu hoá đơn (BE-10).
     platformAudit(
         actor,
@@ -2339,9 +2371,26 @@ public class OrganizationService {
     return rows.getFirst();
   }
 
+  /** BE-81: the signed frontend payment page, also embedded in the invoice email. */
+  public String paymentLink(long actor, long invoiceId) {
+    List<String> numbers = masterJdbc.query(
+        "select invoice_number from public.invoices where id=?", (rs, n) -> rs.getString(1), invoiceId);
+    if (numbers.isEmpty()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
+    return signedPaymentPageUrl(numbers.getFirst());
+  }
+
+  private String signedPaymentPageUrl(String invoiceNo) {
+    String base = Objects.toString(publicBaseUrl, "https://sflow.io.vn").trim();
+    if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+    long exp = java.time.Instant.now().plusSeconds(30L * 24 * 3600).getEpochSecond();
+    return base + "/pay/" + urlEncode(invoiceNo) + "?exp=" + exp
+        + "&sig=" + signSha256(invoiceNo + "|" + exp);
+  }
+
   @Transactional
-  public Map<String, Object> createPaymentUrl(
-      long actor, String number, Map<String, Object> request) {
+  public Map<String, Object> createPaymentUrl(String number, Map<String, Object> request) {
+    verifyPublicPayment(number, Objects.toString(request.get("exp"), null),
+        Objects.toString(request.get("sig"), null));
     Map<String, Object> invoice = publicInvoice(number);
     if (!Set.of("PENDING", "FAILED").contains(invoice.get("status")))
       throw error(
@@ -2422,19 +2471,65 @@ public class OrganizationService {
         });
   }
 
+  /**
+   * BE-81: bad/missing signature is indistinguishable from a missing invoice (404); an expired
+   * link is a separate 410. The returned body is the flat `PublicInvoice` consumed by /pay.
+   */
   public Map<String, Object> verifyPublicPayment(String number, String exp, String signature) {
+    long epoch;
     try {
-      long epoch = Long.parseLong(exp);
-      if (signature == null
-          || epoch < java.time.Instant.now().getEpochSecond()
-          || !MessageDigest.isEqual(
-              signSha256(number + "|" + epoch).getBytes(StandardCharsets.UTF_8),
-              signature.getBytes(StandardCharsets.UTF_8)))
-        throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
-      return publicInvoice(number);
-    } catch (NumberFormatException ex) {
+      epoch = Long.parseLong(exp);
+    } catch (RuntimeException ex) {
       throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
     }
+    if (signature == null || signature.isBlank()
+        || !MessageDigest.isEqual(
+            signSha256(number + "|" + epoch).getBytes(StandardCharsets.UTF_8),
+            signature.getBytes(StandardCharsets.UTF_8)))
+      throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
+    if (epoch < java.time.Instant.now().getEpochSecond())
+      throw error("MSG-32", "Liên kết thanh toán đã hết hạn", HttpStatus.GONE);
+    return publicInvoiceApi(number);
+  }
+
+  /** Flat invoice shape for the public payment page (EP-03-53). */
+  private Map<String, Object> publicInvoiceApi(String number) {
+    return masterJdbc.query(
+        "select i.id,i.invoice_number,i.amount,i.status,i.created_at,i.due_date,i.paid_at,"
+            + " t.display_name tenant_name,p.package_name,p.duration_months,"
+            + " s.start_date,s.end_date"
+            + " from public.invoices i join public.tenants t on t.id=i.tenant_id"
+            + " left join public.tenant_subscriptions s on s.id=i.subscription_id"
+            + " left join public.service_packages p on p.id=s.package_id"
+            + " where i.invoice_number=?",
+        rs -> {
+          if (!rs.next()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
+          long invoiceId = rs.getLong("id");
+          String status = rs.getString("status");
+          List<java.sql.Timestamp> attempts = masterJdbc.query(
+              "select created_at from public.payment_transactions where invoice_id=?"
+                  + " order by created_at desc,id desc limit 1",
+              (row, n) -> row.getTimestamp(1), invoiceId);
+          boolean timedOut = attempts.isEmpty() || attempts.getFirst() == null
+              || attempts.getFirst().toInstant().isBefore(java.time.Instant.now().minusSeconds(900));
+          boolean payable = "PENDING".equals(status) || "FAILED".equals(status)
+              || ("PROCESSING".equals(status) && timedOut);
+          Map<String, Object> result = new LinkedHashMap<>();
+          result.put("invoiceNo", rs.getString("invoice_number"));
+          result.put("tenantName", rs.getString("tenant_name"));
+          result.put("packageName", Objects.toString(rs.getString("package_name"), ""));
+          int duration = rs.getInt("duration_months");
+          result.put("durationMonths", rs.wasNull() ? 0 : duration);
+          result.put("periodStart", apiDate(rs.getDate("start_date")));
+          result.put("periodEnd", apiDate(rs.getDate("end_date")));
+          result.put("issueDate", apiDate(rs.getTimestamp("created_at")));
+          result.put("dueDate", apiDate(rs.getDate("due_date")));
+          result.put("amount", rs.getBigDecimal("amount"));
+          result.put("status", status);
+          result.put("payable", payable);
+          result.put("paidAt", rs.getTimestamp("paid_at"));
+          return result;
+        });
   }
 
   @Transactional
@@ -2613,6 +2708,28 @@ public class OrganizationService {
     return value;
   }
 
+  /** BE-84: a real XLSX template with the current department/role catalogues as reference rows. */
+  public byte[] importTemplate(long actor) {
+    requireTenantAdmin(actor);
+    List<String> departments = jdbc.query(
+        "select code from departments where code is not null order by code limit 200",
+        (rs, n) -> rs.getString(1));
+    List<String> roles = jdbc.query(
+        "select role_code from roles order by role_code limit 200", (rs, n) -> rs.getString(1));
+    List<List<?>> sheet = new ArrayList<>();
+    sheet.add(List.of("username", "fullName", "email", "phone", "departmentCode", "roleCodes"));
+    sheet.add(List.of("nguyenvana", "Nguyễn Văn A", "nguyenvana@example.com", "0900000000",
+        departments.isEmpty() ? "" : departments.getFirst(), roles.isEmpty() ? "" : roles.getFirst()));
+    List<List<?>> catalogue = new ArrayList<>();
+    catalogue.add(List.of("departmentCode"));
+    departments.forEach(code -> catalogue.add(List.of(code)));
+    List<List<?>> roleSheet = new ArrayList<>();
+    roleSheet.add(List.of("roleCode"));
+    roles.forEach(code -> roleSheet.add(List.of(code)));
+    return XlsxWorkbookWriter.write(new LinkedHashMap<>(Map.of(
+        "Nhan vien", sheet, "Phong ban", catalogue, "Vai tro", roleSheet)));
+  }
+
   public Map<String, Object> importPreview(long actor, Map<String, Object> body) {
     requireTenantAdmin(actor);
     Object raw = body.get("rows");
@@ -2644,10 +2761,11 @@ public class OrganizationService {
       String email = Objects.toString(row.get("email"), "").trim();
       if (!email.isBlank() && !email.matches("^[^@\\s]{1,64}@[^@\\s]{1,255}$"))
         errors.add(Map.of("column", "email", "message", "Email không hợp lệ."));
+      int sheetRow = row.get("__row") instanceof Number n ? n.intValue() : rowNumber + 1;
       result.add(
           Map.of(
               "row",
-              rowNumber,
+              sheetRow,
               "valid",
               errors.isEmpty(),
               "username",
@@ -2748,47 +2866,77 @@ public class OrganizationService {
     return result;
   }
 
+  /** BE-84: multipart preview — the frontend uploads the same XLSX it later confirms. */
+  public Map<String, Object> importPreviewFile(long actor, MultipartFile file) {
+    requireTenantAdmin(actor);
+    return importPreview(actor, Map.of("rows", readImportXlsx(file),
+        "fileName", Objects.toString(file.getOriginalFilename(), "import.xlsx")));
+  }
+
   @Transactional
   public Map<String, Object> importUsersFile(long actor, MultipartFile file) {
     requireTenantAdmin(actor);
+    return importUsers(actor, Map.of("rows", readImportXlsx(file),
+        "fileName", Objects.toString(file.getOriginalFilename(), "import.xlsx")));
+  }
+
+  private List<Map<String, Object>> readImportXlsx(MultipartFile file) {
     if (file == null || file.isEmpty() || file.getSize() > 2 * 1024 * 1024)
-      throw error("MSG-111", "Tệp trống hoặc vượt 2 MiB", HttpStatus.BAD_REQUEST);
+      throw error("MSG-84", "Tệp trống hoặc vượt 2 MiB", HttpStatus.BAD_REQUEST);
+    String name = Objects.toString(file.getOriginalFilename(), "").toLowerCase(Locale.ROOT);
+    if (!name.endsWith(".xlsx"))
+      throw error("MSG-84", "Chỉ nhận tệp XLSX", HttpStatus.BAD_REQUEST);
+    byte[] head;
+    try {
+      head = Arrays.copyOf(file.getBytes(), 2);
+    } catch (IOException ex) {
+      throw error("MSG-84", "Không đọc được tệp", HttpStatus.BAD_REQUEST);
+    }
+    if (head.length < 2 || head[0] != 'P' || head[1] != 'K')
+      throw error("MSG-84", "Tệp không đúng định dạng XLSX", HttpStatus.BAD_REQUEST);
     List<Map<String, Object>> rows = new ArrayList<>();
-    try (InputStream input = file.getInputStream();
-        Workbook workbook = new XSSFWorkbook(input)) {
+    try (InputStream input = file.getInputStream(); Workbook workbook = new XSSFWorkbook(input)) {
       Sheet sheet = workbook.getSheetAt(0);
       if (sheet.getPhysicalNumberOfRows() < 2)
-        throw error(
-            "MSG-58", "Tệp phải có hàng tiêu đề và ít nhất một dữ liệu", HttpStatus.BAD_REQUEST);
+        throw error("MSG-84", "Tệp phải có hàng tiêu đề và ít nhất một dòng dữ liệu", HttpStatus.BAD_REQUEST);
       Row header = sheet.getRow(sheet.getFirstRowNum());
+      if (header == null)
+        throw error("MSG-84", "Thiếu hàng tiêu đề", HttpStatus.BAD_REQUEST);
       Map<String, Integer> columns = new HashMap<>();
       for (Cell cell : header) columns.put(cell.getStringCellValue().trim(), cell.getColumnIndex());
       if (!columns.containsKey("username") || !columns.containsKey("fullName"))
-        throw error("MSG-58", "Thiếu cột username hoặc fullName", HttpStatus.BAD_REQUEST);
+        throw error("MSG-84", "Thiếu cột username hoặc fullName", HttpStatus.BAD_REQUEST);
       for (int i = sheet.getFirstRowNum() + 1; i <= sheet.getLastRowNum(); i++) {
         Row row = sheet.getRow(i);
         if (row == null) continue;
         Map<String, Object> item = new LinkedHashMap<>();
+        item.put("__row", i + 1); // header is line 1
         item.put("username", cellText(row.getCell(columns.get("username"))));
         item.put("fullName", cellText(row.getCell(columns.get("fullName"))));
-        if (columns.containsKey("email"))
-          item.put("email", cellText(row.getCell(columns.get("email"))));
-        if (columns.containsKey("phone"))
-          item.put("phone", cellText(row.getCell(columns.get("phone"))));
+        for (String optional : List.of("email", "phone", "departmentCode", "roleCodes")) {
+          if (columns.containsKey(optional))
+            item.put(optional, cellText(row.getCell(columns.get(optional))));
+        }
+        if (columns.containsKey("departmentCode")) {
+          Long id = departmentIdByCode(cellText(row.getCell(columns.get("departmentCode"))));
+          if (id != null) item.put("departmentId", id);
+        }
         if (columns.containsKey("departmentId"))
           item.put("departmentId", longOrNull(cellText(row.getCell(columns.get("departmentId")))));
         rows.add(item);
       }
+    } catch (BusinessException ex) {
+      throw ex;
     } catch (IOException | RuntimeException ex) {
-      throw error("MSG-58", "Không đọc được tệp XLSX", HttpStatus.BAD_REQUEST);
+      throw error("MSG-84", "Không đọc được tệp XLSX", HttpStatus.BAD_REQUEST);
     }
-    Map<String, Object> preview = importPreview(actor, Map.of("rows", rows));
-    if (((Number) preview.get("errorCount")).intValue() > 0)
-      throw error("MSG-58", "Tệp có dòng không hợp lệ", HttpStatus.BAD_REQUEST);
-    return importUsers(
-        actor,
-        Map.of(
-            "rows", rows, "fileName", Objects.toString(file.getOriginalFilename(), "import.xlsx")));
+    return rows;
+  }
+
+  private Long departmentIdByCode(String code) {
+    if (code == null || code.isBlank()) return null;
+    return jdbc.query("select id from departments where lower(code)=lower(?) limit 1",
+        (rs, n) -> rs.getLong(1), code).stream().findFirst().orElse(null);
   }
 
   private String cellText(Cell cell) {
@@ -4166,6 +4314,12 @@ public class OrganizationService {
     }
   }
 
+  /** BE-77: guard read endpoints that expose more than the caller's own records. */
+  public void requirePermission(long actor, String code) {
+    if (!hasPermission(actor, code))
+      throw error("MSG-30", "Thiếu quyền " + code, HttpStatus.FORBIDDEN);
+  }
+
   private boolean hasPermission(long actor, String code) {
     Integer n =
         jdbc.queryForObject(
@@ -4214,6 +4368,7 @@ public class OrganizationService {
         tenant);
     Map<String, Object> result = branding(actor);
     result.put("contrastRatio", contrastWithWhite(color));
+    auditEntity("BRANDING_CHANGE", "TENANT_SETTINGS", tenant, Map.of("displayName", name, "primaryColor", color));
     return result;
   }
 
@@ -4226,7 +4381,9 @@ public class OrganizationService {
             + " branding_display_name=null,logo_url=null,primary_color=null,updated_at=now() where"
             + " code=?",
         tenant);
-    return branding(actor);
+    Map<String, Object> result = branding(actor);
+    auditEntity("BRANDING_CHANGE", "TENANT_SETTINGS", tenant, Map.of("action", "RESET"));
+    return result;
   }
 
   @Transactional
@@ -4261,11 +4418,14 @@ public class OrganizationService {
         type = "image/svg+xml";
       } else throw error("MSG-84", "Chỉ nhận logo PNG, JPEG hoặc SVG", HttpStatus.BAD_REQUEST);
       String dataUrl = "data:" + type + ";base64," + Base64.getEncoder().encodeToString(bytes);
+      String tenantCode = com.doan.sflow.tenancy.TenantContext.current();
       masterJdbc.update(
           "update public.tenants set logo_url=?,updated_at=now() where code=?",
           dataUrl,
-          com.doan.sflow.tenancy.TenantContext.current());
-      return branding(actor);
+          tenantCode);
+      Map<String, Object> result = branding(actor);
+      auditEntity("BRANDING_CHANGE", "TENANT_SETTINGS", tenantCode, Map.of("action", "LOGO_UPLOAD"));
+      return result;
     } catch (java.io.IOException ex) {
       throw error("MSG-84", "Không đọc được tệp logo", HttpStatus.BAD_REQUEST);
     }
@@ -4348,7 +4508,14 @@ public class OrganizationService {
         "deleted-" + id + "@invalid",
         id);
     audit(actor, "USER_ANONYMIZE", id, Map.of("reason", reason.trim()));
-    ragServiceInternalClient.anonymizePersonalData(id);
+    try {
+      if (ragServiceInternalClient.anonymizePersonalData(id) == null) {
+        // RBE-16: keep a retryable trace — the chat sessions may still be there.
+        audit(actor, "RAG_ANONYMIZE_PENDING", id, Map.of("reason", reason.trim()));
+      }
+    } catch (RuntimeException ex) {
+      audit(actor, "RAG_ANONYMIZE_PENDING", id, Map.of("reason", reason.trim()));
+    }
     return user(id);
   }
 
@@ -4360,15 +4527,57 @@ public class OrganizationService {
         userId);
   }
 
+  /**
+   * BE-92 / RBE-16: flat `PersonalData` for the browser-side PDF, with every subsystem contributing
+   * a section. A missing assistant contribution is an error, not a silently incomplete export.
+   */
   public Map<String, Object> personalData(long id, long actor) {
     if (!hasPermission(actor, "USER_EDIT"))
       throw error("MSG-30", "Thiếu quyền USER_EDIT", HttpStatus.FORBIDDEN);
     Map<String, Object> profile = user(id);
-    profile.put("roles", rolesOfUser(id));
+    List<Map<String, Object>> tickets = jdbc.queryForList(
+        "select t.ticket_code as \"ticketCode\",f.name as \"title\",t.submitted_at as \"submittedAt\""
+            + " from tickets t left join form_templates f on f.id=t.form_id"
+            + " where t.submitter_id=? order by t.submitted_at desc nulls last,t.id desc",
+        id);
+    Map<String, Object> assistant = ragServiceInternalClient.fetchPersonalData(id);
+    if (assistant == null)
+      throw error("MSG-59", "Không xuất được dữ liệu trợ lý; hãy thử lại", HttpStatus.BAD_GATEWAY);
+    if (assistant.get("sections") == null)
+      assistant = Map.of("module", "assistant", "sections", List.of(
+          assistantSection("chatSessions", "Phiên hỏi đáp trợ lý"),
+          assistantSection("chatMessages", "Tin nhắn hỏi đáp")));
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("identity", Map.of("username", Objects.toString(profile.get("username"), ""),
+        "fullName", Objects.toString(profile.get("fullName"), ""),
+        "gender", profile.get("gender"), "dob", profile.get("dob")));
+    result.put("contact", Map.of("email", Objects.toString(profile.get("email"), ""),
+        "phone", profile.get("phone") == null ? "" : profile.get("phone")));
+    result.put("organization", Map.of("departmentName", profile.get("deptName"),
+        "positionName", profile.get("positionName")));
+    result.put("roles", rolesOfUser(id).stream()
+        .map(r -> Objects.toString(r.get("roleName"), "")).toList());
+    result.put("tickets", tickets);
+    Integer processed = jdbc.queryForObject(
+        "select count(*) from ticket_steps where assignee_user_id=? and action_at is not null",
+        Integer.class, id);
+    result.put("processedStepCount", processed == null ? 0 : processed);
+    result.put("delegations", jdbc.queryForList(
+        "select d.id,d.status,d.start_date as \"startDate\",d.end_date as \"endDate\","
+            + " target.full_name as \"delegateName\" from delegations d"
+            + " left join users target on target.id=d.delegate_id"
+            + " where d.delegator_id=? order by d.start_date desc,d.id desc", id));
+    result.put("notifications", jdbc.queryForList(
+        "select id,type,title,created_at as \"createdAt\" from notifications"
+            + " where user_id=? order by created_at desc limit 200", id));
+    result.put("assistant", assistant);
+    result.put("exportedAt", java.time.Instant.now().toString());
     audit(actor, "USER_EXPORT_DATA", id, Map.of("targetUserId", id));
-    Map<String, Object> assistantData = ragServiceInternalClient.fetchPersonalData(id);
-    if (assistantData != null) profile.put("assistant", assistantData);
-    return Map.of("user", profile, "exportedAt", java.time.Instant.now().toString());
+    return result;
+  }
+
+  private Map<String, Object> assistantSection(String key, String title) {
+    return Map.of("key", key, "title", title, "rows", List.of());
   }
 
   private boolean hasSystemRole(long id) {
@@ -4414,6 +4623,26 @@ public class OrganizationService {
           json);
     } catch (Exception ex) {
       throw error("MSG-58", "Không thể ghi nhật ký kiểm toán", HttpStatus.INTERNAL_SERVER_ERROR);
+    }
+  }
+
+  /**
+   * Ghi các thao tác cấu hình doanh nghiệp vào nhật ký tenant (BE-89). Người thực hiện được lấy từ
+   * JWT hiện hành; lỗi ghi nhật ký không được làm hỏng thao tác chính.
+   */
+  private void auditEntity(String action, String entityType, Object target, Object detail) {
+    try {
+      String json = objectMapper.writeValueAsString(detail == null ? Map.of() : detail);
+      jdbc.update(
+          "insert into tenant_audit_logs(actor_user_id,action,entity_type,target_id,detail)"
+              + " values(?,?,?,?,?::jsonb)",
+          currentActor(),
+          action,
+          entityType,
+          Objects.toString(target, null),
+          json);
+    } catch (Exception ex) {
+      log.warn("Không ghi được nhật ký tenant action={} entity={} target={}", action, entityType, target, ex);
     }
   }
 
@@ -4704,7 +4933,9 @@ public class OrganizationService {
           return p;
         },
         key);
-    return orgLevel(Objects.requireNonNull(key.getKey()).longValue());
+    Map<String, Object> created = orgLevel(Objects.requireNonNull(key.getKey()).longValue());
+    auditEntity("ORG_CHANGE", "ORG_LEVEL", created.get("id"), Map.of("action", "CREATE", "name", name));
+    return created;
   }
 
   @Transactional
@@ -4721,7 +4952,9 @@ public class OrganizationService {
         name,
         req.getOrDefault("description", old.get("description")),
         id);
-    return orgLevel(id);
+    Map<String, Object> updated = orgLevel(id);
+    auditEntity("ORG_CHANGE", "ORG_LEVEL", id, Map.of("action", "UPDATE", "name", name));
+    return updated;
   }
 
   @Transactional
@@ -4738,7 +4971,9 @@ public class OrganizationService {
           HttpStatus.BAD_REQUEST);
     for (int i = 0; i < ids.size(); i++)
       jdbc.update("update org_levels set level_order=? where id=?", i + 1, ids.get(i));
-    return orgLevels();
+    List<Map<String, Object>> result = orgLevels();
+    auditEntity("ORG_CHANGE", "ORG_LEVEL", null, Map.of("action", "REORDER", "orderedIds", ids));
+    return result;
   }
 
   @Transactional
@@ -4752,6 +4987,7 @@ public class OrganizationService {
           "Không thể xóa cấp tổ chức đang được đơn vị sử dụng",
           HttpStatus.UNPROCESSABLE_ENTITY);
     jdbc.update("delete from org_levels where id=?", id);
+    auditEntity("ORG_CHANGE", "ORG_LEVEL", id, Map.of("action", "DELETE"));
   }
 
   public Map<String, Object> orgLevel(long id) {
@@ -4950,7 +5186,9 @@ public class OrganizationService {
           return ps;
         },
         key);
-    return department(Objects.requireNonNull(key.getKey()).longValue());
+    Map<String, Object> created = department(Objects.requireNonNull(key.getKey()).longValue());
+    auditEntity("ORG_CHANGE", "DEPARTMENT", created.get("id"), Map.of("action", "CREATE", "name", name));
+    return created;
   }
 
   public Map<String, Object> department(long id) {
@@ -5010,7 +5248,9 @@ public class OrganizationService {
         request.getOrDefault("deputyManagerId", old.get("deputyManagerId")),
         number(request.getOrDefault("sortOrder", old.get("sortOrder"))),
         id);
-    return department(id);
+    Map<String, Object> updated = department(id);
+    auditEntity("ORG_CHANGE", "DEPARTMENT", id, Map.of("action", "UPDATE", "name", name));
+    return updated;
   }
 
   @Transactional
@@ -5048,7 +5288,9 @@ public class OrganizationService {
         id,
         level,
         level);
-    return department(id);
+    Map<String, Object> moved = department(id);
+    auditEntity("ORG_CHANGE", "DEPARTMENT", id, Map.of("action", "MOVE", "parentId", parent));
+    return moved;
   }
 
   @Transactional
@@ -5058,7 +5300,7 @@ public class OrganizationService {
     Integer count =
         jdbc.queryForObject(
             "select (select count(*) from departments where parent_id=?)+(select count(*) from"
-                + " users where department_id=?)",
+                + " users where department_id=? and status='ACTIVE')",
             Integer.class,
             id,
             id);
@@ -5067,7 +5309,9 @@ public class OrganizationService {
           "MSG-77",
           "Không thể xóa đơn vị đang có nhân viên hoặc đơn vị con",
           HttpStatus.UNPROCESSABLE_ENTITY);
+    jdbc.update("update users set department_id=null where department_id=? and status<>'ACTIVE'", id);
     jdbc.update("delete from departments where id=?", id);
+    auditEntity("ORG_CHANGE", "DEPARTMENT", id, Map.of("action", "DELETE"));
   }
 
   private boolean isDescendant(long candidate, long ancestor) {
@@ -5135,6 +5379,8 @@ public class OrganizationService {
     String name = required(req, "positionName");
     int rank = Math.toIntExact(number(req.get("rankLevel")) == null ? 99L : number(req.get("rankLevel")));
     if (rank < 1 || rank > 99) throw error("MSG-58", "rankLevel phải từ 1 đến 99", HttpStatus.BAD_REQUEST);
+    if (codeExists("positions", "position_code", code, null))
+      throw duplicateCode("positionCode", "Mã chức danh đã được dùng: " + code);
     KeyHolder k = new GeneratedKeyHolder();
     jdbc.update(
         c -> {
@@ -5154,6 +5400,7 @@ public class OrganizationService {
     replacePositionRoles(id, req.get("defaultRoleIds"));
     Map<String, Object> result = positionContract(id);
     result.put("rankWarning", null);
+    auditEntity("ORG_CHANGE", "POSITION", id, Map.of("action", "CREATE", "code", code));
     return result;
   }
 
@@ -5178,6 +5425,7 @@ public class OrganizationService {
     if (req.containsKey("defaultRoleIds")) replacePositionRoles(id, req.get("defaultRoleIds"));
     Map<String, Object> result = positionContract(id);
     result.put("rankWarning", null);
+    auditEntity("ORG_CHANGE", "POSITION", id, Map.of("action", "UPDATE"));
     return result;
   }
 
@@ -5199,10 +5447,14 @@ public class OrganizationService {
   public void deletePosition(long id) {
     position(id);
     Integer count =
-        jdbc.queryForObject("select count(*) from users where position_id=?", Integer.class, id);
+        jdbc.queryForObject(
+            "select count(*) from users where position_id=? and status='ACTIVE'", Integer.class, id);
     if (count != null && count > 0)
-      throw error("MSG-34", "Chức vụ đang được sử dụng", HttpStatus.CONFLICT);
+      throw error("MSG-34", "Chức danh đang có người giữ", HttpStatus.CONFLICT);
+    jdbc.update("update users set position_id=null where position_id=? and status<>'ACTIVE'", id);
+    jdbc.update("delete from position_roles where position_id=?", id);
     jdbc.update("delete from positions where id=?", id);
+    auditEntity("ORG_CHANGE", "POSITION", id, Map.of("action", "DELETE"));
   }
 
   public List<Map<String, Object>> roles() {
@@ -5280,6 +5532,8 @@ public class OrganizationService {
   public Map<String, Object> createRole(Map<String, Object> req) {
     String name = required(req, req.containsKey("roleName") ? "roleName" : "name");
     String code = required(req, "roleCode");
+    if (codeExists("roles", "role_code", code, null))
+      throw duplicateCode("roleCode", "Mã vai trò đã được dùng: " + code);
     KeyHolder k = new GeneratedKeyHolder();
     jdbc.update(
         c -> {
@@ -5295,7 +5549,9 @@ public class OrganizationService {
         k);
     long id = Objects.requireNonNull(k.getKey()).longValue();
     replacePermissions(id, req.containsKey("permissionCodes") ? req.get("permissionCodes") : req.get("permissions"));
-    return role(id);
+    Map<String, Object> created = role(id);
+    auditEntity("ROLE_CHANGE", "ROLE", id, Map.of("action", "CREATE", "code", code));
+    return created;
   }
 
   @Transactional
@@ -5308,7 +5564,9 @@ public class OrganizationService {
         id);
     if (req.containsKey("permissionCodes") || req.containsKey("permissions"))
       replacePermissions(id, req.containsKey("permissionCodes") ? req.get("permissionCodes") : req.get("permissions"));
-    return role(id);
+    Map<String, Object> updated = role(id);
+    auditEntity("ROLE_CHANGE", "ROLE", id, Map.of("action", "UPDATE"));
+    return updated;
   }
 
   @Transactional
@@ -5318,14 +5576,21 @@ public class OrganizationService {
       throw error("MSG-34", "Không thể xóa vai trò hệ thống", HttpStatus.CONFLICT);
     Integer holders =
         jdbc.queryForObject(
-            "select (select count(*) from user_roles where role_id=?)"
-                + "+(select count(*) from position_roles where role_id=?)",
+            "select (select count(*) from user_roles ur join users u on u.id=ur.user_id"
+                + " where ur.role_id=? and u.status='ACTIVE')"
+                + "+(select count(*) from position_roles pr join users u on u.position_id=pr.position_id"
+                + " where pr.role_id=? and u.status='ACTIVE')",
             Integer.class,
             id,
             id);
     if (holders != null && holders > 0)
       throw error("MSG-34", "Vai trò đang được gán cho nhân viên", HttpStatus.CONFLICT);
+    jdbc.update(
+        "delete from user_roles where role_id=? and user_id in (select id from users where status<>'ACTIVE')",
+        id);
+    jdbc.update("delete from position_roles where role_id=?", id);
     jdbc.update("delete from roles where id=?", id);
+    auditEntity("ROLE_CHANGE", "ROLE", id, Map.of("action", "DELETE"));
   }
 
   /**
@@ -5342,6 +5607,7 @@ public class OrganizationService {
       List<Long> roleIds,
       String q,
       String sort) {
+    requireOrgPermission("USER_VIEW");
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String[] pieces = sort == null ? new String[] {"createdAt", "desc"} : sort.split(",", -1);
@@ -5898,6 +6164,7 @@ public class OrganizationService {
       updated++;
     }
     evictUsersAfterCommit(touched);
+    auditEntity("ROLE_CHANGE", "USER", null, Map.of("action", mode, "userIds", userIds, "roleIds", roleIds));
     return Map.of("updated", updated);
   }
 
@@ -5918,6 +6185,7 @@ public class OrganizationService {
         userId,
         roleId);
     evictUsersAfterCommit(List.of(userId));
+    auditEntity("ROLE_CHANGE", "USER", userId, Map.of("action", "GRANT", "roleId", roleId));
     return Map.of("userId", userId, "roleId", roleId);
   }
 
@@ -5927,18 +6195,26 @@ public class OrganizationService {
     user(userId);
     jdbc.update("delete from user_roles where user_id=? and role_id=?", userId, roleId);
     evictUsersAfterCommit(List.of(userId));
+    auditEntity("ROLE_CHANGE", "USER", userId, Map.of("action", "REVOKE", "roleId", roleId));
   }
 
   private void replacePermissions(long roleId, Object raw) {
-    jdbc.update("delete from role_permissions where role_id=?", roleId);
-    if (raw instanceof Collection<?> codes)
+    List<String> values = new ArrayList<>();
+    if (raw instanceof Collection<?> codes) {
+      Set<String> allowed = new HashSet<>(permissionCodes());
       for (Object code : codes) {
         String value = String.valueOf(code);
-        if (!value.matches("[A-Z][A-Z0-9_]{1,49}"))
-          throw error("MSG-58", "Mã quyền không hợp lệ", HttpStatus.BAD_REQUEST);
-        jdbc.update(
-            "insert into role_permissions(role_id,permission_code) values(?,?)", roleId, value);
+        if (!allowed.contains(value))
+          throw new BusinessException("MSG-58", "Mã quyền không hợp lệ: " + value,
+              HttpStatus.BAD_REQUEST,
+              List.of(FieldErrorDetail.builder().key("permissionCodes").message("Mã quyền không hợp lệ: " + value).build()));
+        values.add(value);
       }
+    }
+    jdbc.update("delete from role_permissions where role_id=?", roleId);
+    for (String value : values)
+      jdbc.update("insert into role_permissions(role_id,permission_code) values(?,?)", roleId, value);
+    auditEntity("PERMISSION_CHANGE", "ROLE", roleId, Map.of("permissionCodes", values));
     evictRoleHoldersAfterCommit(roleId);
   }
 
@@ -6020,6 +6296,14 @@ public class OrganizationService {
   private BusinessException duplicateCode(String key, String message) {
     return new BusinessException("MSG-61", message, HttpStatus.CONFLICT,
         List.of(FieldErrorDetail.builder().key(key).message(message).build()));
+  }
+
+  private boolean codeExists(String table, String column, String code, Long excludeId) {
+    Integer n = jdbc.queryForObject(
+        "select count(*) from " + table + " where lower(" + column + ")=lower(?)"
+            + (excludeId == null ? "" : " and id<>?"),
+        Integer.class, excludeId == null ? new Object[] {code} : new Object[] {code, excludeId});
+    return n != null && n > 0;
   }
 
   /**

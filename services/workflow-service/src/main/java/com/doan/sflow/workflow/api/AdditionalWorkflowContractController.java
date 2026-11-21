@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
 
@@ -92,8 +94,11 @@ public class AdditionalWorkflowContractController {
       description = "EP-07-07 · Quyền: `WORKFLOW_EDIT`")
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_07_07(
-      @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(service.setActive(Long.parseLong(id), false));
+      @AuthenticationPrincipal Jwt jwt,
+      @PathVariable("id") String id,
+      @RequestBody(required = false) Map<String, Object> request) {
+    return ApiResponse.ok(
+        service.setActive(Long.parseLong(id), false, Long.parseLong(jwt.getSubject())));
   }
 
   @GetMapping("/api/workflows/{id}/forms")
@@ -131,8 +136,11 @@ public class AdditionalWorkflowContractController {
       description = "EP-07-10 · Quyền: `WORKFLOW_PUBLISH`")
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<Map<String, Object>> ep_07_10(
-      @PathVariable("id") String id, @RequestBody(required = false) Map<String, Object> request) {
-    return ApiResponse.ok(service.setActive(Long.parseLong(id), true));
+      @AuthenticationPrincipal Jwt jwt,
+      @PathVariable("id") String id,
+      @RequestBody(required = false) Map<String, Object> request) {
+    return ApiResponse.ok(
+        service.setActive(Long.parseLong(id), true, Long.parseLong(jwt.getSubject())));
   }
 
   @GetMapping("/api/workflows/{id}/diagram")

@@ -14,6 +14,13 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class DelegationService {
+  /** BE-75: người nhận uỷ quyền phải có quyền xử lý bước, kể cả quyền kế thừa từ chức danh. */
+  private static final String APPROVER_SQL =
+      "exists(select 1 from role_permissions rp where rp.permission_code='TICKET_APPROVE'"
+          + " and (rp.role_id in (select role_id from user_roles where user_id=u.id)"
+          + " or rp.role_id in (select pr.role_id from position_roles pr where"
+          + " pr.position_id=u.position_id)))";
+
   private final JdbcTemplate jdbc;
 
   public DelegationService(JdbcTemplate jdbc) {
@@ -45,6 +52,14 @@ public class DelegationService {
   }
 
   public Map<String, Object> overview(long actor, String state) {
+    Integer allowed = jdbc.queryForObject(
+        "select count(*) from role_permissions rp where rp.permission_code='DELEGATION_MANAGE'"
+            + " and (rp.role_id in (select role_id from user_roles where user_id=?)"
+            + " or rp.role_id in (select pr.role_id from position_roles pr where"
+            + " pr.position_id=(select position_id from users where id=?)))",
+        Integer.class, actor, actor);
+    if (allowed == null || allowed == 0)
+      throw error("MSG-30", "Thiếu quyền DELEGATION_MANAGE", HttpStatus.FORBIDDEN);
     if (state != null && !Set.of("UPCOMING", "ACTIVE", "ENDED", "CANCELLED").contains(state))
       throw error("MSG-58", "state không hợp lệ", HttpStatus.BAD_REQUEST);
     String expression = "case when d.status='CANCELLED' then 'CANCELLED' when d.start_date>current_date then 'UPCOMING' when d.end_date<current_date then 'ENDED' else 'ACTIVE' end";
@@ -86,7 +101,7 @@ public class DelegationService {
             + "where s.assignee_user_id=u.id and s.status='PENDING') as \"openStepCount\" "
             + "from users u left join departments d on d.id=u.department_id "
             + "left join positions p on p.id=u.position_id where u.status='ACTIVE' and"
-            + " u.id<>? and (?::text is null or lower(u.full_name) like lower(?) or"
+            + " u.id<>? and " + APPROVER_SQL + " and (?::text is null or lower(u.full_name) like lower(?) or"
             + " lower(u.username) like lower(?)) order by u.full_name,u.id limit 50",
         actor,
         like,
@@ -151,6 +166,13 @@ public class DelegationService {
       throw error("MSG-34", "Chỉ có thể hủy ủy quyền đang hiệu lực", HttpStatus.CONFLICT);
     jdbc.update(
         "update delegations set status='CANCELLED' where id=? and delegator_id=?", id, actor);
+    // BE-75: trả lại các bước đang treo cho chính người uỷ quyền, không để đơn kẹt ở người nhận.
+    jdbc.update(
+        "update ticket_steps set assignee_user_id=delegated_from_user_id,"
+            + " delegated_from_user_id=null,started_at=coalesce(started_at,now())"
+            + " where delegated_from_user_id=? and assignee_user_id=? and status in ('PENDING','WAITING')",
+        row.get("delegatorId"),
+        row.get("toUserId"));
     return get(id, actor);
   }
 
@@ -197,12 +219,17 @@ public class DelegationService {
           "MSG-107", "Khoảng ngày ủy quyền không hợp lệ (tối đa 365 ngày)", HttpStatus.BAD_REQUEST);
     if (exceptId == null && from.isBefore(LocalDate.now()))
       throw error("MSG-107", "Ngày bắt đầu không được ở quá khứ", HttpStatus.BAD_REQUEST);
-    Integer active =
+    Boolean active =
         jdbc.queryForObject(
-            "select count(*) from users where id=? and status='ACTIVE'", Integer.class, target);
-    if (active == null || active == 0)
+            "select exists(select 1 from users u where u.id=? and u.status='ACTIVE' and "
+                + APPROVER_SQL + ")",
+            Boolean.class,
+            target);
+    if (!Boolean.TRUE.equals(active))
       throw error(
-          "MSG-32", "Không tìm thấy người được ủy quyền đang hoạt động", HttpStatus.NOT_FOUND);
+          "MSG-58",
+          "Người được uỷ quyền phải đang hoạt động và có quyền xử lý bước",
+          HttpStatus.BAD_REQUEST);
     Boolean overlap =
         jdbc.queryForObject(
             "select exists(select 1 from delegations where delegator_id=? and status='ACTIVE' and"

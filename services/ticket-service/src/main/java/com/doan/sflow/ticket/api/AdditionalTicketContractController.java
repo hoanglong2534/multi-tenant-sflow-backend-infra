@@ -319,12 +319,11 @@ public class AdditionalTicketContractController {
           "EP-08-15 · Quyền: `TICKET_VIEW_OWN` hoặc `TICKET_VIEW_DEPT` hoặc `TICKET_VIEW_ALL` hoặc"
               + " `TICKET_APPROVE` hoặc `TICKET_PROCESS` ⚙ VIEWER")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_15(
+  public ApiResponse<List<Map<String, Object>>> ep_08_15(
       @AuthenticationPrincipal Jwt jwt,
       @PathVariable("id") String id,
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        Map.of("timeline", service.timeline(Long.parseLong(id), Long.parseLong(jwt.getSubject()))));
+    return ApiResponse.ok(service.timeline(Long.parseLong(id), Long.parseLong(jwt.getSubject())));
   }
 
   @PostMapping("/api/tickets/{id}/approve")
@@ -387,16 +386,14 @@ public class AdditionalTicketContractController {
       summary = "Người nhận chuyển tiếp thoả cả ba ràng buộc",
       description = "EP-08-19 · Quyền: `TICKET_FORWARD` ⚙ ASSIGNEE")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_19(
+  public ApiResponse<List<Map<String, Object>>> ep_08_19(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
     return ApiResponse.ok(
-        Map.of(
-            "candidates",
-            service.forwardCandidates(
-                Long.parseLong(id),
-                currentUser(),
-                Objects.toString(queryParameters.getFirst("mode"), "ANY"),
-                queryParameters.getFirst("q"))));
+        service.forwardCandidates(
+            Long.parseLong(id),
+            currentUser(),
+            Objects.toString(queryParameters.getFirst("mode"), "ANY"),
+            queryParameters.getFirst("q")));
   }
 
   @PostMapping("/api/tickets/{id}/forward")
@@ -417,13 +414,11 @@ public class AdditionalTicketContractController {
       summary = "Người nhận ghi đè — trong đơn vị mình phụ trách, kèm số việc đang tồn",
       description = "EP-08-21 · Quyền: `TICKET_REASSIGN` ⚙ HOLDER_MANAGER")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_21(
+  public ApiResponse<List<Map<String, Object>>> ep_08_21(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
     return ApiResponse.ok(
-        Map.of(
-            "candidates",
-            service.reassignCandidates(
-                Long.parseLong(id), currentUser(), queryParameters.getFirst("q"))));
+        service.reassignCandidates(
+            Long.parseLong(id), currentUser(), queryParameters.getFirst("q")));
   }
 
   @PostMapping("/api/tickets/{id}/reassign")

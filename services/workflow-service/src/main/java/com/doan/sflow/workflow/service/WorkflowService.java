@@ -1,9 +1,12 @@
 package com.doan.sflow.workflow.service;
 
 import com.doan.sflow.exception.BusinessException;
+import com.doan.sflow.response.FieldErrorDetail;
 import com.doan.sflow.response.PageMeta;
 import java.sql.Statement;
 import java.util.*;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -13,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class WorkflowService {
+  private static final Logger log = LoggerFactory.getLogger(WorkflowService.class);
   private final JdbcTemplate jdbc;
   private final List<AssignmentStrategy> assignmentStrategies;
   private final tools.jackson.databind.ObjectMapper mapper;
@@ -27,6 +31,7 @@ public class WorkflowService {
   }
 
   public Map<String, Object> list(int page, int size, String q, String status, String sort) {
+    requireWorkflowView();
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String[] s = sort == null ? new String[] {"createdAt", "desc"} : sort.split(",", -1);
@@ -54,9 +59,11 @@ public class WorkflowService {
     List<Map<String, Object>> data =
         jdbc.queryForList(
             "select w.id,w.workflow_code as \"workflowCode\",w.name as \"workflowName\",w.description,w.status,"
-                + "case when w.form_id is null then 0 else 1 end as \"formCount\","
+                + "(select count(distinct ft.form_code) from form_templates ft where ft.workflow_id=w.id) as \"formCount\","
                 + "u.id as \"createdById\",u.full_name as \"createdByName\",w.created_at as \"createdAt\","
-                + "w.form_id as \"formId\",(select count(*) from workflow_steps s where s.workflow_id=w.id)"
+                + "(select ft.id from form_templates ft where ft.workflow_id=w.id"
+                + " order by case when ft.status='PUBLISHED' then 0 else 1 end, ft.version desc, ft.id desc limit 1) as \"formId\","
+                + "(select count(*) from workflow_steps s where s.workflow_id=w.id)"
                 + " as \"stepCount\" from workflows w left join users u on u.id=w.created_by"
                 + where
                 + " order by "
@@ -92,11 +99,15 @@ public class WorkflowService {
   }
 
   public Map<String, Object> detail(long id) {
+    requireWorkflowView();
     Map<String, Object> w =
         one(
             "select w.id,w.workflow_code as \"workflowCode\",w.name as \"workflowName\",w.description,w.status,"
-                + "w.form_id as \"formId\",case when w.form_id is null then 0 else 1 end as \"formCount\","
-                + "(select count(*) from tickets t where t.form_id=w.form_id and t.status not in ('DRAFT','CANCELLED')) as \"runningTicketCount\","
+                + "(select ft.id from form_templates ft where ft.workflow_id=w.id"
+                + " order by case when ft.status='PUBLISHED' then 0 else 1 end, ft.version desc, ft.id desc limit 1) as \"formId\","
+                + "(select count(distinct ft.form_code) from form_templates ft where ft.workflow_id=w.id) as \"formCount\","
+                + "(select count(*) from tickets t join form_templates ft on ft.id=t.form_id"
+                + " where ft.workflow_id=w.id and t.status='PENDING') as \"runningTicketCount\","
                 + "case when u.id is null then null else jsonb_build_object('id',u.id,'name',u.full_name) end as \"createdBy\","
                 + "w.created_at as \"createdAt\" from workflows w left join users u on u.id=w.created_by where w.id=?",
             id);
@@ -137,81 +148,83 @@ public class WorkflowService {
     detail(id);
     return jdbc.queryForList(
         "select f.id as \"formId\",f.form_code as \"formCode\",f.name as"
-            + " \"formName\",f.status,f.current_version as version from form_templates f join"
-            + " workflows w on w.form_id=f.id where w.id=? order by f.id",
+            + " \"formName\",f.status,f.version from form_templates f"
+            + " where f.workflow_id=? order by f.id",
         id);
   }
 
+  /**
+   * EP-07-09: bảy mục kiểm trước xuất bản — hoàn toàn độc lập với mẫu đơn (BE-73). Mục 1, 2, 7
+   * là mức quy trình; mục 3 → 6 lặp theo từng bước, kèm `stepId`/`stepOrder`.
+   */
   public Map<String, Object> validation(long id) {
-    Map<String, Object> workflow = detail(id);
+    detail(id);
     List<Map<String, Object>> steps = steps(id);
     List<Map<String, Object>> checks = new ArrayList<>();
-    Object formId = workflow.get("formId");
-    boolean formExists = formId instanceof Number;
-    boolean formPublished =
-        formExists
-            && Boolean.TRUE.equals(
-                jdbc.queryForObject(
-                    "select exists(select 1 from form_templates where id=? and status='PUBLISHED')",
-                    Boolean.class,
-                    formId));
-    boolean hasSteps = !steps.isEmpty();
-    boolean validAssignments =
+    checks.add(check(1, "BR-41", !steps.isEmpty(), null, "Quy trình chưa có bước nào."));
+    long unconditional =
         steps.stream()
-            .filter(s -> "APPROVAL".equals(s.get("stepType")))
-            .allMatch(
-                s -> {
-                  String approver = Objects.toString(s.get("approverType"), "");
-                  return switch (approver) {
-                    case "DEPARTMENT_MANAGER", "DEPARTMENT_POOL" -> s.get("handlingDepartment") != null || "DEPARTMENT_MANAGER".equals(approver);
-                    case "RANK_THRESHOLD" -> s.get("approverRankLevel") instanceof Number;
-                    case "SPECIFIC_USER" -> s.get("approverUser") != null;
-                    case "SPECIFIC_ROLE" -> s.get("approverRole") != null;
-                    default -> false;
-                  };
-                });
-    boolean knownAssignments =
-        steps.stream()
-            .filter(s -> "APPROVAL".equals(s.get("stepType")))
-            .allMatch(s -> Set.of("DEPARTMENT_MANAGER", "RANK_THRESHOLD", "SPECIFIC_USER", "SPECIFIC_ROLE", "DEPARTMENT_POOL").contains(s.get("approverType")));
-    boolean validConditions =
-        steps.stream()
-            .allMatch(
-                s -> {
-                  Object c = decodeJson(s.get("conditions"));
-                  return c == null || c instanceof List<?>;
-                });
-    boolean hasUnconditional =
-        steps.stream()
-            .anyMatch(
+            .filter(
                 s -> {
                   Object c = decodeJson(s.get("conditions"));
                   return !(c instanceof List<?> list) || list.isEmpty();
-                });
-    checks.add(check(1, "BR-41", formExists));
-    checks.add(check(2, "BR-87", hasUnconditional));
-    checks.add(check(3, "FR-39", hasSteps));
-    checks.add(check(4, "FR-39", validAssignments));
-    checks.add(check(5, "FR-39", knownAssignments));
-    checks.add(check(6, "FR-39", validConditions));
-    checks.add(check(7, "BR-38", formPublished));
-    int conditional =
-        (int)
-            steps.stream()
-                .filter(
-                    s -> {
-                      Object c = decodeJson(s.get("conditions"));
-                      return c instanceof List<?> list && !list.isEmpty();
-                    })
-                .count();
+                })
+            .count();
+    checks.add(
+        check(
+            2,
+            "BR-87",
+            unconditional > 0,
+            null,
+            "Mọi bước đều có điều kiện; sẽ có đơn không sinh được bước nào."));
+    for (Map<String, Object> step : steps) {
+      String approver = Objects.toString(step.get("approverType"), "");
+      checks.add(
+          check(
+              3,
+              "FR-39",
+              !approver.isBlank(),
+              step,
+              "Bước chưa chọn cách xác định nhóm ứng viên."));
+      boolean mayResolveMany = Set.of("RANK_THRESHOLD", "SPECIFIC_ROLE", "DEPARTMENT_POOL").contains(approver);
+      checks.add(
+          check(
+              4,
+              "FR-39",
+              !mayResolveMany || step.get("assignmentRuleType") != null,
+              step,
+              "Bước có thể giải ra nhiều người nhưng chưa chọn luật chọn."));
+      checks.add(
+          check(
+              5,
+              "FR-39",
+              !"SPECIFIC_USER".equals(approver) || step.get("approverUser") != null,
+              step,
+              "Bước chọn một người cụ thể nhưng chưa chọn người."));
+      boolean targetOk =
+          switch (approver) {
+            case "SPECIFIC_ROLE" -> step.get("approverRole") != null;
+            case "DEPARTMENT_POOL" -> step.get("handlingDepartment") != null;
+            case "RANK_THRESHOLD" -> step.get("approverRankLevel") instanceof Number;
+            default -> true;
+          };
+      checks.add(
+          check(6, "FR-39", targetOk, step, "Bước chưa chọn vai trò, bộ phận hoặc cấp bậc tương ứng."));
+    }
+    List<Integer> orders =
+        steps.stream().map(s -> ((Number) s.get("stepOrder")).intValue()).sorted().toList();
+    boolean continuous = true;
+    for (int i = 0; i < orders.size(); i++) if (orders.get(i) != i + 1) continuous = false;
+    checks.add(
+        check(7, "BR-38", continuous, null, "Thứ tự bước không liên tục hoặc bị trùng."));
     Map<String, Object> summary =
         Map.of(
             "steps",
             steps.size(),
             "conditionalSteps",
-            conditional,
+            steps.size() - (int) unconditional,
             "minStepsPerTicket",
-            Math.max(1, steps.size() - conditional),
+            (int) unconditional,
             "maxStepsPerTicket",
             steps.size());
     return Map.of(
@@ -252,7 +265,23 @@ public class WorkflowService {
   }
 
   private Map<String, Object> check(int no, String rule, boolean passed) {
-    return Map.of("no", no, "rule", rule, "passed", passed);
+    return check(no, rule, passed, null, null);
+  }
+
+  private Map<String, Object> check(
+      int no, String rule, boolean passed, Map<String, Object> step, String message) {
+    Map<String, Object> item = new LinkedHashMap<>();
+    item.put("no", no);
+    item.put("rule", rule);
+    item.put("passed", passed);
+    if (step != null) {
+      Object stepId = step.get("id");
+      if (stepId instanceof Number n) item.put("stepId", n.longValue());
+      Object stepOrder = step.get("stepOrder");
+      if (stepOrder instanceof Number n) item.put("stepOrder", n.intValue());
+    }
+    if (!passed && message != null) item.put("message", message);
+    return item;
   }
 
   @Transactional
@@ -262,6 +291,15 @@ public class WorkflowService {
     String code = required(req, "workflowCode");
     if (!code.matches("[A-Z0-9_-]{2,30}"))
       throw error("MSG-58", "workflowCode không hợp lệ", HttpStatus.BAD_REQUEST);
+    Boolean codeExists =
+        jdbc.queryForObject(
+            "select exists(select 1 from workflows where workflow_code=?)", Boolean.class, code);
+    if (Boolean.TRUE.equals(codeExists))
+      throw new BusinessException(
+          "MSG-61",
+          "Mã quy trình đã tồn tại",
+          HttpStatus.CONFLICT,
+          List.of(FieldErrorDetail.builder().key("workflowCode").message("Mã quy trình đã tồn tại").build()));
     Long formId = number(req.get("formId"));
     KeyHolder k = new GeneratedKeyHolder();
     jdbc.update(
@@ -300,31 +338,64 @@ public class WorkflowService {
   @Transactional
   public void delete(long id) {
     Map<String, Object> w = detail(id);
-    if (!"DRAFT".equals(w.get("status")))
-      throw error("MSG-34", "Không thể xóa quy trình đang hoạt động", HttpStatus.CONFLICT);
+    String status = Objects.toString(w.get("status"), "");
+    if (!"DRAFT".equals(status) && !"ARCHIVED".equals(status))
+      throw error("MSG-34", "Chỉ có thể xoá quy trình nháp hoặc đã lưu trữ", HttpStatus.CONFLICT);
+    List<Map<String, Object>> forms =
+        jdbc.queryForList(
+            "select id,form_code as \"formCode\" from form_templates where workflow_id=?", id);
+    if (!forms.isEmpty())
+      throw new BusinessException(
+          "MSG-89",
+          "Quy trình đang được mẫu đơn sử dụng",
+          HttpStatus.UNPROCESSABLE_ENTITY,
+          List.of(FieldErrorDetail.builder().key("forms").message(forms.toString()).build()));
     Integer n =
         jdbc.queryForObject(
-            "select count(*) from tickets where form_id=? and status not in ('DRAFT','CANCELLED')",
+            "select count(*) from tickets t join form_templates ft on ft.id=t.form_id"
+                + " where ft.workflow_id=? and t.status='PENDING'",
             Integer.class,
-            w.get("formId"));
+            id);
     if (n != null && n > 0)
       throw error("MSG-34", "Quy trình có đơn đang chạy", HttpStatus.CONFLICT);
     jdbc.update("delete from workflows where id=?", id);
+    audit("WORKFLOW_CHANGE", id, Map.of("action", "DELETE", "status", status));
   }
 
   @Transactional
   public Map<String, Object> setActive(long id, boolean active) {
+    return setActive(id, active, 0);
+  }
+
+  @Transactional
+  public Map<String, Object> setActive(long id, boolean active, long actor) {
     Map<String, Object> w = detail(id);
     if (active) {
       Map<String, Object> result = validation(id);
-      if (!Boolean.TRUE.equals(result.get("valid")))
-        throw error(
-            "MSG-82",
-            "Quy trình chưa đạt các điều kiện kiểm tra để kích hoạt",
-            HttpStatus.UNPROCESSABLE_ENTITY);
+      if (!Boolean.TRUE.equals(result.get("valid"))) {
+        List<FieldErrorDetail> fields = new ArrayList<>();
+        for (Object raw : (List<?>) result.get("checks")) {
+          if (!(raw instanceof Map<?, ?> check) || Boolean.TRUE.equals(check.get("passed"))) continue;
+          fields.add(
+              FieldErrorDetail.builder()
+                  .key("check-" + check.get("no"))
+                  .message(Objects.toString(check.get("message"), "Chưa đạt điều kiện xuất bản"))
+                  .build());
+        }
+        throw new BusinessException(
+            "MSG-113",
+            "Quy trình chưa đủ điều kiện xuất bản",
+            HttpStatus.UNPROCESSABLE_ENTITY,
+            fields);
+      }
     }
     jdbc.update("update workflows set status=? where id=?", active ? "PUBLISHED" : "ARCHIVED", id);
-    return detail(id);
+    Map<String, Object> result = detail(id);
+    audit(
+        "WORKFLOW_CHANGE",
+        id,
+        Map.of("action", active ? "PUBLISH" : "ARCHIVE", "actor", actor, "code", w.get("workflowCode")));
+    return result;
   }
 
   @Transactional
@@ -358,13 +429,18 @@ public class WorkflowService {
   }
 
   public List<Map<String, Object>> conditionFields(long workflowId) {
-    Map<String, Object> w = detail(workflowId);
-    Object form = w.get("formId");
-    if (!(form instanceof Number n)) return List.of();
+    detail(workflowId);
+    List<Long> formIds =
+        jdbc.query(
+            "select id from form_templates where workflow_id=? order by"
+                + " case when status='PUBLISHED' then 0 else 1 end, version desc, id desc limit 1",
+            (rs, i) -> rs.getLong(1),
+            workflowId);
+    if (formIds.isEmpty()) return List.of();
     List<Map<String, Object>> fields = jdbc.queryForList(
         "select field_key as \"fieldKey\",label as \"fieldLabel\",field_type as \"fieldType\",options from"
             + " form_fields where form_id=? order by sort_order,id",
-        n.longValue());
+        formIds.getFirst());
     for (Map<String, Object> field : fields) {
       Object options = decodeJson(field.get("options"));
       field.put("options", options instanceof List<?> ? options : List.of());
@@ -543,6 +619,23 @@ public class WorkflowService {
     String stepCode = required(req, "stepCode");
     if (!stepCode.matches("[A-Z0-9_]{2,30}"))
       throw error("MSG-58", "stepCode không hợp lệ", HttpStatus.BAD_REQUEST);
+    Integer stepCount =
+        jdbc.queryForObject(
+            "select count(*) from workflow_steps where workflow_id=?", Integer.class, workflowId);
+    if (stepCount != null && stepCount >= 7)
+      throw error("MSG-90", "Đã đạt giới hạn 7 bước mỗi quy trình", HttpStatus.UNPROCESSABLE_ENTITY);
+    Boolean stepCodeExists =
+        jdbc.queryForObject(
+            "select exists(select 1 from workflow_steps where workflow_id=? and step_code=?)",
+            Boolean.class,
+            workflowId,
+            stepCode);
+    if (Boolean.TRUE.equals(stepCodeExists))
+      throw new BusinessException(
+          "MSG-61",
+          "Mã bước đã tồn tại trong quy trình",
+          HttpStatus.CONFLICT,
+          List.of(FieldErrorDetail.builder().key("stepCode").message("Mã bước đã tồn tại").build()));
     String type = Objects.toString(req.getOrDefault("stepType", "APPROVAL"));
     if ("TASK".equals(type)) type = "INFO";
     String approverType = Objects.toString(req.getOrDefault("approverType", "DEPARTMENT_MANAGER"));
@@ -743,5 +836,57 @@ public class WorkflowService {
 
   private BusinessException error(String c, String m, HttpStatus s) {
     return new BusinessException(c, m, s);
+  }
+
+  /** Ghi nhật ký xuất bản/lưu trữ quy trình vào CSDL tenant (BE-89). */
+  private void audit(String action, long workflowId, Object detail) {
+    try {
+      var authentication =
+          org.springframework.security.core.context.SecurityContextHolder.getContext()
+              .getAuthentication();
+      if (!(authentication
+          instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken token))
+        return;
+      jdbc.update(
+          "insert into tenant_audit_logs(actor_user_id,action,entity_type,target_id,detail)"
+              + " values(?,?,'WORKFLOW',?,?::jsonb)",
+          Long.parseLong(token.getToken().getSubject()),
+          action,
+          Long.toString(workflowId),
+          mapper.writeValueAsString(detail));
+    } catch (Exception ex) {
+      log.warn("Không ghi được nhật ký tenant action={} workflow={}", action, workflowId, ex);
+    }
+  }
+
+  /** BE-77: workflow definitions are not part of a staff member's read surface. */
+  private void requireWorkflowView() {
+    var authentication =
+        org.springframework.security.core.context.SecurityContextHolder.getContext()
+            .getAuthentication();
+    if (!(authentication
+        instanceof
+        org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken
+            token))
+      throw error("MSG-16", "Cần đăng nhập", HttpStatus.UNAUTHORIZED);
+    long actor;
+    try {
+      actor = Long.parseLong(token.getToken().getSubject());
+    } catch (RuntimeException ex) {
+      throw error("MSG-16", "Danh tính phiên không hợp lệ", HttpStatus.UNAUTHORIZED);
+    }
+    boolean allowed = hasPermission(actor, "WORKFLOW_VIEW") || hasPermission(actor, "FORM_EDIT");
+    if (!allowed) throw error("MSG-30", "Thiếu quyền WORKFLOW_VIEW", HttpStatus.FORBIDDEN);
+  }
+
+  private boolean hasPermission(long actor, String code) {
+    Integer n =
+        jdbc.queryForObject(
+            "select count(*) from role_permissions rp where rp.permission_code=? and rp.role_id in ("
+                + "select role_id from user_roles where user_id=? union "
+                + "select pr.role_id from position_roles pr join users u on u.position_id=pr.position_id"
+                + " where u.id=?)",
+            Integer.class, code, actor, actor);
+    return n != null && n > 0;
   }
 }

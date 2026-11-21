@@ -14,6 +14,7 @@ kubectl kustomize "${ROOT}/infra/apps" \
       -e "s#ghcr.io/doan/sflow-workflow-service:0.0.1#${REGISTRY}/sflow-workflow-service:${TAG}#g" \
       -e "s#ghcr.io/doan/sflow-ticket-service:0.0.1#${REGISTRY}/sflow-ticket-service:${TAG}#g" \
       -e "s#ghcr.io/doan/sflow-rag-service:0.0.1#${REGISTRY}/sflow-rag-service:${TAG}#g" \
+      -e "s#ghcr.io/doan/sflow-rag-service:2026.11.21.1#${REGISTRY}/sflow-rag-service:${TAG}#g" \
       -e "s#docker.io/hoanglong2534/sflow-rag-service:0.1.0#${REGISTRY}/sflow-rag-service:${TAG}#g" \
   | kubectl apply -f -
 

@@ -120,7 +120,17 @@ public class TenantSecurityConfiguration {
                                 "Bạn không có quyền truy cập tài nguyên này")))
         .oauth2ResourceServer(
             resource ->
-                resource.bearerTokenResolver(resolver).jwt(jwt -> jwt.decoder(sflowJwtDecoder)))
+                resource
+                    .bearerTokenResolver(resolver)
+                    .authenticationEntryPoint(
+                        (request, response, cause) ->
+                            writeError(
+                                objectMapper,
+                                response,
+                                401,
+                                "MSG-16",
+                                "Cần đăng nhập hoặc mã thông báo không hợp lệ"))
+                    .jwt(jwt -> jwt.decoder(sflowJwtDecoder)))
         .addFilterAfter(tenantFilter, BearerTokenAuthenticationFilter.class);
     return http.build();
   }

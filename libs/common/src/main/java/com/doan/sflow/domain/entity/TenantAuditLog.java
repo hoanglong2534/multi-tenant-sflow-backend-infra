@@ -1,5 +1,7 @@
 package com.doan.sflow.domain.entity;
 
+import com.doan.sflow.domain.type.RawJsonStringJdbcType;
+import org.hibernate.annotations.JdbcType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -38,6 +40,7 @@ public class TenantAuditLog {
   @Column(name = "target_id", length = 100)
   private String targetId;
 
+  @JdbcType(RawJsonStringJdbcType.class)
   @Column(name = "detail", nullable = false, columnDefinition = "jsonb")
   @Builder.Default
   private String detail = "{}";

@@ -1,5 +1,7 @@
 package com.doan.sflow.domain.entity;
 
+import com.doan.sflow.domain.type.RawJsonStringJdbcType;
+import org.hibernate.annotations.JdbcType;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -35,9 +37,11 @@ public class FormField {
     @Column(name = "sort_order", nullable = false)
     private Integer sortOrder;
 
+    @JdbcType(RawJsonStringJdbcType.class)
     @Column(name = "validation_rules", columnDefinition = "jsonb")
     private String validationRules;
 
+    @JdbcType(RawJsonStringJdbcType.class)
     @Column(name = "options", columnDefinition = "jsonb")
     private String options;
 

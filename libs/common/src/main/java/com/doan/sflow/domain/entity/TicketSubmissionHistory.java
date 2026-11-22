@@ -1,5 +1,7 @@
 package com.doan.sflow.domain.entity;
 
+import com.doan.sflow.domain.type.RawJsonStringJdbcType;
+import org.hibernate.annotations.JdbcType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Embeddable;
 import jakarta.persistence.EmbeddedId;
@@ -25,6 +27,7 @@ public class TicketSubmissionHistory {
 
   @EmbeddedId private TicketSubmissionHistoryId id;
 
+  @JdbcType(RawJsonStringJdbcType.class)
   @Column(name = "submitted_values", nullable = false, columnDefinition = "jsonb")
   private String submittedValues;
 

@@ -1,5 +1,7 @@
 package com.doan.sflow.domain.entity;
 
+import com.doan.sflow.domain.type.RawJsonStringJdbcType;
+import org.hibernate.annotations.JdbcType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -46,6 +48,7 @@ public class Ticket {
   @Builder.Default
   private String status = "DRAFT";
 
+  @JdbcType(RawJsonStringJdbcType.class)
   @Column(name = "data", nullable = false, columnDefinition = "jsonb")
   @Builder.Default
   private String data = "{}";

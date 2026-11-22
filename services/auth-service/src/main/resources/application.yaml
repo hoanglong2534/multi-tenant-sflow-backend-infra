@@ -20,9 +20,14 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: none
+    show-sql: false
     properties:
       hibernate:
-        default_schema: public
+        format_sql: true
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
   data:
     redis:
       host: ${SFLOW_REDIS_HOST:redis-service.sflow-shared-infra.svc.cluster.local}

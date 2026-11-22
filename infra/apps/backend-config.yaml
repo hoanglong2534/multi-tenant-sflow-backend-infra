@@ -23,7 +23,8 @@ data:
   SFLOW_TENANT_CLUSTER_STORAGE_CAP_GB: "2"
   SPRING_FLYWAY_ENABLED: "false"
   SFLOW_MAIL_ENABLED: "true"
-  SFLOW_MAIL_HOST: smtppro.zoho.com
+  # Zoho CPaaS SMTP relay (emailapikey + API key); cpaas.zoho.com là trang quản trị/API, không phải SMTP.
+  SFLOW_MAIL_HOST: smtp.zeptomail.com
   SFLOW_MAIL_PORT: "587"
   SFLOW_MAIL_FROM: lienhe@sflow.io.vn
   MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info

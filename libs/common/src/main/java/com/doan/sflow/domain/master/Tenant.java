@@ -4,6 +4,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.time.LocalDate;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -30,4 +31,22 @@ public class Tenant {
 
   @Column(name = "package_id")
   private Long packageId;
+
+  @Column(name = "branding_display_name", length = 200)
+  private String brandingDisplayName;
+
+  @Column(name = "logo_url")
+  private String logoUrl;
+
+  @Column(name = "primary_color", length = 7)
+  private String primaryColor;
+
+  @Column(name = "default_language", length = 5)
+  private String defaultLanguage;
+
+  @Column(nullable = false, length = 20)
+  private String status;
+
+  @Column(name = "expire_date")
+  private LocalDate expireDate;
 }

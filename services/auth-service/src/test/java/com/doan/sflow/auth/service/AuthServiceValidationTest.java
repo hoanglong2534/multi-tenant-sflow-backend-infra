@@ -5,31 +5,50 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.doan.sflow.auth.repository.AuthJpaSupport;
+import com.doan.sflow.auth.repository.AuthUserRepository;
+import com.doan.sflow.auth.repository.TenantAuditLogRepository;
 import com.doan.sflow.auth.security.JwtService;
+import com.doan.sflow.domain.entity.User;
+import com.doan.sflow.domain.master.Tenant;
 import com.doan.sflow.exception.BusinessException;
+import com.doan.sflow.master.repository.PasswordResetTokenRepository;
+import com.doan.sflow.master.repository.PlatformAuditLogRepository;
+import com.doan.sflow.master.repository.SystemAdminRepository;
+import com.doan.sflow.master.repository.TenantPlanRepository;
+import com.doan.sflow.master.repository.TenantRepository;
 import com.doan.sflow.tenancy.TenantContext;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import javax.sql.DataSource;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 class AuthServiceValidationTest {
-  private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
+  private final TenantRepository tenants = mock(TenantRepository.class);
+  private final AuthJpaSupport jpa = mock(AuthJpaSupport.class);
+  private final AuthUserRepository users = mock(AuthUserRepository.class);
+  private final TenantAuditLogRepository audits = mock(TenantAuditLogRepository.class);
   private final AuthService service =
       new AuthService(
-          jdbc,
-          mock(DataSource.class),
+          tenants,
+          mock(SystemAdminRepository.class),
+          mock(PasswordResetTokenRepository.class),
+          mock(PlatformAuditLogRepository.class),
+          mock(TenantPlanRepository.class),
+          jpa,
+          users,
+          audits,
           mock(JwtService.class),
           mock(PermissionCacheService.class));
 
@@ -100,8 +119,7 @@ class AuthServiceValidationTest {
   void rejectsFutureBirthDate() {
     BusinessException error =
         assertThrows(
-            BusinessException.class,
-            () -> service.updateProfile(tenantToken(), Map.of("birthDate", "2999-01-01")));
+            BusinessException.class, () -> service.updateProfile(tenantToken(), Map.of("birthDate", "2999-01-01")));
 
     assertEquals("MSG-58", error.getCode());
     assertEquals(400, error.getStatus().value());
@@ -132,28 +150,46 @@ class AuthServiceValidationTest {
 
   @Test
   void bindsTenantContextAroundTenantLoginLookup() {
-    JdbcTemplate tenantJdbc = mock(JdbcTemplate.class);
-    JdbcTemplate masterJdbc = mock(JdbcTemplate.class);
-    when(masterJdbc.queryForMap(anyString(), any(Object[].class)))
-        .thenReturn(Map.of("display_name", "PTIT", "status", "ACTIVE"));
+    TenantRepository tenants = mock(TenantRepository.class);
+    when(tenants.findByCode("ptit"))
+        .thenReturn(Optional.of(Tenant.builder().code("ptit").status("ACTIVE").build()));
+    AuthUserRepository users = mock(AuthUserRepository.class);
     List<String> contextsSeenByTenantQueries = new ArrayList<>();
-    when(tenantJdbc.queryForList(anyString(), any(Object[].class)))
+    when(users.findByUsernameForUpdate("ptit_admin"))
         .thenAnswer(
             invocation -> {
               contextsSeenByTenantQueries.add(TenantContext.current());
-              return List.of(
-                  Map.of(
-                      "id", 5L,
-                      "username", "ptit_admin",
-                      "password_hash", new BCryptPasswordEncoder().encode("Sflow@2026"),
-                      "status", "ACTIVE",
-                      "must_change_password", true,
-                      "privacy_notice_ack", false));
+              return Optional.of(
+                  User.builder()
+                      .id(5L)
+                      .username("ptit_admin")
+                      .passwordHash(new BCryptPasswordEncoder().encode("Sflow@2026"))
+                      .fullName("PTIT Admin")
+                      .status("ACTIVE")
+                      .mustChangePassword(true)
+                      .privacyNoticeAck(false)
+                      .failedLoginAttempts(0)
+                      .lockedUntil(OffsetDateTime.now().minusDays(1))
+                      .language("vi")
+                      .createdAt(OffsetDateTime.now())
+                      .updatedAt(OffsetDateTime.now())
+                      .build());
             });
+    when(users.markSuccessfulLogin(eq(5L), any(OffsetDateTime.class))).thenReturn(1);
     JwtService jwt = mock(JwtService.class);
     when(jwt.generateTenantToken(5L, "ptit", 8 * 60 * 60)).thenReturn("token");
     AuthService service =
-        new AuthService(tenantJdbc, masterJdbc, jwt, mock(PermissionCacheService.class));
+        new AuthService(
+            tenants,
+            mock(SystemAdminRepository.class),
+            mock(PasswordResetTokenRepository.class),
+            mock(PlatformAuditLogRepository.class),
+            mock(TenantPlanRepository.class),
+            mock(AuthJpaSupport.class),
+            users,
+            mock(TenantAuditLogRepository.class),
+            jwt,
+            mock(PermissionCacheService.class));
 
     Map<String, Object> result = service.login("ptit", "ptit_admin", "Sflow@2026");
 

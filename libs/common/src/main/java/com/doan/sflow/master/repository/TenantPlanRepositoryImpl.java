@@ -40,7 +40,9 @@ public class TenantPlanRepositoryImpl implements TenantPlanRepository {
         .packageName(current.getPackageName())
         .maxUsers(current.getMaxUsers())
         .maxTicketsPerMonth(current.getMaxTicketsPerMonth())
-        .reportEnabled(readReport(current.getFeaturesJson()))
+        .ticketsEnabled(feature(current.getFeaturesJson(), "tickets", true))
+        .reportEnabled(feature(current.getFeaturesJson(), "report", false))
+        .aiEnabled(feature(current.getFeaturesJson(), "ai", false))
         .build();
   }
 
@@ -56,13 +58,13 @@ public class TenantPlanRepositoryImpl implements TenantPlanRepository {
         : packages.findById(tenant.getPackageId()).orElse(null);
   }
 
-  private boolean readReport(String featuresJson) {
-    if (featuresJson == null || featuresJson.isBlank()) return false;
+  private boolean feature(String featuresJson, String name, boolean fallback) {
+    if (featuresJson == null || featuresJson.isBlank()) return fallback;
     try {
-      JsonNode node = mapper.readTree(featuresJson).get("report");
-      return node != null && node.asBoolean(false);
+      JsonNode node = mapper.readTree(featuresJson).get(name);
+      return node == null || node.isNull() ? fallback : node.asBoolean(fallback);
     } catch (Exception ignored) {
-      return false;
+      return fallback;
     }
   }
 }

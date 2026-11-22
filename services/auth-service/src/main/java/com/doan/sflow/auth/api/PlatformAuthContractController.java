@@ -1,12 +1,14 @@
 package com.doan.sflow.auth.api;
 
+import com.doan.sflow.auth.api.dto.request.PlatformEmailRequest;
+import com.doan.sflow.auth.api.dto.request.PlatformLoginRequest;
+import com.doan.sflow.auth.api.dto.response.PlatformLoginResult;
+import com.doan.sflow.auth.api.dto.response.PlatformUser;
 import com.doan.sflow.auth.service.AuthService;
 import com.doan.sflow.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -29,8 +31,8 @@ public class PlatformAuthContractController {
       operationId = "ep_04_01",
       summary = "Đăng nhập nền tảng",
       description = "Hợp đồng EP-04-01; mã thông báo không có claim tenant.")
-  public ApiResponse<PlatformLoginResult> login(@Valid @RequestBody LoginRequest request) {
-    var result = authService.platformLogin(request.username(), request.password());
+  public ApiResponse<PlatformLoginResult> login(@Valid @RequestBody PlatformLoginRequest request) {
+    var result = authService.platformLogin(request.getUsername(), request.getPassword());
     @SuppressWarnings("unchecked")
     var user = (java.util.Map<String, Object>) result.get("user");
     return ApiResponse.ok(
@@ -50,18 +52,8 @@ public class PlatformAuthContractController {
       operationId = "ep_04_03",
       summary = "Yêu cầu đặt lại mật khẩu nền tảng",
       description = "Hợp đồng EP-04-03.")
-  public ApiResponse<Void> forgotPassword(@Valid @RequestBody EmailRequest request) {
-    authService.forgotPlatformPassword(request.email());
+  public ApiResponse<Void> forgotPassword(@Valid @RequestBody PlatformEmailRequest request) {
+    authService.forgotPlatformPassword(request.getEmail());
     return ApiResponse.ok(null);
   }
-
-  public record LoginRequest(@NotBlank String username, @NotBlank String password) {}
-
-  public record EmailRequest(@NotBlank @jakarta.validation.constraints.Email String email) {}
-
-  @Schema(name = "PlatformLoginResult")
-  public record PlatformLoginResult(String token, String expiresAt, PlatformUser user) {}
-
-  public record PlatformUser(
-      long id, String username, String fullName, String scope, boolean mustChangePassword) {}
 }

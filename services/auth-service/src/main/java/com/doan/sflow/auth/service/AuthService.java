@@ -1,7 +1,22 @@
 package com.doan.sflow.auth.service;
 
+import com.doan.sflow.auth.repository.AuthJpaSupport;
+import com.doan.sflow.auth.repository.AuthUserRepository;
+import com.doan.sflow.auth.repository.TenantAuditLogRepository;
 import com.doan.sflow.auth.security.JwtService;
+import com.doan.sflow.domain.entity.TenantAuditLog;
+import com.doan.sflow.domain.entity.User;
+import com.doan.sflow.domain.master.PasswordResetToken;
+import com.doan.sflow.domain.master.PlatformAuditLog;
+import com.doan.sflow.domain.master.SystemAdmin;
+import com.doan.sflow.domain.master.Tenant;
 import com.doan.sflow.exception.BusinessException;
+import com.doan.sflow.master.dto.TenantPlan;
+import com.doan.sflow.master.repository.PasswordResetTokenRepository;
+import com.doan.sflow.master.repository.PlatformAuditLogRepository;
+import com.doan.sflow.master.repository.SystemAdminRepository;
+import com.doan.sflow.master.repository.TenantPlanRepository;
+import com.doan.sflow.master.repository.TenantRepository;
 import com.doan.sflow.tenancy.TenantContext;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -11,73 +26,85 @@ import java.security.SecureRandom;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.Base64;
 import java.util.function.Supplier;
 import javax.imageio.ImageIO;
-import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class AuthService {
   private static final long TOKEN_TTL = 8 * 60 * 60;
   private static final Logger log = LoggerFactory.getLogger(AuthService.class);
-  private final JdbcTemplate jdbc;
-  /**
-   * Master database (tenant registry, platform admins, reset tokens, packages). The routing
-   * datasource {@link #jdbc} points at the tenant database whenever TenantContext is set, so
-   * master-table reads must never go through it.
-   */
-  private final JdbcTemplate masterJdbc;
 
+  /** Master DB — mọi truy cập đi qua repository JPA của DB master. */
+  private final TenantRepository tenants;
+  private final SystemAdminRepository admins;
+  private final PasswordResetTokenRepository resetTokens;
+  private final PlatformAuditLogRepository platformAudits;
+  private final TenantPlanRepository tenantPlans;
+
+  private final AuthJpaSupport jpa;
+  private final AuthUserRepository users;
+  private final TenantAuditLogRepository audits;
   private final JwtService jwtService;
   private final PermissionCacheService permissions;
   private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder();
+  private final ObjectMapper mapper = new ObjectMapper();
 
   @Autowired
   public AuthService(
-      JdbcTemplate jdbc,
-      @Qualifier("tenantPool") DataSource tenantPool,
+      TenantRepository tenants,
+      SystemAdminRepository admins,
+      PasswordResetTokenRepository resetTokens,
+      PlatformAuditLogRepository platformAudits,
+      TenantPlanRepository tenantPlans,
+      AuthJpaSupport jpa,
+      AuthUserRepository users,
+      TenantAuditLogRepository audits,
       JwtService jwtService,
       PermissionCacheService permissions) {
-    this(jdbc, new JdbcTemplate(tenantPool), jwtService, permissions);
-  }
-
-  AuthService(
-      JdbcTemplate jdbc,
-      JdbcTemplate masterJdbc,
-      JwtService jwtService,
-      PermissionCacheService permissions) {
-    this.jdbc = jdbc;
-    this.masterJdbc = masterJdbc;
+    this.tenants = tenants;
+    this.admins = admins;
+    this.resetTokens = resetTokens;
+    this.platformAudits = platformAudits;
+    this.tenantPlans = tenantPlans;
+    this.jpa = jpa;
+    this.users = users;
+    this.audits = audits;
     this.jwtService = jwtService;
     this.permissions = permissions;
   }
 
   public Map<String, Object> loginInfo(String tenantCode) {
     validateTenantCode(tenantCode);
-    try {
-      // Doanh nghiệp tạm khoá hoặc hết hạn vẫn hiện tên, logo để người dùng biết đường liên hệ
-      // (BE-55); chỉ doanh nghiệp chưa khởi tạo xong hoặc đã chấm dứt mới trả 404 MSG-32.
-      return masterJdbc.queryForMap(
-          "select code as \"tenantCode\", coalesce(branding_display_name,display_name) as"
-              + " \"displayName\", logo_url as \"logoUrl\", primary_color as \"primaryColor\","
-              + " default_language as \"defaultLanguage\" from public.tenants where code=? and"
-              + " status in ('ACTIVE','SUSPENDED','EXPIRED')",
-          tenantCode);
-    } catch (org.springframework.dao.EmptyResultDataAccessException e) {
-      throw error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND);
-    }
+    // Doanh nghiệp tạm khoá hoặc hết hạn vẫn hiện tên, logo để người dùng biết đường liên hệ
+    // (BE-55); chỉ doanh nghiệp chưa khởi tạo xong hoặc đã chấm dứt mới trả 404 MSG-32.
+    Tenant tenant =
+        tenants
+            .findByCodeAndStatusIn(tenantCode, List.of("ACTIVE", "SUSPENDED", "EXPIRED"))
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND));
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("tenantCode", tenant.getCode());
+    row.put(
+        "displayName",
+        tenant.getBrandingDisplayName() != null
+            ? tenant.getBrandingDisplayName()
+            : tenant.getDisplayName());
+    row.put("logoUrl", tenant.getLogoUrl());
+    row.put("primaryColor", tenant.getPrimaryColor());
+    row.put("defaultLanguage", tenant.getDefaultLanguage());
+    return row;
   }
 
   public Map<String, Object> login(String tenant, String username, String password) {
@@ -102,11 +129,10 @@ public class AuthService {
       throw error("MSG-12", "Tài khoản của bạn đang bị khoá. Vui lòng liên hệ quản trị viên.", HttpStatus.FORBIDDEN);
     if (!passwords.matches(password, (String) user.get("password_hash"))) {
       int attempts = ((Number) user.getOrDefault("failed_login_attempts", 0)).intValue() + 1;
-      jdbc.update(
-          "update users set failed_login_attempts=?, locked_until=? where id=?",
+      users.markFailedLogin(
+          ((Number) user.get("id")).longValue(),
           attempts,
-          attempts >= 5 ? Timestamp.from(Instant.now().plusSeconds(900)) : null,
-          user.get("id"));
+          attempts >= 5 ? OffsetDateTime.now().plusSeconds(900) : null);
       throw error(
           attempts >= 5 ? "MSG-11" : "MSG-10",
           attempts >= 5
@@ -116,11 +142,8 @@ public class AuthService {
     }
     if (!"ACTIVE".equals(user.get("status")))
       throw error("MSG-12", "Tài khoản của bạn đang bị khoá. Vui lòng liên hệ quản trị viên.", HttpStatus.FORBIDDEN);
-    jdbc.update(
-        "update users set failed_login_attempts=0, locked_until=null, last_login_at=now() where"
-            + " id=?",
-        user.get("id"));
     long id = ((Number) user.get("id")).longValue();
+    users.markSuccessfulLogin(id, OffsetDateTime.now());
     tenantAudit(id, "LOGIN", "SESSION", Map.of("username", username));
     return Map.of(
         "token",
@@ -145,25 +168,21 @@ public class AuthService {
 
   @Transactional
   public Map<String, Object> platformLogin(String username, String password) {
-    List<Map<String, Object>> rows =
-        masterJdbc.queryForList("select * from public.system_admins where username=?", username);
-    if (rows.isEmpty())
-      {
-        platformLoginAudit(null, "LOGIN_FAILED", username);
-        throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
-      }
-    Map<String, Object> admin = rows.getFirst();
-    Instant locked = instant(admin.get("locked_until"));
+    SystemAdmin admin = admins.findByUsername(username).orElse(null);
+    if (admin == null) {
+      platformLoginAudit(null, "LOGIN_FAILED", username);
+      throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
+    }
+    Instant locked = admin.getLockedUntil() == null ? null : admin.getLockedUntil().toInstant();
     if (locked != null && locked.isAfter(Instant.now()))
       throw error("MSG-12", "Tài khoản của bạn đang bị khoá. Vui lòng liên hệ quản trị viên.", HttpStatus.FORBIDDEN);
-    if (!passwords.matches(password, (String) admin.get("password_hash"))) {
-      platformLoginAudit(((Number) admin.get("id")).longValue(), "LOGIN_FAILED", username);
-      int attempts = ((Number) admin.getOrDefault("failed_login_attempts", 0)).intValue() + 1;
-      masterJdbc.update(
-          "update public.system_admins set failed_login_attempts=?,locked_until=? where id=?",
+    if (!passwords.matches(password, admin.getPasswordHash())) {
+      platformLoginAudit(admin.getId(), "LOGIN_FAILED", username);
+      int attempts = admin.getFailedLoginAttempts() + 1;
+      admins.markFailedLogin(
+          admin.getId(),
           attempts,
-          attempts >= 5 ? Timestamp.from(Instant.now().plusSeconds(900)) : null,
-          admin.get("id"));
+          attempts >= 5 ? OffsetDateTime.now().plusSeconds(900) : null);
       throw error(
           attempts >= 5 ? "MSG-11" : "MSG-10",
           attempts >= 5
@@ -171,14 +190,11 @@ public class AuthService {
               : "Tên đăng nhập hoặc mật khẩu không đúng",
           HttpStatus.UNAUTHORIZED);
     }
-    if (!"ACTIVE".equals(admin.get("status")))
+    if (!"ACTIVE".equals(admin.getStatus()))
       throw error("MSG-12", "Tài khoản của bạn đang bị khoá. Vui lòng liên hệ quản trị viên.", HttpStatus.FORBIDDEN);
-    long id = ((Number) admin.get("id")).longValue();
+    long id = admin.getId();
     platformLoginAudit(id, "LOGIN", username);
-    masterJdbc.update(
-        "update public.system_admins set"
-            + " failed_login_attempts=0,locked_until=null,last_login_at=now() where id=?",
-        id);
+    admins.markSuccessfulLogin(id, OffsetDateTime.now());
     return Map.of(
         "token",
         jwtService.generatePlatformToken(id, TOKEN_TTL),
@@ -191,17 +207,21 @@ public class AuthService {
             "username",
             username,
             "fullName",
-            Objects.toString(admin.get("full_name"), ""),
+            Objects.toString(admin.getFullName(), ""),
             "scope",
             "PLATFORM",
             "mustChangePassword",
-            Boolean.TRUE.equals(admin.get("must_change_password"))));
+            admin.isMustChangePassword()));
   }
 
   private void platformLoginAudit(Long actorId, String action, String username) {
-    masterJdbc.update("insert into public.platform_audit_logs(actor_admin_id,action,detail) "
-            + "values(?,?,jsonb_build_object('username',?))", actorId, action,
-        Objects.toString(username, ""));
+    platformAudits.save(
+        PlatformAuditLog.builder()
+            .actorAdminId(actorId)
+            .action(action)
+            .detail(mapper.writeValueAsString(Map.of("username", Objects.toString(username, ""))))
+            .createdAt(OffsetDateTime.now())
+            .build());
   }
 
   /**
@@ -210,32 +230,39 @@ public class AuthService {
    */
   private void tenantAudit(long actor, String action, String entityType, Object detail) {
     try {
-      String json = new tools.jackson.databind.ObjectMapper().writeValueAsString(detail);
-      jdbc.update(
-          "insert into tenant_audit_logs(actor_user_id,action,entity_type,detail,created_at)"
-              + " values(?,?,?,?::jsonb,now())",
-          actor,
-          action,
-          entityType,
-          json);
+      writeTenantAudit(actor, action, entityType, detail);
     } catch (Exception ex) {
       log.warn("Không ghi được nhật ký tenant action={} actor={}", action, actor, ex);
     }
   }
 
+  private void writeTenantAudit(long actor, String action, String entityType, Object detail) {
+    audits.save(
+        TenantAuditLog.builder()
+            .actorUserId(actor)
+            .action(action)
+            .entityType(entityType)
+            .detail(mapper.writeValueAsString(detail))
+            .createdAt(OffsetDateTime.now())
+            .build());
+  }
+
   public Map<String, Object> platformMe(Jwt jwt) {
     requirePlatformToken(jwt);
     long id = subject(jwt);
-    List<Map<String, Object>> rows =
-        masterJdbc.queryForList(
-            "select id,username,full_name as \"fullName\",email,'PLATFORM' as scope,"
-                + "must_change_password as \"mustChangePassword\",status from"
-                + " public.system_admins where id=?",
-            id);
-    if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy quản trị viên", HttpStatus.NOT_FOUND);
-    Map<String, Object> row = rows.getFirst();
-    if (!"ACTIVE".equals(row.get("status")))
+    SystemAdmin admin =
+        admins.findById(id)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy quản trị viên", HttpStatus.NOT_FOUND));
+    if (!"ACTIVE".equals(admin.getStatus()))
       throw error("MSG-30", "Tài khoản không hoạt động", HttpStatus.FORBIDDEN);
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("id", admin.getId());
+    row.put("username", admin.getUsername());
+    row.put("fullName", admin.getFullName());
+    row.put("email", admin.getEmail());
+    row.put("scope", "PLATFORM");
+    row.put("mustChangePassword", admin.isMustChangePassword());
+    row.put("status", admin.getStatus());
     return row;
   }
 
@@ -245,27 +272,25 @@ public class AuthService {
       throw error("MSG-58", "Mật khẩu xác nhận không khớp", HttpStatus.BAD_REQUEST);
     validatePassword(next);
     Map<String, Object> admin = platformMe(jwt);
-    if (!passwords.matches(
-        current,
-        (String)
-            masterJdbc.queryForObject(
-                "select password_hash from public.system_admins where id=?",
-                String.class,
-                admin.get("id"))))
+    long id = ((Number) admin.get("id")).longValue();
+    SystemAdmin entity =
+        admins.findById(id)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy quản trị viên", HttpStatus.NOT_FOUND));
+    if (!passwords.matches(current, entity.getPasswordHash()))
       throw error("MSG-27", "Mật khẩu hiện tại không đúng", HttpStatus.BAD_REQUEST);
-    masterJdbc.update(
-        "update public.system_admins set password_hash=?,must_change_password=false where id=?",
-        passwords.encode(next),
-        admin.get("id"));
+    admins.changePassword(id, passwords.encode(next));
   }
 
   @Transactional
   public void platformLogout(Jwt jwt) {
     requirePlatformToken(jwt);
-    masterJdbc.update(
-        "insert into public.platform_audit_logs(actor_admin_id,action,detail)"
-            + " values(?,'LOGOUT','{}'::jsonb)",
-        subject(jwt));
+    platformAudits.save(
+        PlatformAuditLog.builder()
+            .actorAdminId(subject(jwt))
+            .action("LOGOUT")
+            .detail("{}")
+            .createdAt(OffsetDateTime.now())
+            .build());
   }
 
   public Map<String, Object> me(Jwt jwt) {
@@ -290,22 +315,13 @@ public class AuthService {
     result.put("permissions", userPermissions.stream().sorted().toList());
     result.put("tenant", loginInfo(tenant));
     result.put("isTenantAdmin", isTenantAdmin(id));
-    result.put("managedDepartmentIds", jdbc.queryForList(
-        "select id from departments where manager_user_id=? order by id", Long.class, id));
-    result.put("actingFor", jdbc.queryForList(
-        "select u.full_name as \"fullName\",d.end_date as \"toDate\" from delegations d "
-            + "join users u on u.id=d.delegator_id where d.delegate_id=? and d.status='ACTIVE' "
-            + "and current_date between d.start_date and d.end_date order by d.end_date,u.full_name", id));
-    Map<String, Object> featureRow = masterJdbc.queryForMap(
-        "select coalesce((p.features_json::jsonb->>'tickets')::boolean,true) as tickets,"
-            + "coalesce((p.features_json::jsonb->>'report')::boolean,false) as report,"
-            + "coalesce((p.features_json::jsonb->>'ai')::boolean,false) as ai "
-            + "from public.tenants t left join public.service_packages p on p.id=t.package_id "
-            + "where t.code=?", tenant);
+    result.put("managedDepartmentIds", jpa.findManagedDepartmentIds(id));
+    result.put("actingFor", jpa.findActingFor(id));
+    TenantPlan plan = tenantPlans.findByTenantCode(tenant);
     result.put("modules", Map.of(
-        "tickets", Boolean.TRUE.equals(featureRow.get("tickets")),
-        "report", Boolean.TRUE.equals(featureRow.get("report")),
-        "ai", Boolean.TRUE.equals(featureRow.get("ai"))));
+        "tickets", plan.isTicketsEnabled(),
+        "report", plan.isReportEnabled(),
+        "ai", plan.isAiEnabled()));
     result.put("mustChangePassword", user.get("must_change_password"));
     result.put("privacyNoticeRequired", !Boolean.TRUE.equals(user.get("privacy_notice_ack")));
     return result;
@@ -319,17 +335,11 @@ public class AuthService {
       p.put(k, u.get(k));
     Object departmentId = u.get("department_id");
     Object positionId = u.get("position_id");
-    p.put("department_name", departmentId == null ? null : jdbc.queryForObject(
-        "select name from departments where id=?", String.class, departmentId));
-    p.put("position_name", positionId == null ? null : jdbc.queryForObject(
-        "select name from positions where id=?", String.class, positionId));
-    p.put("role_names", jdbc.queryForList(
-        "select r.name from roles r where r.id in (select role_id from user_roles where user_id=?"
-            + " union select pr.role_id from position_roles pr join users u on"
-            + " u.position_id=pr.position_id where u.id=?) order by r.name",
-        String.class,
-        subject(jwt),
-        subject(jwt)));
+    p.put("department_name", departmentId == null ? null
+        : jpa.findDepartmentName(((Number) departmentId).longValue()));
+    p.put("position_name", positionId == null ? null
+        : jpa.findPositionName(((Number) positionId).longValue()));
+    p.put("role_names", jpa.findRoleNames(subject(jwt)));
     return p;
   }
 
@@ -355,14 +365,13 @@ public class AuthService {
     String language = input.get("language") == null ? "vi" : stringValue(input.get("language"));
     if (!Set.of("vi", "en").contains(language))
       throw error("MSG-58", "Ngôn ngữ không hợp lệ", HttpStatus.BAD_REQUEST);
-    jdbc.update(
-        "update users set phone=?, gender=?, birth_date=?::date, language=?, updated_at=now() where"
-            + " id=?",
+    users.updateProfile(
+        id,
         phone,
         gender,
-        birthDate,
+        birthDate == null ? null : LocalDate.parse(birthDate),
         language,
-        id);
+        OffsetDateTime.now());
     return profile(jwt);
   }
 
@@ -371,13 +380,13 @@ public class AuthService {
     requireTenantToken(jwt);
     if (language == null || !Set.of("vi", "en").contains(language))
       throw error("MSG-58", "Ngôn ngữ không hợp lệ", HttpStatus.BAD_REQUEST);
-    jdbc.update("update users set language=?,updated_at=now() where id=?", language, subject(jwt));
+    users.updateLanguage(subject(jwt), language, OffsetDateTime.now());
   }
 
   @Transactional
   public void deleteAvatar(Jwt jwt) {
     requireTenantToken(jwt);
-    jdbc.update("update users set avatar_url=null,updated_at=now() where id=?", subject(jwt));
+    users.clearAvatar(subject(jwt), OffsetDateTime.now());
   }
 
   /** Ảnh đại diện được lưu dưới dạng data URL trong `users.avatar_url` (BE-87). */
@@ -401,16 +410,14 @@ public class AuthService {
       throw error("MSG-84", "Không đọc được ảnh đại diện", HttpStatus.BAD_REQUEST);
     }
     String avatarUrl = "data:" + type + ";base64," + Base64.getEncoder().encodeToString(bytes);
-    jdbc.update(
-        "update users set avatar_url=?,updated_at=now() where id=?", avatarUrl, subject(jwt));
+    users.updateAvatar(subject(jwt), avatarUrl, OffsetDateTime.now());
     return Map.of("avatarUrl", avatarUrl);
   }
 
   @Transactional
   public void acknowledgePrivacyNotice(Jwt jwt) {
     requireTenantToken(jwt);
-    jdbc.update(
-        "update users set privacy_notice_ack=true,updated_at=now() where id=?", subject(jwt));
+    users.acknowledgePrivacyNotice(subject(jwt), OffsetDateTime.now());
   }
 
   @Transactional
@@ -430,35 +437,20 @@ public class AuthService {
     Map<String, Object> user = requireUser(id);
     if (!passwords.matches(current, (String) user.get("password_hash")))
       throw error("MSG-27", "Mật khẩu hiện tại không đúng", HttpStatus.BAD_REQUEST);
-    jdbc.update(
-        "update users set password_hash=?, must_change_password=false, updated_at=now() where id=?",
-        passwords.encode(next),
-        id);
+    users.changePassword(id, passwords.encode(next), OffsetDateTime.now());
   }
 
   @Transactional
   public void logout(Jwt jwt) {
     requireTenantToken(jwt);
-    jdbc.update(
-        "insert into tenant_audit_logs(actor_user_id,action,entity_type,detail,created_at)"
-            + " values(?, 'LOGOUT','SESSION','{}'::jsonb,now())",
-        subject(jwt));
+    writeTenantAudit(subject(jwt), "LOGOUT", "SESSION", Map.of());
   }
 
   public void forgotPassword(String tenant, String email) {
     validateTenantCode(tenant);
     requireActiveTenant(tenant);
     if (email == null || email.isBlank()) return;
-    Long userId =
-        withTenant(
-            tenant,
-            () -> {
-              List<Map<String, Object>> users =
-                  jdbc.queryForList(
-                      "select id from users where lower(email)=lower(?) and status='ACTIVE'",
-                      email);
-              return users.isEmpty() ? null : ((Number) users.getFirst().get("id")).longValue();
-            });
+    Long userId = withTenant(tenant, () -> jpa.findActiveUserIdByEmail(email));
     if (userId == null) return;
     storeResetToken(userId, null, tenant);
   }
@@ -469,8 +461,8 @@ public class AuthService {
   }
 
   public String resetTokenExpiry(String tenant, String rawToken) {
-    Map<String, Object> token = validResetToken(rawToken, tenant);
-    return token == null ? null : instant(token.get("expires_at")).toString();
+    PasswordResetToken token = validResetToken(rawToken, tenant);
+    return token == null ? null : token.getExpiresAt().toString();
   }
 
   /**
@@ -482,34 +474,24 @@ public class AuthService {
     if (!Objects.equals(newPassword, confirmation))
       throw error("MSG-58", "Mật khẩu xác nhận không khớp", HttpStatus.BAD_REQUEST);
     validatePassword(newPassword);
-    Map<String, Object> token = validResetToken(rawToken, tenant);
+    PasswordResetToken token = validResetToken(rawToken, tenant);
     if (token == null)
       throw error("MSG-16", "Mã đặt lại không hợp lệ hoặc đã hết hạn", HttpStatus.UNAUTHORIZED);
-    long user = ((Number) token.get("user_id")).longValue();
+    long user = token.getUserId();
     withTenant(
         tenant,
         () -> {
-          jdbc.update(
-              "update users set"
-                  + " password_hash=?,failed_login_attempts=0,locked_until=null,must_change_password=false,updated_at=now()"
-                  + " where id=?",
-              passwords.encode(newPassword),
-              user);
+          users.resetPassword(user, passwords.encode(newPassword), OffsetDateTime.now());
           return null;
         });
-    masterJdbc.update(
-        "update public.password_reset_tokens set used=true where id=?", token.get("id"));
+    resetTokens.markUsed(token.getId());
     permissions.evict(user, tenant);
   }
 
   @Transactional
   public void forgotPlatformPassword(String email) {
-    List<Map<String, Object>> admins =
-        masterJdbc.queryForList(
-            "select id from public.system_admins where lower(email)=lower(?) and status='ACTIVE'",
-            email);
-    if (!admins.isEmpty())
-      storeResetToken(null, ((Number) admins.getFirst().get("id")).longValue(), null);
+    admins.findFirstByEmailIgnoreCaseAndStatus(email, "ACTIVE")
+        .ifPresent(admin -> storeResetToken(null, admin.getId(), null));
   }
 
   @Transactional
@@ -522,44 +504,31 @@ public class AuthService {
     if (!Objects.equals(next, confirmation))
       throw error("MSG-58", "Mật khẩu xác nhận không khớp", HttpStatus.BAD_REQUEST);
     validatePassword(next);
-    Map<String, Object> token = validResetToken(rawToken, null);
-    if (token == null || token.get("admin_id") == null)
+    PasswordResetToken token = validResetToken(rawToken, null);
+    if (token == null || token.getAdminId() == null)
       throw error("MSG-16", "Mã đặt lại không hợp lệ hoặc đã hết hạn", HttpStatus.UNAUTHORIZED);
-    masterJdbc.update(
-        "update public.system_admins set"
-            + " password_hash=?,failed_login_attempts=0,locked_until=null,must_change_password=false"
-            + " where id=?",
-        passwords.encode(next),
-        token.get("admin_id"));
-    masterJdbc.update(
-        "update public.password_reset_tokens set used=true where id=?", token.get("id"));
+    admins.resetPassword(token.getAdminId(), passwords.encode(next));
+    resetTokens.markUsed(token.getId());
   }
 
   private void storeResetToken(Long userId, Long adminId, String tenant) {
     byte[] bytes = new byte[32];
     new SecureRandom().nextBytes(bytes);
     String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-    String hash = sha256(raw);
-    masterJdbc.update(
-        "insert into"
-            + " public.password_reset_tokens(token_hash,user_id,admin_id,tenant_code,expires_at,used)"
-            + " values(?,?,?,?,now()+interval '30 minutes',false)",
-        hash,
-        userId,
-        adminId,
-        tenant);
+    resetTokens.save(
+        PasswordResetToken.builder()
+            .tokenHash(sha256(raw))
+            .userId(userId)
+            .adminId(adminId)
+            .tenantCode(tenant)
+            .expiresAt(OffsetDateTime.now().plusMinutes(30))
+            .used(false)
+            .build());
   }
 
-  private Map<String, Object> validResetToken(String raw, String tenant) {
+  private PasswordResetToken validResetToken(String raw, String tenant) {
     if (raw == null || raw.isBlank() || raw.length() > 200) return null;
-    List<Map<String, Object>> rows =
-        masterJdbc.queryForList(
-            "select id,user_id,admin_id,tenant_code,expires_at from public.password_reset_tokens"
-                + " where token_hash=? and used=false and expires_at>now() and tenant_code is not"
-                + " distinct from ?",
-            sha256(raw),
-            tenant);
-    return rows.isEmpty() ? null : rows.getFirst();
+    return resetTokens.findValid(sha256(raw), tenant, OffsetDateTime.now()).orElse(null);
   }
 
   private String sha256(String raw) {
@@ -606,12 +575,8 @@ public class AuthService {
   }
 
   private void requireActiveTenant(String tenant) {
-    try {
-      masterJdbc.queryForObject(
-          "select id from public.tenants where code=? and status='ACTIVE'", Long.class, tenant);
-    } catch (org.springframework.dao.EmptyResultDataAccessException e) {
+    if (tenants.findByCodeAndStatus(tenant, "ACTIVE").isEmpty())
       throw error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND);
-    }
   }
 
   /**
@@ -620,15 +585,11 @@ public class AuthService {
    * thì coi như không tồn tại (`MSG-32`).
    */
   private void requireTenantUsableForLogin(String tenant) {
-    Map<String, Object> row;
-    try {
-      row = masterJdbc.queryForMap(
-          "select display_name,status,expire_date from public.tenants where code=?", tenant);
-    } catch (org.springframework.dao.EmptyResultDataAccessException e) {
-      throw error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND);
-    }
-    String status = Objects.toString(row.get("status"), "");
-    String name = Objects.toString(row.get("display_name"), tenant);
+    Tenant row =
+        tenants.findByCode(tenant)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND));
+    String status = Objects.toString(row.getStatus(), "");
+    String name = Objects.toString(row.getDisplayName(), tenant);
     switch (status) {
       case "ACTIVE" -> { return; }
       case "SUSPENDED" -> throw error(
@@ -638,21 +599,11 @@ public class AuthService {
       case "EXPIRED" -> throw error(
           "MSG-14",
           "Dịch vụ của doanh nghiệp " + name + " đã hết hạn"
-              + (row.get("expire_date") == null ? "" : " ngày " + apiDate(row.get("expire_date")))
+              + (row.getExpireDate() == null ? "" : " ngày " + row.getExpireDate())
               + ". Vui lòng liên hệ bộ phận hỗ trợ để gia hạn.",
           HttpStatus.FORBIDDEN);
       default -> throw error("MSG-32", "Không tìm thấy tổ chức", HttpStatus.NOT_FOUND);
     }
-  }
-
-  private String apiDate(Object value) {
-    if (value == null) return "";
-    if (value instanceof java.sql.Date date) return date.toString();
-    if (value instanceof java.time.LocalDate date) return date.toString();
-    if (value instanceof java.time.LocalDateTime dateTime) return dateTime.toLocalDate().toString();
-    if (value instanceof java.time.Instant instant) return java.time.LocalDate.ofInstant(instant, java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toString();
-    if (value instanceof java.sql.Timestamp ts) return ts.toLocalDateTime().toLocalDate().toString();
-    return value.toString();
   }
 
   private String requireTenantToken(Jwt jwt) {
@@ -679,15 +630,37 @@ public class AuthService {
   }
 
   private Map<String, Object> findByUsername(String username) {
-    List<Map<String, Object>> rows =
-        jdbc.queryForList("select * from users where username=? for update", username);
-    return rows.isEmpty() ? null : rows.getFirst();
+    return users.findByUsernameForUpdate(username).map(AuthService::userMap).orElse(null);
   }
 
   private Map<String, Object> requireUser(long id) {
-    List<Map<String, Object>> rows = jdbc.queryForList("select * from users where id=?", id);
-    if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy người dùng", HttpStatus.NOT_FOUND);
-    return rows.getFirst();
+    return users.findUserById(id)
+        .map(AuthService::userMap)
+        .orElseThrow(() -> error("MSG-32", "Không tìm thấy người dùng", HttpStatus.NOT_FOUND));
+  }
+
+  /** Giữ nguyên tên khoá snake_case để các luồng đọc/kiểm tra cũ không đổi hợp đồng. */
+  private static Map<String, Object> userMap(User u) {
+    Map<String, Object> row = new HashMap<>();
+    row.put("id", u.getId());
+    row.put("username", u.getUsername());
+    row.put("password_hash", u.getPasswordHash());
+    row.put("full_name", u.getFullName());
+    row.put("email", u.getEmail());
+    row.put("phone", u.getPhone());
+    row.put("gender", u.getGender());
+    row.put("birth_date", u.getBirthDate());
+    row.put("avatar_url", u.getAvatarUrl());
+    row.put("language", u.getLanguage());
+    row.put("department_id", u.getDepartment() == null ? null : u.getDepartment().getId());
+    row.put("position_id", u.getPosition() == null ? null : u.getPosition().getId());
+    row.put("status", u.getStatus());
+    row.put("must_change_password", u.getMustChangePassword());
+    row.put("privacy_notice_ack", u.getPrivacyNoticeAck());
+    row.put("failed_login_attempts", u.getFailedLoginAttempts());
+    row.put("locked_until", u.getLockedUntil());
+    row.put("last_login_at", u.getLastLoginAt());
+    return row;
   }
 
   /**
@@ -695,16 +668,7 @@ public class AuthService {
    * không còn nằm trong danh mục quyền (BE-64) nên không được xuất hiện ở `permissions`.
    */
   private boolean isTenantAdmin(long userId) {
-    Boolean allowed =
-        jdbc.queryForObject(
-            "select exists(select 1 from roles r where (r.role_code='TENANT_ADMIN' or r.name='TENANT_ADMIN') and ("
-                + "r.id in (select role_id from user_roles where user_id=?) or "
-                + "r.id in (select pr.role_id from position_roles pr join users u on"
-                + " u.position_id=pr.position_id where u.id=?)))",
-            Boolean.class,
-            userId,
-            userId);
-    return Boolean.TRUE.equals(allowed);
+    return jpa.isTenantAdmin(userId);
   }
 
   private BusinessException error(String code, String message, HttpStatus status) {

@@ -79,7 +79,20 @@ class JpaBootstrapTest {
             "FormField",
             "FormVersion",
             "Workflow",
-            "WorkflowStep");
+            "WorkflowStep",
+            "Ticket",
+            "TicketStep",
+            "TicketAttachment",
+            "Delegation",
+            "Notification",
+            "TenantAuditLog",
+            "TicketSubmissionHistory",
+            "TenantSettings",
+            "TicketApprovalLog",
+            "CodeSequence",
+            "BulkImportJob",
+            "OrgLevel",
+            "PositionRole");
   }
 
   @Test

@@ -1,7 +1,25 @@
 package com.doan.sflow.auth.api;
 
+import com.doan.sflow.auth.api.dto.request.ChangePasswordRequest;
+import com.doan.sflow.auth.api.dto.request.EmailRequest;
+import com.doan.sflow.auth.api.dto.request.LanguageRequest;
+import com.doan.sflow.auth.api.dto.request.LoginRequest;
+import com.doan.sflow.auth.api.dto.request.NewPasswordRequest;
+import com.doan.sflow.auth.api.dto.request.ProfileUpdate;
+import com.doan.sflow.auth.api.dto.request.ResetTokenRequest;
+import com.doan.sflow.auth.api.dto.response.ActingFor;
+import com.doan.sflow.auth.api.dto.response.LoginEnvelope;
+import com.doan.sflow.auth.api.dto.response.LoginInfo;
+import com.doan.sflow.auth.api.dto.response.LoginInfoEnvelope;
+import com.doan.sflow.auth.api.dto.response.LoginResult;
+import com.doan.sflow.auth.api.dto.response.LoginUser;
+import com.doan.sflow.auth.api.dto.response.Me;
+import com.doan.sflow.auth.api.dto.response.MeEnvelope;
+import com.doan.sflow.auth.api.dto.response.MeUser;
+import com.doan.sflow.auth.api.dto.response.Profile;
+import com.doan.sflow.auth.api.dto.response.ResetTokenStatus;
+import com.doan.sflow.auth.api.dto.response.TenantBranding;
 import com.doan.sflow.auth.service.AuthService;
-import com.doan.sflow.response.ApiError;
 import com.doan.sflow.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -10,8 +28,6 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Size;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -64,7 +80,7 @@ public class AuthContractController {
   public ApiResponse<LoginResult> login(
       @PathVariable String tenantCode, @Valid @RequestBody LoginRequest request) {
     return ApiResponse.ok(
-        toLoginResult(authService.login(tenantCode, request.username(), request.password())));
+        toLoginResult(authService.login(tenantCode, request.getUsername(), request.getPassword())));
   }
 
   @PostMapping("/api/t/{tenantCode}/auth/forgot-password")
@@ -74,7 +90,7 @@ public class AuthContractController {
       description = "Public endpoint; does not reveal whether the account exists.")
   public ApiResponse<Void> forgotPassword(
       @PathVariable String tenantCode, @Valid @RequestBody EmailRequest request) {
-    authService.forgotPassword(tenantCode, request.email());
+    authService.forgotPassword(tenantCode, request.getEmail());
     return ApiResponse.ok(null);
   }
 
@@ -82,10 +98,10 @@ public class AuthContractController {
   @Operation(operationId = "ep_04_12", summary = "Verify tenant password reset token")
   public ApiResponse<ResetTokenStatus> verifyReset(
       @PathVariable String tenantCode, @Valid @RequestBody ResetTokenRequest request) {
-    boolean valid = authService.verifyResetToken(tenantCode, request.token());
+    boolean valid = authService.verifyResetToken(tenantCode, request.getToken());
     return ApiResponse.ok(
         new ResetTokenStatus(
-            valid, valid ? authService.resetTokenExpiry(tenantCode, request.token()) : null));
+            valid, valid ? authService.resetTokenExpiry(tenantCode, request.getToken()) : null));
   }
 
   @PostMapping("/api/t/{tenantCode}/auth/reset-password")
@@ -93,7 +109,7 @@ public class AuthContractController {
   public ApiResponse<Void> resetPassword(
       @PathVariable String tenantCode, @Valid @RequestBody NewPasswordRequest request) {
     authService.resetPassword(
-        tenantCode, request.token(), request.newPassword(), request.confirmPassword());
+        tenantCode, request.getToken(), request.getNewPassword(), request.getConfirmPassword());
     return ApiResponse.ok(null);
   }
 
@@ -125,7 +141,7 @@ public class AuthContractController {
   public ApiResponse<Void> changePassword(
       @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody ChangePasswordRequest request) {
     authService.changePassword(
-        jwt, request.currentPassword(), request.newPassword(), request.confirmPassword());
+        jwt, request.getCurrentPassword(), request.getNewPassword(), request.getConfirmPassword());
     return ApiResponse.ok(null);
   }
 
@@ -142,10 +158,10 @@ public class AuthContractController {
   public ApiResponse<Profile> updateProfile(
       @AuthenticationPrincipal Jwt jwt, @RequestBody ProfileUpdate request) {
     Map<String, Object> values = new java.util.HashMap<>();
-    values.put("phone", request.phone());
-    values.put("gender", request.gender());
-    values.put("birthDate", request.birthDate());
-    values.put("language", request.language());
+    values.put("phone", request.getPhone());
+    values.put("gender", request.getGender());
+    values.put("birthDate", request.getBirthDate());
+    values.put("language", request.getLanguage());
     return ApiResponse.ok(toProfile(authService.updateProfile(jwt, values)));
   }
 
@@ -168,7 +184,7 @@ public class AuthContractController {
   @Operation(operationId = "ep_04_20", summary = "Update profile language")
   public ApiResponse<Void> updateLanguage(
       @AuthenticationPrincipal Jwt jwt, @Valid @RequestBody LanguageRequest request) {
-    authService.updateLanguage(jwt, request.language());
+    authService.updateLanguage(jwt, request.getLanguage());
     return ApiResponse.ok(null);
   }
 
@@ -250,94 +266,4 @@ public class AuthContractController {
         (List<String>) m.get("role_names"),
         (String) m.get("language"));
   }
-
-  public record LoginRequest(
-      @NotBlank @Size(max = 100) String username, @NotBlank @Size(max = 256) String password) {}
-
-  public record EmailRequest(@NotBlank @jakarta.validation.constraints.Email String email) {}
-
-  public record ResetTokenRequest(@NotBlank String token) {}
-
-  public record NewPasswordRequest(
-      @NotBlank String token, @NotBlank String newPassword, @NotBlank String confirmPassword) {}
-
-  public record ChangePasswordRequest(
-      @NotBlank String currentPassword,
-      @NotBlank String newPassword,
-      @NotBlank String confirmPassword) {}
-
-  public record ResetTokenStatus(boolean valid, String expiresAt) {}
-
-  public record Profile(
-      long userId,
-      String username,
-      String fullName,
-      String email,
-      String phone,
-      String gender,
-      String dob,
-      String avatarUrl,
-      String departmentName,
-      String positionName,
-      List<String> roleNames,
-      String language) {}
-
-  public record ProfileUpdate(String phone, String gender, String birthDate, String language) {}
-
-  public record AvatarRequest(@NotBlank String avatarUrl) {}
-
-  public record LanguageRequest(@NotBlank String language) {}
-
-  @Schema(name = "LoginInfo")
-  public record LoginInfo(
-      String tenantCode,
-      String displayName,
-      String logoUrl,
-      String primaryColor,
-      String defaultLanguage) {}
-
-  @Schema(name = "LoginResult")
-  public record LoginResult(
-      String token,
-      String expiresAt,
-      boolean mustChangePassword,
-      boolean privacyNoticeRequired,
-      LoginUser user) {}
-
-  public record LoginUser(long id, String username, String fullName, String language) {}
-
-  @Schema(name = "CurrentIdentity")
-  public record Me(
-      MeUser user,
-      TenantBranding tenant,
-      List<String> permissions,
-      boolean isTenantAdmin,
-      List<Long> managedDepartmentIds,
-      List<ActingFor> actingFor,
-      Map<String, Boolean> modules,
-      boolean mustChangePassword,
-      boolean privacyNoticeRequired) {}
-
-  public record ActingFor(String fullName, String toDate) {}
-
-  public record MeUser(
-      long id,
-      String username,
-      String fullName,
-      String avatarUrl,
-      String language,
-      long departmentId,
-      Long positionId) {}
-
-  public record TenantBranding(
-      String code, String displayName, String logoUrl, String primaryColor) {}
-
-  @Schema(name = "LoginInfoResponse")
-  public record LoginInfoEnvelope(boolean success, LoginInfo data, Object meta, ApiError error) {}
-
-  @Schema(name = "LoginResponse")
-  public record LoginEnvelope(boolean success, LoginResult data, Object meta, ApiError error) {}
-
-  @Schema(name = "MeResponse")
-  public record MeEnvelope(boolean success, Me data, Object meta, ApiError error) {}
 }

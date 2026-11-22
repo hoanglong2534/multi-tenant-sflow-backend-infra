@@ -15,5 +15,7 @@ public class TenantPlan {
   private String packageName;
   private Integer maxUsers;
   private Integer maxTicketsPerMonth;
+  private boolean ticketsEnabled;
   private boolean reportEnabled;
+  private boolean aiEnabled;
 }

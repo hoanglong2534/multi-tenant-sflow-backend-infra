@@ -8,4 +8,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 public interface TenantRepository extends JpaRepository<Tenant, Long> {
 
   Optional<Tenant> findByCode(String code);
+
+  Optional<Tenant> findByCodeAndStatus(String code, String status);
+
+  Optional<Tenant> findByCodeAndStatusIn(String code, java.util.List<String> statuses);
 }

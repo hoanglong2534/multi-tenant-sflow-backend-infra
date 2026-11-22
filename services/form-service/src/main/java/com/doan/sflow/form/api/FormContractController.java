@@ -2,7 +2,7 @@ package com.doan.sflow.form.api;
 
 import com.doan.sflow.form.service.FormService;
 import com.doan.sflow.response.ApiResponse;
-import com.doan.sflow.response.PageMeta;
+import com.doan.sflow.response.PageResult;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -38,10 +38,9 @@ public class FormContractController {
       @RequestParam(required = false) Long workflowId,
       @RequestParam(required = false) String q,
       @RequestParam(defaultValue = "updatedAt,desc") String sort) {
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         service.list(page, size, status, categoryId, formType, workflowId, q, sort);
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/categories")
@@ -52,23 +51,4 @@ public class FormContractController {
   public ApiResponse<List<Map<String, Object>>> categories() {
     return ApiResponse.ok(service.categories());
   }
-
-  public record FormSummary(
-      long id,
-      String formCode,
-      String formName,
-      CategorySummary category,
-      String formType,
-      WorkflowSummary workflow,
-      int version,
-      String status,
-      int publishedVersion,
-      boolean hasDraft,
-      String archiveReason,
-      long ticketCount) {}
-
-  public record CategorySummary(
-      long id, String code, String name, int orderIndex, long formCount) {}
-
-  public record WorkflowSummary(long id, String workflowName) {}
 }

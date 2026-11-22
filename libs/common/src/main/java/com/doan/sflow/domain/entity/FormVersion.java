@@ -1,7 +1,7 @@
 package com.doan.sflow.domain.entity;
 
-import com.doan.sflow.domain.type.RawJsonStringJdbcType;
-import org.hibernate.annotations.JdbcType;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -27,7 +27,7 @@ public class FormVersion {
     @Column(name = "version_number", nullable = false)
     private Integer versionNumber;
 
-    @JdbcType(RawJsonStringJdbcType.class)
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "fields_snapshot", nullable = false, columnDefinition = "jsonb")
     private String fieldsSnapshot;
 

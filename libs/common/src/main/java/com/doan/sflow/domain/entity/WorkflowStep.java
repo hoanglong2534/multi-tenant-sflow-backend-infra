@@ -1,7 +1,7 @@
 package com.doan.sflow.domain.entity;
 
-import com.doan.sflow.domain.type.RawJsonStringJdbcType;
-import org.hibernate.annotations.JdbcType;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -33,14 +33,14 @@ public class WorkflowStep {
     @Column(name = "assignment_type", columnDefinition = "TEXT")
     private String assignmentType;
 
-    @JdbcType(RawJsonStringJdbcType.class)
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "assignment_value", columnDefinition = "jsonb")
     private String assignmentValue;
 
     @Column(name = "step_order", nullable = false)
     private Integer stepOrder;
 
-    @JdbcType(RawJsonStringJdbcType.class)
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "conditions", columnDefinition = "jsonb")
     private String conditions;
 

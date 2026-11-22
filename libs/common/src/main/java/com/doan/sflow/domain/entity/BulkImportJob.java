@@ -1,7 +1,7 @@
 package com.doan.sflow.domain.entity;
 
-import com.doan.sflow.domain.type.RawJsonStringJdbcType;
-import org.hibernate.annotations.JdbcType;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -32,7 +32,7 @@ public class BulkImportJob {
     @Column(name = "failed_rows")
     private Integer failedRows;
 
-    @JdbcType(RawJsonStringJdbcType.class)
+    @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "result", columnDefinition = "jsonb")
     private String result;
 

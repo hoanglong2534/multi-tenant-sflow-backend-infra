@@ -1,0 +1,103 @@
+package com.doan.sflow.form.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.doan.sflow.response.PageResult;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.jdbc.Sql;
+import org.springframework.transaction.annotation.Transactional;
+
+/** Kiểm tra các truy vấn HQL thay thế SQL cũ vẫn chạy và trả về đúng hợp đồng frontend. */
+@SpringBootTest
+@Transactional
+@Sql(scripts = "/form-test-schema.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+class FormServiceJpaIntegrationTest {
+
+  @Autowired private FormService service;
+  @Autowired private JdbcTemplate jdbc;
+
+  @BeforeEach
+  void seed() {
+    jdbc.update(
+        "insert into users(id,username,full_name,status,created_at,updated_at)"
+            + " values(7,'admin','Quản trị viên','ACTIVE',current_timestamp,current_timestamp)");
+    jdbc.update(
+        "insert into form_categories(id,name,level,sort_order,category_code)"
+            + " values(1,'Lĩnh vực thử',1,0,'CAT_TEST')");
+    jdbc.update(
+        "insert into workflows(id,name,status,workflow_code)"
+            + " values(1,'Quy trình thử','PUBLISHED','WF_TEST')");
+    jdbc.update(
+        "insert into form_templates(id,form_code,category_id,name,status,current_version,version,"
+            + "form_type,created_by,workflow_id,created_at,updated_at)"
+            + " values(100,'FORM_TEST',1,'Mẫu thử','DRAFT',1,1,'APPROVAL',7,1,"
+            + "current_timestamp,current_timestamp)");
+    jdbc.update(
+        "insert into form_fields(id,form_id,field_key,field_type,label,required,sort_order,validation_rules,options)"
+            + " values(1000,100,'title','TEXT','Tiêu đề',true,0,'{\"minLength\":3}','[\"a\",\"b\"]')");
+    jdbc.update(
+        "insert into workflow_steps(id,workflow_id,name,step_type,step_order,step_code,conditions,can_delegate,created_at)"
+            + " values(1,1,'Bước một','APPROVAL',1,'STEP_TEST','[{\"fieldKey\":\"missing\"}]',false,current_timestamp)");
+  }
+
+  @Test
+  void detailTraVeDayDuHopDong() {
+    Map<String, Object> detail = service.detail(100);
+
+    assertThat(detail)
+        .containsKeys("formCode", "fields", "category", "workflow", "createdBy");
+    assertThat(detail.get("formCode")).isEqualTo("FORM_TEST");
+    assertThat((List<?>) detail.get("fields")).hasSize(1);
+    @SuppressWarnings("unchecked")
+    Map<String, Object> workflow = (Map<String, Object>) detail.get("workflow");
+    assertThat(workflow).containsEntry("id", 1L);
+    @SuppressWarnings("unchecked")
+    Map<String, Object> category = (Map<String, Object>) detail.get("category");
+    assertThat(category).containsEntry("categoryName", "Lĩnh vực thử");
+  }
+
+  @Test
+  void listVaCategoriesChayDuocHql() {
+    PageResult<Map<String, Object>> page =
+        service.list(0, 10, null, null, null, null, null, "updatedAt,desc");
+
+    List<Map<String, Object>> data = page.getData();
+    assertThat(data).hasSize(1);
+    assertThat(data.getFirst()).containsKeys("formCode", "workflow", "category", "ticketCount");
+
+    assertThat(service.categories()).hasSize(1);
+  }
+
+  @Test
+  void createReplaceFieldsVaPublishCheckChayDuoc() {
+    Map<String, Object> created =
+        service.create(Map.of("formName", "Mẫu mới", "formCode", "FORM_NEW"), 7L);
+
+    long id = ((Number) created.get("id")).longValue();
+    assertThat(created).containsEntry("formCode", "FORM_NEW");
+
+    Map<String, Object> updated =
+        service.replaceFields(
+            id,
+            List.of(
+                Map.of(
+                    "fieldKey", "note",
+                    "fieldType", "TEXTAREA",
+                    "label", "Ghi chú",
+                    "validationRules", Map.of("maxLength", 200))));
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> updatedFields = (List<Map<String, Object>>) updated.get("fields");
+    assertThat(updatedFields).hasSize(1);
+    @SuppressWarnings("unchecked")
+    Map<String, Object> rules = (Map<String, Object>) updatedFields.getFirst().get("validationRules");
+    assertThat(rules).containsEntry("maxLength", 200);
+
+    assertThat(service.publishCheck(100)).hasSize(5);
+  }
+}

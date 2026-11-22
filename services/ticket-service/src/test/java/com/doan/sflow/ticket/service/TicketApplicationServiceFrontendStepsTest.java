@@ -10,17 +10,19 @@ import static org.mockito.Mockito.when;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.doan.sflow.master.repository.TenantPlanRepository;
+import com.doan.sflow.ticket.repository.CodeSequenceRepository;
+import com.doan.sflow.ticket.repository.TicketJpaSupport;
 import tools.jackson.databind.ObjectMapper;
 
 class TicketApplicationServiceFrontendStepsTest {
   @Test
   void frontendStepsHandlesNullAssignmentMetadata() {
-    JdbcTemplate jdbc = mock(JdbcTemplate.class);
-    DataSource tenantPool = mock(DataSource.class);
+    TicketJpaSupport jpa = mock(TicketJpaSupport.class);
+    CodeSequenceRepository codeSequences = mock(CodeSequenceRepository.class);
+    TenantPlanRepository tenantPlans = mock(TenantPlanRepository.class);
     ObjectProvider<RagStorageClient> ragStorageClient = mock(ObjectProvider.class);
     when(ragStorageClient.getIfAvailable()).thenReturn(null);
 
@@ -32,10 +34,11 @@ class TicketApplicationServiceFrontendStepsTest {
     row.put("step_type", "APPROVAL");
     row.put("assigned_by_rule", null);
     row.put("created_from", null);
-    when(jdbc.queryForList(anyString(), any(Object[].class))).thenReturn(List.of(row));
+    when(jpa.rows(anyString(), any(Object[].class))).thenReturn(List.of(row));
 
     TicketApplicationService service =
-        new TicketApplicationService(jdbc, tenantPool, new ObjectMapper(), ragStorageClient);
+        new TicketApplicationService(
+            jpa, codeSequences, tenantPlans, new ObjectMapper(), ragStorageClient);
 
     Map<String, Object> step = service.frontendSteps(1).getFirst();
 

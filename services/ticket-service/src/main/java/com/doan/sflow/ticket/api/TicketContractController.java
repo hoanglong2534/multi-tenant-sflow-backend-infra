@@ -1,7 +1,7 @@
 package com.doan.sflow.ticket.api;
 
 import com.doan.sflow.response.ApiResponse;
-import com.doan.sflow.response.PageMeta;
+import com.doan.sflow.response.PageResult;
 import com.doan.sflow.ticket.service.TicketApplicationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -40,7 +40,7 @@ public class TicketContractController {
       @RequestParam(required = false) String sort,
       @RequestParam MultiValueMap<String, String> allParams,
       @AuthenticationPrincipal Jwt jwt) {
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         service.list(
             page,
             size,
@@ -49,30 +49,8 @@ public class TicketContractController {
             sort,
             ticketFilters(allParams, true),
             Long.parseLong(jwt.getSubject()));
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
-
-  public record TicketSummary(
-      long id,
-      String ticketCode,
-      FormSummary form,
-      UserSummary creator,
-      String submittedAt,
-      String status,
-      CurrentStep currentStep,
-      UserSummary assignee,
-      String dueDate,
-      String overdue,
-      int priority,
-      int revisionsLeft,
-      String lastRevisionComment) {}
-
-  public record FormSummary(String formName, int version) {}
-
-  public record UserSummary(long id, String fullName) {}
-
-  public record CurrentStep(int stepNo, int stepCount, String stepName) {}
 
   private Map<String,String> ticketFilters(MultiValueMap<String,String> params, boolean includeDepartment) {
     Map<String,String> result = new java.util.LinkedHashMap<>();

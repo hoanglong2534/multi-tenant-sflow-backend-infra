@@ -1,21 +1,41 @@
 package com.doan.sflow.org.service;
 
+import com.doan.sflow.domain.entity.Department;
+import com.doan.sflow.domain.entity.OrgLevel;
+import com.doan.sflow.domain.entity.Position;
+import com.doan.sflow.domain.entity.PositionRole;
+import com.doan.sflow.domain.entity.Role;
+import com.doan.sflow.domain.entity.RolePermission;
+import com.doan.sflow.domain.entity.TenantAuditLog;
+import com.doan.sflow.domain.entity.TenantSettings;
+import com.doan.sflow.domain.entity.User;
+import com.doan.sflow.domain.entity.UserRole;
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.export.XlsxWorkbookWriter;
+import com.doan.sflow.master.repository.MasterQueryRepository;
+import com.doan.sflow.org.repository.MasterQueryText;
+import com.doan.sflow.org.repository.OrgInfrastructureRepository;
+import com.doan.sflow.org.repository.OrgMasterRepository;
+import com.doan.sflow.org.repository.TenantBootstrapRepository;
+import com.doan.sflow.org.repository.TenantAuditLogRepository;
+import com.doan.sflow.org.repository.TenantDepartmentRepository;
+import com.doan.sflow.org.repository.TenantOrgLevelRepository;
+import com.doan.sflow.org.repository.TenantPositionRepository;
+import com.doan.sflow.org.repository.TenantQueryRepository;
+import com.doan.sflow.org.repository.TenantRoleRepository;
+import com.doan.sflow.org.repository.TenantSettingsRepository;
+import com.doan.sflow.org.repository.TenantUserRepository;
 import com.doan.sflow.response.PageMeta;
+import com.doan.sflow.response.PageResult;
 import com.doan.sflow.response.FieldErrorDetail;
 import com.doan.sflow.tenancy.TenantContext;
-import com.doan.sflow.tenancy.TenantDatasource;
-import com.doan.sflow.tenancy.TenantDatasourceProvider;
 import com.doan.sflow.tenancy.TenantSchemaMigrationRunner;
 import com.doan.sflow.tenancy.TenantSecretCipher;
-import com.zaxxer.hikari.HikariDataSource;
 import lombok.extern.slf4j.Slf4j;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -23,8 +43,6 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
-import java.sql.Connection;
-import java.sql.Statement;
 import java.util.*;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.ZipEntry;
@@ -33,18 +51,11 @@ import java.util.zip.ZipOutputStream;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import javax.imageio.ImageIO;
-import javax.sql.DataSource;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.RowCallbackHandler;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
-import org.springframework.jdbc.core.ConnectionCallback;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,15 +74,15 @@ import tools.jackson.databind.ObjectMapper;
 @Slf4j
 public class OrganizationService {
   private static final String LATEST_TENANT_SCHEMA_VERSION = "16";
-  /** Cột sắp xếp danh sách nhân viên nhận được — khoá là tên trường trên giao diện (EP-05-22). */
+  /** Đường dẫn HQL sắp xếp danh sách nhân viên — khoá là tên trường trên giao diện (EP-05-22). */
   private static final Map<String, String> USER_SORT_COLUMNS =
       Map.ofEntries(
           Map.entry("id", "u.id"),
           Map.entry("username", "u.username"),
-          Map.entry("fullName", "u.full_name"),
+          Map.entry("fullName", "u.fullName"),
           Map.entry("email", "u.email"),
-          Map.entry("createdAt", "u.created_at"),
-          Map.entry("lastLoginAt", "u.last_login_at"),
+          Map.entry("createdAt", "u.createdAt"),
+          Map.entry("lastLoginAt", "u.lastLoginAt"),
           Map.entry("status", "u.status"),
           Map.entry("department", "d.name"),
           Map.entry("position", "p.name"));
@@ -96,11 +107,18 @@ public class OrganizationService {
     return statusList;
   }
 
-  private final JdbcTemplate jdbc;
-  private final DataSource dataSource;
-  private final DataSource tenantPool;
-  /** Kết nối thẳng MASTER DB — dùng cho bảng nền tảng (`public.tenants`) và hàng đợi thư, không đi qua định tuyến tenant. */
-  private final JdbcTemplate masterJdbc;
+  private final MasterQueryRepository masterQuery;
+  private final OrgMasterRepository orgMaster;
+  private final OrgInfrastructureRepository infrastructure;
+  private final TenantBootstrapRepository bootstrap;
+  private final TenantQueryRepository tenantQuery;
+  private final TenantUserRepository userRepository;
+  private final TenantDepartmentRepository departmentRepository;
+  private final TenantOrgLevelRepository orgLevelRepository;
+  private final TenantRoleRepository roleRepository;
+  private final TenantPositionRepository positionRepository;
+  private final TenantAuditLogRepository auditLogRepository;
+  private final TenantSettingsRepository tenantSettingsRepository;
   private final ObjectMapper objectMapper;
   private final ObjectProvider<TenantSchemaMigrationRunner> tenantSchemaMigrationRunnerProvider;
   private final SchemaUpgradeWorker schemaUpgradeWorker;
@@ -113,7 +131,6 @@ public class OrganizationService {
   private final TenantClusterProvisioner tenantClusterProvisioner;
   private final com.doan.sflow.org.service.AuthServiceInternalClient authServiceInternalClient;
   private final org.springframework.data.redis.core.StringRedisTemplate ragRuntimeCache;
-  private final ObjectProvider<TenantDatasourceProvider> tenantDatasourceProvider;
   private final Executor tenantProvisioningExecutor;
   private static final List<String> TENANT_ADMIN_PERMISSIONS = List.of(
       "ORG_VIEW", "ORG_EDIT", "ORG_LEVEL_EDIT", "POSITION_VIEW", "POSITION_EDIT",
@@ -160,9 +177,18 @@ public class OrganizationService {
   private int defaultDbPort;
 
   public OrganizationService(
-      JdbcTemplate jdbc,
-      DataSource dataSource,
-      @org.springframework.beans.factory.annotation.Qualifier("tenantPool") DataSource tenantPool,
+      MasterQueryRepository masterQuery,
+      OrgMasterRepository orgMaster,
+      OrgInfrastructureRepository infrastructure,
+      TenantBootstrapRepository bootstrap,
+      TenantQueryRepository tenantQuery,
+      TenantUserRepository userRepository,
+      TenantDepartmentRepository departmentRepository,
+      TenantOrgLevelRepository orgLevelRepository,
+      TenantRoleRepository roleRepository,
+      TenantPositionRepository positionRepository,
+      TenantAuditLogRepository auditLogRepository,
+      TenantSettingsRepository tenantSettingsRepository,
       ObjectMapper objectMapper,
       ObjectProvider<TenantSchemaMigrationRunner> tenantSchemaMigrationRunnerProvider,
       PlatformTransactionManager transactionManager,
@@ -170,15 +196,22 @@ public class OrganizationService {
       SchemaUpgradeWorker schemaUpgradeWorker,
       RagServiceInternalClient ragServiceInternalClient,
       TenantClusterProvisioner tenantClusterProvisioner,
-      ObjectProvider<TenantDatasourceProvider> tenantDatasourceProvider,
       com.doan.sflow.org.service.AuthServiceInternalClient authServiceInternalClient,
       org.springframework.data.redis.core.StringRedisTemplate ragRuntimeCache,
       @Qualifier("tenantProvisioningExecutor") Executor tenantProvisioningExecutor,
       @Value("${sflow.security.app-aes-key-base64:}") String appAesKeyBase64) {
-    this.jdbc = jdbc;
-    this.dataSource = dataSource;
-    this.tenantPool = tenantPool;
-    this.masterJdbc = new JdbcTemplate(tenantPool);
+    this.masterQuery = masterQuery;
+    this.orgMaster = orgMaster;
+    this.infrastructure = infrastructure;
+    this.bootstrap = bootstrap;
+    this.tenantQuery = tenantQuery;
+    this.userRepository = userRepository;
+    this.departmentRepository = departmentRepository;
+    this.orgLevelRepository = orgLevelRepository;
+    this.roleRepository = roleRepository;
+    this.positionRepository = positionRepository;
+    this.auditLogRepository = auditLogRepository;
+    this.tenantSettingsRepository = tenantSettingsRepository;
     this.objectMapper = objectMapper;
     this.tenantSchemaMigrationRunnerProvider = tenantSchemaMigrationRunnerProvider;
     this.credentialMailOutbox = credentialMailOutbox;
@@ -187,7 +220,6 @@ public class OrganizationService {
     this.tenantClusterProvisioner = tenantClusterProvisioner;
     this.authServiceInternalClient = authServiceInternalClient;
     this.ragRuntimeCache = ragRuntimeCache;
-    this.tenantDatasourceProvider = tenantDatasourceProvider;
     this.tenantProvisioningExecutor = tenantProvisioningExecutor;
     this.requiresNew = new TransactionTemplate(transactionManager);
     this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -195,29 +227,29 @@ public class OrganizationService {
   }
 
   public Map<String, Object> internalAccessProfile(long userId) {
-    List<Map<String, Object>> users = jdbc.queryForList(
-        "select id,full_name,status,must_change_password,language,department_id,position_id "
-            + "from users where id=?", userId);
+    List<Map<String, Object>> users = tenantQuery.rows(
+        "select u.id as id,u.fullName as full_name,u.status as status,"
+            + "u.mustChangePassword as must_change_password,u.language as language,"
+            + "u.department.id as department_id,u.position.id as position_id from User u where u.id=?1",
+        userId);
     if (users.isEmpty()) throw error("MSG-32", "Không tìm thấy người dùng", HttpStatus.NOT_FOUND);
     Map<String, Object> user = users.getFirst();
-    List<Long> roleIds = jdbc.queryForList(
-        "select role_id from user_roles where user_id=? union "
-            + "select pr.role_id from position_roles pr join users u on u.position_id=pr.position_id where u.id=? order by role_id",
-        Long.class, userId, userId);
-    List<String> permissions = jdbc.queryForList(
-        "select distinct rp.permission_code from role_permissions rp where rp.role_id in ("
-            + "select role_id from user_roles where user_id=? union "
-            + "select pr.role_id from position_roles pr join users u on u.position_id=pr.position_id where u.id=?) "
-            + "order by rp.permission_code", String.class, userId, userId);
+    TreeSet<Long> roleIds = new TreeSet<>();
+    roleIds.addAll(tenantQuery.scalars(
+        "select ur.role.id from UserRole ur where ur.user.id=?1", Long.class, userId));
+    Object positionId = user.get("position_id");
+    if (positionId instanceof Number position) {
+      roleIds.addAll(tenantQuery.scalars(
+          "select pr.role.id from PositionRole pr where pr.position.id=?1", Long.class,
+          position.longValue()));
+    }
+    List<String> permissions = roleIds.isEmpty() ? List.of() : tenantQuery.scalars(
+        "select distinct rp.id.permissionCode from RolePermission rp where rp.id.roleId in ?1"
+            + " order by rp.id.permissionCode", String.class, new ArrayList<>(roleIds));
     Object departmentId = user.get("department_id");
-    List<Long> departmentChain = departmentId instanceof Number id
-        ? jdbc.queryForList("with recursive chain(id,parent_id,depth) as ("
-            + "select id,parent_id,0 from departments where id=? union all "
-            + "select d.id,d.parent_id,c.depth+1 from departments d join chain c on d.id=c.parent_id) "
-            + "select id from chain order by depth", Long.class, id.longValue())
-        : List.of();
-    List<Long> managedDepartmentIds = jdbc.queryForList(
-        "select id from departments where manager_user_id=? order by id", Long.class, userId);
+    List<Long> departmentChain = departmentChain(departmentId instanceof Number id ? id.longValue() : null);
+    List<Long> managedDepartmentIds = tenantQuery.scalars(
+        "select d.id from Department d where d.managerUserId=?1 order by d.id", Long.class, userId);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("userId", userId);
     result.put("fullName", user.get("full_name"));
@@ -227,49 +259,40 @@ public class OrganizationService {
     result.put("language", user.get("language"));
     result.put("departmentId", departmentId);
     result.put("departmentChain", departmentChain);
-    result.put("roleIds", roleIds);
+    result.put("roleIds", new ArrayList<>(roleIds));
     result.put("permissions", permissions);
     result.put("managedDepartmentIds", managedDepartmentIds);
     return result;
   }
 
+  /** Đường từ đơn vị hiện hành lên tới gốc, theo đúng thứ tự depth=0 của CTE recursive cũ. */
+  private List<Long> departmentChain(Long startId) {
+    if (startId == null) return List.of();
+    Map<Long, Department> byId = new HashMap<>();
+    for (Department department : departmentRepository.findAll())
+      byId.put(department.getId(), department);
+    List<Long> chain = new ArrayList<>();
+    Long current = startId;
+    while (current != null && byId.containsKey(current)) {
+      chain.add(current);
+      Department department = byId.get(current);
+      current = department.getParent() == null ? null : department.getParent().getId();
+    }
+    return chain;
+  }
+
   public List<Map<String, Object>> internalAiEnabledTenants() {
-    return jdbc.queryForList(
-        "select t.code as \"tenantCode\" from public.tenants t left join lateral"
-            + " (select s.package_id,s.start_date,s.end_date from public.tenant_subscriptions s"
-            + " where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING')"
-            + " and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date)"
-            + " order by s.start_date desc,s.id desc limit 1) active_sub on true"
-            + " join public.service_packages p on p.id=coalesce(active_sub.package_id,t.package_id)"
-            + " where t.status='ACTIVE'"
-            + " and (coalesce(active_sub.start_date,t.effective_date) is null"
-            + " or coalesce(active_sub.start_date,t.effective_date)<=current_date)"
-            + " and (coalesce(active_sub.end_date,t.expire_date) is null"
-            + " or coalesce(active_sub.end_date,t.expire_date)>=current_date)"
-            + " and coalesce((p.features_json::jsonb->>'ai')::boolean,false)"
-            + " order by t.code");
+    return masterQuery.nativeRows(MasterQueryText.Q_293);
   }
 
   public Map<String, Object> internalTenantRuntime(String tenantCode) {
-    List<Map<String, Object>> rows = jdbc.queryForList("select t.id,t.code as \"tenantCode\",t.display_name as \"tenantName\", "
-        + "t.status,coalesce(active_sub.start_date,t.effective_date) as \"effectiveDate\", "
-        + "coalesce(active_sub.end_date,t.expire_date) as \"expireDate\",t.db_host as host,t.db_port as port, "
-        + "t.db_name as \"dbName\",t.db_user as \"dbUser\",t.db_password_encrypted as \"dbPasswordEncrypted\", "
-        + "p.package_code as \"packageCode\",p.package_name as \"packageName\", "
-        + "coalesce((p.features_json::jsonb->>'ai')::boolean,false) as \"aiEnabled\", "
-        + "p.max_ai_calls_per_month as \"maxAiCallsPerMonth\",p.max_knowledge_chunks as \"maxKnowledgeChunks\", "
-        + "p.storage_limit_gb as \"storageLimitGb\" from public.tenants t "
-        + "left join lateral(select s.start_date,s.end_date,p0.* from public.tenant_subscriptions s "
-        + "join public.service_packages p0 on p0.id=s.package_id where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') "
-        + "and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date) "
-        + "order by s.start_date desc,s.id desc limit 1) active_sub on true "
-        + "join public.service_packages p on p.id=coalesce(active_sub.id,t.package_id) where t.code=?", tenantCode);
+    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_297, tenantCode);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     Map<String, Object> row = rows.getFirst();
     LocalDate expireDate = row.get("expireDate") instanceof java.sql.Date date ? date.toLocalDate() : null;
     String status = Objects.toString(row.get("status"), "PROVISIONING");
     if ("ACTIVE".equals(status) && expireDate != null && expireDate.isBefore(LocalDate.now())) {
-      jdbc.update("update public.tenants set status='EXPIRED',updated_at=now() where id=? and status='ACTIVE'", row.get("id"));
+      masterQuery.nativeUpdate(MasterQueryText.Q_303, row.get("id"));
       status = "EXPIRED";
       // Tự hết hạn cũng phải làm tươi đệm của rag-service (RBE-05).
       evictRagRuntime(tenantCode);
@@ -292,16 +315,10 @@ public class OrganizationService {
     long tenantId = internalTenantId(tenantCode);
     YearMonth month = YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh"));
     LocalDate monthStart = month.atDay(1);
-    Integer limit = jdbc.queryForObject("select coalesce((select p.max_ai_calls_per_month from public.tenant_subscriptions s "
-        + "join public.service_packages p on p.id=s.package_id where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') "
-        + "and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date) "
-        + "order by s.start_date desc,s.id desc limit 1),(select p.max_ai_calls_per_month from public.service_packages p where p.id=t.package_id)) "
-        + "from public.tenants t where t.id=?", Integer.class, tenantId);
-    jdbc.update("insert into public.tenant_usages(tenant_id,usage_month) values(?,?) on conflict do nothing", tenantId, monthStart);
-    List<Long> updated = jdbc.queryForList("update public.tenant_usages set ai_call_count=ai_call_count+1,updated_at=now() "
-        + "where tenant_id=? and usage_month=? and (?::integer is null or ai_call_count<?) returning ai_call_count",
-        Long.class, tenantId, monthStart, limit, limit);
-    Long used = updated.isEmpty() ? jdbc.queryForObject("select ai_call_count from public.tenant_usages where tenant_id=? and usage_month=?", Long.class, tenantId, monthStart) : updated.getFirst();
+    Integer limit = masterQuery.nativeScalar(MasterQueryText.Q_326, Integer.class, tenantId);
+    masterQuery.nativeUpdate(MasterQueryText.Q_327, tenantId, monthStart);
+    List<Long> updated = masterQuery.nativeScalars(MasterQueryText.Q_328, Long.class, tenantId, monthStart, limit, limit);
+    Long used = updated.isEmpty() ? masterQuery.nativeScalar(MasterQueryText.Q_331, Long.class, tenantId, monthStart) : updated.getFirst();
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("granted", !updated.isEmpty()); result.put("month", month.toString());
     result.put("used", used == null ? 0L : used); result.put("limit", limit);
@@ -312,9 +329,8 @@ public class OrganizationService {
     long tenantId = internalTenantId(tenantCode);
     YearMonth month = parseUsageMonth(requestedMonth);
     LocalDate monthStart = month.atDay(1);
-    jdbc.update("insert into public.tenant_usages(tenant_id,usage_month) values(?,?) on conflict do nothing", tenantId, monthStart);
-    Long used = jdbc.queryForObject("update public.tenant_usages set ai_call_count=greatest(0,ai_call_count-1),updated_at=now() "
-        + "where tenant_id=? and usage_month=? returning ai_call_count", Long.class, tenantId, monthStart);
+    masterQuery.nativeUpdate(MasterQueryText.Q_342, tenantId, monthStart);
+    Long used = masterQuery.nativeScalar(MasterQueryText.Q_343, Long.class, tenantId, monthStart);
     return Map.of("month", month.toString(), "used", used == null ? 0L : used);
   }
 
@@ -323,9 +339,7 @@ public class OrganizationService {
     long tenantId = internalTenantId(tenantCode);
     YearMonth month = YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh"));
     LocalDate monthStart = month.atDay(1);
-    jdbc.update("insert into public.tenant_usages(tenant_id,usage_month,knowledge_chunk_count) values(?,?,?) "
-        + "on conflict(tenant_id,usage_month) do update set knowledge_chunk_count=excluded.knowledge_chunk_count,updated_at=now()",
-        tenantId, monthStart, count);
+    masterQuery.nativeUpdate(MasterQueryText.Q_352, tenantId, monthStart, count);
     return Map.of("month", month.toString(), "count", count);
   }
 
@@ -333,12 +347,9 @@ public class OrganizationService {
     long tenantId = internalTenantId(tenantCode);
     YearMonth month = requestedMonth == null || requestedMonth.isBlank()
         ? YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh")) : parseUsageMonth(requestedMonth);
-    List<Map<String, Object>> rows = jdbc.queryForList("select ai_call_count as \"aiCallCount\", "
-        + "knowledge_chunk_count as \"knowledgeChunkCount\" from public.tenant_usages where tenant_id=? and usage_month=?",
-        tenantId, month.atDay(1));
+    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_367, tenantId, month.atDay(1));
     Map<String, Object> row = rows.isEmpty() ? Map.of("aiCallCount", 0L, "knowledgeChunkCount", 0L) : rows.getFirst();
-    List<String> months = jdbc.queryForList("select to_char(usage_month,'YYYY-MM') from public.tenant_usages "
-        + "where tenant_id=? order by usage_month desc", String.class, tenantId);
+    List<String> months = masterQuery.nativeScalars(MasterQueryText.Q_360, String.class, tenantId);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("month", month.toString()); result.put("hasData", !rows.isEmpty());
     result.putAll(row); result.put("months", months);
@@ -346,7 +357,7 @@ public class OrganizationService {
   }
 
   private long internalTenantId(String tenantCode) {
-    List<Long> ids = jdbc.queryForList("select id from public.tenants where code=?", Long.class, tenantCode);
+    List<Long> ids = masterQuery.nativeScalars(MasterQueryText.Q_368, Long.class, tenantCode);
     if (ids.isEmpty()) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     return ids.getFirst();
   }
@@ -366,9 +377,18 @@ public class OrganizationService {
 
   private List<Map<String, Object>> internalDirectoryRows(String select, List<Long> ids) {
     if (ids.isEmpty()) return List.of();
-    String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
-    Object[] args = ids.toArray();
-    return jdbc.queryForList(select + " where id in (" + placeholders + ") order by id", args);
+    String hql =
+        switch (select) {
+          case "select id,name,parent_id as \"parentId\" from departments" ->
+              "select d.id as id,d.name as name,d.parent.id as parentId from Department d"
+                  + " where d.id in ?1 order by d.id";
+          case "select id,name from roles" ->
+              "select r.id as id,r.name as name from Role r where r.id in ?1 order by r.id";
+          case "select id,full_name as \"fullName\" from users" ->
+              "select u.id as id,u.fullName as fullName from User u where u.id in ?1 order by u.id";
+          default -> throw new IllegalArgumentException("Unsupported directory query: " + select);
+        };
+    return tenantQuery.rows(hql, ids);
   }
 
   public Map<String, Object> internalLlmKey(String tenantCode) {
@@ -378,24 +398,47 @@ public class OrganizationService {
   public Map<String, Object> updateInternalLlmKey(String tenantCode, String encryptedKey) {
     if (encryptedKey != null && encryptedKey.length() > 500)
       throw error("MSG-58", "encryptedKey vượt quá 500 ký tự", HttpStatus.BAD_REQUEST);
-    withTenantContext(tenantCode, () -> jdbc.update(
-        "insert into tenant_settings(id,llm_api_key_encrypted,updated_at) values(1,?,now()) "
-            + "on conflict(id) do update set llm_api_key_encrypted=excluded.llm_api_key_encrypted,updated_at=now()",
-        encryptedKey));
+    withTenantContext(
+        tenantCode,
+        () -> {
+          TenantSettings settings =
+              tenantSettingsRepository
+                  .findById((short) 1)
+                  .orElseGet(
+                      () -> {
+                        TenantSettings created = new TenantSettings();
+                        created.setId((short) 1);
+                        return created;
+                      });
+          settings.setLlmApiKeyEncrypted(encryptedKey);
+          settings.setUpdatedAt(java.time.OffsetDateTime.now());
+          return tenantSettingsRepository.save(settings);
+        });
     return tenantSetting(tenantCode);
   }
 
   public void deleteInternalLlmKey(String tenantCode) {
-    withTenantContext(tenantCode, () -> jdbc.update(
-        "update tenant_settings set llm_api_key_encrypted=null,updated_at=now() where id=1"));
+    withTenantContext(
+        tenantCode,
+        () -> {
+          tenantSettingsRepository
+              .findById((short) 1)
+              .ifPresent(
+                  settings -> {
+                    settings.setLlmApiKeyEncrypted(null);
+                    settings.setUpdatedAt(java.time.OffsetDateTime.now());
+                    tenantSettingsRepository.save(settings);
+                  });
+          return null;
+        });
   }
 
   private Map<String, Object> tenantSetting(String tenantCode) {
-    List<Map<String, Object>> rows = withTenantContext(tenantCode, () -> jdbc.queryForList(
-        "select llm_api_key_encrypted as \"encryptedKey\",updated_at as \"updatedAt\" from tenant_settings where id=1"));
+    TenantSettings settings =
+        withTenantContext(tenantCode, () -> tenantSettingsRepository.findById((short) 1).orElse(null));
     Map<String, Object> result = new LinkedHashMap<>();
-    result.put("encryptedKey", rows.isEmpty() ? null : rows.getFirst().get("encryptedKey"));
-    result.put("updatedAt", rows.isEmpty() ? null : rows.getFirst().get("updatedAt"));
+    result.put("encryptedKey", settings == null ? null : settings.getLlmApiKeyEncrypted());
+    result.put("updatedAt", settings == null ? null : settings.getUpdatedAt());
     return result;
   }
 
@@ -411,10 +454,20 @@ public class OrganizationService {
     String detailJson;
     try { detailJson = objectMapper.writeValueAsString(detail); }
     catch (Exception ex) { throw error("MSG-58", "Không thể mã hoá chi tiết nhật ký", HttpStatus.INTERNAL_SERVER_ERROR); }
-    Long id = withTenantContext(tenantCode, () -> jdbc.queryForObject(
-        "insert into tenant_audit_logs(actor_user_id,action,entity_type,target_id,detail,ip_address) "
-            + "values(?,?,?,?,?::jsonb,?::inet) returning id", Long.class, actorId, action,
-        entityType, targetId, detailJson, body.get("ipAddress")));
+    Long id =
+        withTenantContext(
+            tenantCode,
+            () -> {
+              TenantAuditLog log = new TenantAuditLog();
+              log.setActorUserId(actorId);
+              log.setAction(action);
+              log.setEntityType(entityType);
+              log.setTargetId(targetId);
+              log.setDetail(detailJson);
+              log.setIpAddress(body.get("ipAddress") == null ? null : Objects.toString(body.get("ipAddress")));
+              log.setCreatedAt(java.time.OffsetDateTime.now());
+              return auditLogRepository.save(log).getId();
+            });
     return Map.of("id", id);
   }
 
@@ -430,8 +483,7 @@ public class OrganizationService {
 
   public List<Map<String, Object>> publicPackages() {
     List<Map<String, Object>> result = new ArrayList<>();
-    for (Map<String, Object> row : jdbc.queryForList(
-        "select * from public.service_packages where is_active=true order by price asc,id asc")) {
+    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_504)) {
       Map<String, Object> item = new LinkedHashMap<>();
       item.put("id", row.get("id"));
       item.put("packageCode", row.get("package_code"));
@@ -485,52 +537,29 @@ public class OrganizationService {
     Long packageId = null;
     try { if (request.get("packageId") != null) packageId = Long.valueOf(request.get("packageId").toString()); }
     catch (NumberFormatException ex) { throw error("MSG-58", "Gói dịch vụ không hợp lệ", HttpStatus.BAD_REQUEST); }
-    if (packageId != null && !Boolean.TRUE.equals(jdbc.queryForObject(
-        "select exists(select 1 from public.service_packages where id=? and is_active=true)", Boolean.class, packageId)))
+    if (packageId != null && !Boolean.TRUE.equals(masterQuery.nativeScalar(MasterQueryText.Q_553, Boolean.class, packageId)))
       throw error("MSG-58", "Gói dịch vụ không còn được cung cấp", HttpStatus.BAD_REQUEST);
-    jdbc.execute((ConnectionCallback<Void>) connection -> {
-      try (java.sql.PreparedStatement statement = connection.prepareStatement(
-          "select pg_advisory_xact_lock(hashtext(?))")) {
-        statement.setString(1, ipAddress);
-        statement.execute();
-      }
-      return null;
-    });
-    Long recent = jdbc.queryForObject("select count(*) from public.contact_requests "
-        + "where ip_address=?::inet and created_at>now()-interval '10 minutes'", Long.class, ipAddress);
+    infrastructure.advisoryTransactionLock(ipAddress);
+    Long recent = masterQuery.nativeScalar(MasterQueryText.Q_563, Long.class, ipAddress);
     if (recent != null && recent >= 3)
       throw error("MSG-17", "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau 10 phút.", HttpStatus.TOO_MANY_REQUESTS);
-    Long id = jdbc.queryForObject("insert into public.contact_requests(company_name,contact_name,email,phone,"
-        + "package_id,expected_users,message,ip_address) values(?,?,?,?,?,?,?,?::inet) returning id",
-        Long.class, company, contact, email, phone, packageId, expectedUsers,
-        message.isBlank() ? null : message, ipAddress);
+    Long id = masterQuery.nativeScalar(MasterQueryText.Q_566, Long.class, company, contact, email, phone, packageId, expectedUsers, message.isBlank() ? null : message, ipAddress);
     return Map.of("id", id, "accepted", true);
   }
 
-  public Map<String, Object> contactRequests(int page, int size, Map<String, String> filters) {
+  public PageResult<Map<String, Object>> contactRequests(int page, int size, Map<String, String> filters) {
     String q = filters.get("q");
     String like = q == null || q.isBlank() ? null : "%" + q.trim() + "%";
     String status = filters.get("status");
-    List<Map<String, Object>> rows = jdbc.queryForList("select cr.*,p.package_name,t.code tenant_code,"
-        + "t.display_name tenant_name from public.contact_requests cr left join public.service_packages p "
-        + "on p.id=cr.package_id left join public.tenants t on t.id=cr.tenant_id where "
-        + "(?::text is null or cr.status=?) and (?::text is null or cr.company_name ilike ? "
-        + "or cr.contact_name ilike ? or cr.email ilike ? or cr.phone ilike ?) "
-        + "order by cr.created_at desc,cr.id desc limit ? offset ?", status, status, like, like, like, like, like,
-        size, page * size);
-    Long total = jdbc.queryForObject("select count(*) from public.contact_requests cr where "
-        + "(?::text is null or cr.status=?) and (?::text is null or cr.company_name ilike ? "
-        + "or cr.contact_name ilike ? or cr.email ilike ? or cr.phone ilike ?)", Long.class,
-        status, status, like, like, like, like, like);
-    return Map.of("data", rows.stream().map(this::contactRequestApiItem).toList(), "meta",
+    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_584, status, status, like, like, like, like, like, size, page * size);
+    Long total = masterQuery.nativeScalar(MasterQueryText.Q_575, Long.class, status, status, like, like, like, like, like);
+    return PageResult.of(rows.stream().map(this::contactRequestApiItem).toList(),
         PageMeta.builder().page(page).size(size).totalElements(total == null ? 0 : total)
             .totalPages((int) Math.ceil((total == null ? 0 : total) / (double) size)).build());
   }
 
   public Map<String, Object> contactRequest(long id) {
-    List<Map<String, Object>> rows = jdbc.queryForList("select cr.*,p.package_name,t.code tenant_code,"
-        + "t.display_name tenant_name from public.contact_requests cr left join public.service_packages p "
-        + "on p.id=cr.package_id left join public.tenants t on t.id=cr.tenant_id where cr.id=?", id);
+    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_595, id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy yêu cầu tư vấn", HttpStatus.NOT_FOUND);
     return contactRequestApiItem(rows.getFirst());
   }
@@ -546,11 +575,9 @@ public class OrganizationService {
     if ("CONVERTED".equals(status)) {
       try { tenantId = Long.valueOf(Objects.toString(request.get("tenantId"), "")); }
       catch (NumberFormatException ex) { throw error("MSG-58", "Cần chọn doanh nghiệp đã tạo", HttpStatus.BAD_REQUEST); }
-      if (!Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from public.tenants where id=?)",
-          Boolean.class, tenantId))) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
+      if (!Boolean.TRUE.equals(masterQuery.nativeScalar(MasterQueryText.Q_598, Boolean.class, tenantId))) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     }
-    jdbc.update("update public.contact_requests set status=?,note=?,tenant_id=?,updated_at=now() where id=?",
-        status, note.isBlank() ? null : note, tenantId, id);
+    masterQuery.nativeUpdate(MasterQueryText.Q_598, status, note.isBlank() ? null : note, tenantId, id);
     return contactRequest(id);
   }
 
@@ -582,31 +609,34 @@ public class OrganizationService {
    * vai trò, nên không được lộ ra trong `GET /api/t/me`.
    */
   private boolean hasRole(long actor, String roleName) {
-    Boolean allowed =
-        jdbc.queryForObject(
-            "select exists(select 1 from roles r where (r.role_code=? or r.name=?) and ("
-                + "r.id in (select role_id from user_roles where user_id=?) or "
-                + "r.id in (select pr.role_id from position_roles pr join users u on"
-                + " u.position_id=pr.position_id where u.id=?)))",
-            Boolean.class,
-            roleName,
-            roleName,
-            actor,
-            actor);
-    return Boolean.TRUE.equals(allowed);
+    List<Long> roleIds = heldRoleIds(actor);
+    if (roleIds.isEmpty()) return false;
+    return tenantQuery.exists(
+        "select count(r) from Role r where (r.roleCode=?1 or r.name=?2) and r.id in ?3",
+        roleName, roleName, roleIds);
+  }
+
+  /** Vai trò đang giữ: gán trực tiếp hoặc kế thừa qua chức danh. */
+  private List<Long> heldRoleIds(long userId) {
+    TreeSet<Long> ids = new TreeSet<>();
+    ids.addAll(tenantQuery.scalars(
+        "select ur.role.id from UserRole ur where ur.user.id=?1", Long.class, userId));
+    Long positionId = tenantQuery.scalar(
+        "select u.position.id from User u where u.id=?1", Long.class, userId);
+    if (positionId != null)
+      ids.addAll(tenantQuery.scalars(
+          "select pr.role.id from PositionRole pr where pr.position.id=?1", Long.class, positionId));
+    return new ArrayList<>(ids);
   }
 
   private void requireSystemAdmin(long actor) {
     Boolean allowed =
-        jdbc.queryForObject(
-            "select exists(select 1 from public.system_admins where id=? and status='ACTIVE')",
-            Boolean.class,
-            actor);
+        masterQuery.nativeScalar(MasterQueryText.Q_655, Boolean.class, actor);
     if (!Boolean.TRUE.equals(allowed))
       throw error("MSG-30", "Yêu cầu tài khoản quản trị nền tảng", HttpStatus.FORBIDDEN);
   }
 
-  public Map<String, Object> servicePackages(
+  public PageResult<Map<String, Object>> servicePackages(
       long actor, int page, int size, Map<String, String> filters) {
     requireSystemAdmin(actor);
     if (page < 0 || size < 1 || size > 100)
@@ -623,7 +653,7 @@ public class OrganizationService {
     String col = sortCols.get(sort);
     if (col == null) throw error("MSG-58", "Trường sắp xếp không hợp lệ", HttpStatus.BAD_REQUEST);
     List<Map<String, Object>> rows =
-        jdbc.queryForList(
+        masterQuery.nativeRows(
             "select p.*, (select count(*) from public.tenant_subscriptions s where"
                 + " s.package_id=p.id and s.status in ('ACTIVE','PENDING')"
                 + " and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date))"
@@ -648,21 +678,10 @@ public class OrganizationService {
             size,
             page * size);
     Long total =
-        jdbc.queryForObject(
-            "select count(*) from public.service_packages p where (?::boolean is null or"
-                + " p.is_active=?) and (?::text is null or p.package_code ilike ? or p.package_name"
-                + " ilike ?)",
-            Long.class,
-            activeFilter,
-            activeFilter,
-            q,
-            like,
-            like);
+        masterQuery.nativeScalar(MasterQueryText.Q_702, Long.class, activeFilter, activeFilter, q, like, like);
     rows.replaceAll(this::packageApiItem);
-    return Map.of(
-        "data",
+    return PageResult.of(
         rows,
-        "meta",
         PageMeta.builder()
             .page(page)
             .size(size)
@@ -683,22 +702,15 @@ public class OrganizationService {
     Map<String, Object> limits = new HashMap<>(current);
     if (proposed != null) limits.putAll(proposed);
     List<Map<String, Object>> affected =
-        jdbc.queryForList(
-            "select t.id,t.code,t.display_name from public.tenants t where"
-                + " coalesce((select s.package_id from public.tenant_subscriptions s"
-                + " where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING')"
-                + " and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date)"
-                + " order by s.start_date desc,s.id desc limit 1),t.package_id)=?",
-            id);
+        masterQuery.nativeRows(MasterQueryText.Q_752, id);
     List<Map<String, Object>> over = new ArrayList<>();
     for (Map<String, Object> tenant : affected) {
       String code = Objects.toString(tenant.get("code"));
       try {
         TenantContext.set(code);
         int users =
-            jdbc.queryForObject(
-                "select count(*) from users where status <> 'ANONYMIZED'", Integer.class);
-        int departments = jdbc.queryForObject("select count(*) from departments", Integer.class);
+            (int) tenantQuery.count("select count(u) from User u where u.status<>'ANONYMIZED'");
+        int departments = (int) tenantQuery.count("select count(d) from Department d");
         Integer maxUsers = numberInt(limits, "maxUsers"),
             maxDepartments = numberInt(limits, "maxDepartments");
         if ((maxUsers != null && users > maxUsers)
@@ -725,7 +737,7 @@ public class OrganizationService {
         !over.isEmpty());
   }
 
-  public Map<String, Object> tenants(long actor, int page, int size, Map<String, String> filters) {
+  public PageResult<Map<String, Object>> tenants(long actor, int page, int size, Map<String, String> filters) {
     requireSystemAdmin(actor);
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
@@ -737,7 +749,7 @@ public class OrganizationService {
     if (statuses != null) statuses = statuses.replace("TERMINATED", "DELETED");
     String orderBy = tenantOrderBy(filters.get("sort"));
     List<Map<String, Object>> rows =
-        jdbc.queryForList(
+        masterQuery.nativeRows(
             "select t.*,coalesce(active_subscription.package_id,t.package_id) as effective_package_id,"
                 + "coalesce(active_subscription.package_name,p.package_name) as package_name,"
                 + "coalesce(active_subscription.max_users,p.max_users) as max_users,"
@@ -766,25 +778,9 @@ public class OrganizationService {
       return item;
     });
     Long total =
-        jdbc.queryForObject(
-            "select count(*) from public.tenants t left join lateral (select s.package_id,s.end_date from public.tenant_subscriptions s "
-                + "where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date"
-                + " and (s.end_date is null or s.end_date>=current_date) order by s.start_date desc,s.id desc limit 1) active_subscription on true "
-                + "where (?::text is null or t.code ilike ? or"
-                + " unaccent(lower(t.display_name)) ilike unaccent(lower(?))) and (?::text is null or t.status=any(string_to_array(?,',')))"
-                + " and (?::text is null or coalesce(active_subscription.package_id,t.package_id)=any(string_to_array(?,',')::bigint[]))"
-                + " and (?::date is null or coalesce(active_subscription.end_date,t.expire_date)<=?::date)",
-            Long.class,
-            like,
-            like,
-            like,
-            statuses, statuses,
-            packageIds, packageIds,
-            filters.get("expireBefore"), filters.get("expireBefore"));
-    return Map.of(
-        "data",
+        masterQuery.nativeScalar(MasterQueryText.Q_802, Long.class, like, like, like, statuses, statuses, packageIds, packageIds, filters.get("expireBefore"), filters.get("expireBefore"));
+    return PageResult.of(
         rows,
-        "meta",
         PageMeta.builder()
             .page(page)
             .size(size)
@@ -826,9 +822,8 @@ public class OrganizationService {
     try {
       // Bảng `users` nằm trong CSDL riêng của tenant — bể định tuyến chỉ tới đúng khi có ngữ cảnh.
       TenantContext.set(code);
-      return jdbc.queryForObject(
-          "select count(*) from users where status not in ('ANONYMIZED','INACTIVE')",
-          Long.class);
+      return tenantQuery.count(
+          "select count(u) from User u where u.status not in ('ANONYMIZED','INACTIVE')");
     } catch (RuntimeException ex) {
       log.warn("Could not read user count for tenant {}", code, ex);
       return null;
@@ -844,11 +839,7 @@ public class OrganizationService {
     if (!normalized.matches("[a-z0-9][a-z0-9-]{1,29}"))
       return Map.of("code", normalized, "available", false, "reason", "INVALID_FORMAT");
     Boolean exists =
-        jdbc.queryForObject(
-            "select exists(select 1 from public.tenants "
-                + "where code=? and status<>'PROVISION_FAILED')",
-            Boolean.class,
-            normalized);
+        masterQuery.nativeScalar(MasterQueryText.Q_863, Boolean.class, normalized);
     boolean available = !Boolean.TRUE.equals(exists);
     // Hợp đồng EP-03-09 (BE-25): `reason` luôn có mặt, `null` khi dùng được.
     Map<String, Object> result = new LinkedHashMap<String, Object>();
@@ -861,18 +852,7 @@ public class OrganizationService {
   public Map<String, Object> tenantDetail(long actor, long id) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> rows =
-        jdbc.queryForList(
-            "select t.*,coalesce(active_subscription.package_id,t.package_id) as effective_package_id,"
-                + "coalesce(active_subscription.start_date,t.effective_date) as start_date,"
-                + "coalesce(active_subscription.end_date,t.expire_date) as end_date,"
-                + "p.package_code,p.package_name,p.max_users from public.tenants t left join lateral"
-                + " (select s.package_id,s.start_date,s.end_date from public.tenant_subscriptions s"
-                + " where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING')"
-                + " and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date)"
-                + " order by s.start_date desc,s.id desc limit 1) active_subscription on true"
-                + " left join public.service_packages p on p.id=coalesce(active_subscription.package_id,t.package_id)"
-                + " where t.id=?",
-            id);
+        masterQuery.nativeRows(MasterQueryText.Q_920, id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     return rows.getFirst();
   }
@@ -900,7 +880,7 @@ public class OrganizationService {
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("info", tenantDetailApi(actor, id));
     result.put("connection", tenantConnectionInfo(code));
-    result.put("subscriptions", tenantSubscriptions(actor, id, 0, 100).get("data"));
+    result.put("subscriptions", tenantSubscriptions(actor, id, 0, 100).getData());
     result.put("invoices", tenantInvoiceBriefs(id));
     result.put("usage", tenantUsageApi(actor, id,
         java.time.YearMonth.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")).toString()));
@@ -911,8 +891,7 @@ public class OrganizationService {
   private Map<String, Object> tenantConnectionInfo(String tenantCode) {
     String version = tenantSchemaVersion(tenantCode);
     if (databasePerTenant) {
-      List<Map<String, Object>> rows = jdbc.queryForList(
-          "select db_host,db_port,db_name,db_user from public.tenants where code=?", tenantCode);
+      List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_959, tenantCode);
       if (!rows.isEmpty() && rows.getFirst().get("db_name") != null) {
         Map<String, Object> row = rows.getFirst();
         Map<String, Object> result = new LinkedHashMap<>();
@@ -925,19 +904,11 @@ public class OrganizationService {
         return result;
       }
     }
-    return jdbc.execute((ConnectionCallback<Map<String, Object>>) connection -> {
-      java.sql.DatabaseMetaData metadata = connection.getMetaData();
-      URI jdbcUri = URI.create(metadata.getURL().substring("jdbc:".length()));
-      String path = jdbcUri.getPath();
-      Map<String, Object> result = new LinkedHashMap<>();
-      result.put("host", Objects.toString(jdbcUri.getHost(), ""));
-      result.put("port", jdbcUri.getPort() < 0 ? 5432 : jdbcUri.getPort());
-      result.put("dbName", path == null || path.length() < 2 ? databaseName : path.substring(1));
-      result.put("dbUser", metadata.getUserName());
-      result.put("schemaVersion", version);
-      result.put("latestSchemaVersion", LATEST_TENANT_SCHEMA_VERSION);
-      return result;
-    });
+    Map<String, Object> result =
+        infrastructure.currentConnectionInfo(databaseName, defaultDbPort);
+    result.put("schemaVersion", version);
+    result.put("latestSchemaVersion", LATEST_TENANT_SCHEMA_VERSION);
+    return result;
   }
 
   private String tenantSchemaVersion(String schemaOrCode) {
@@ -946,13 +917,9 @@ public class OrganizationService {
       String previous = TenantContext.current();
       try {
         TenantContext.set(code);
-        Boolean exists = jdbc.queryForObject(
-            "select exists(select 1 from information_schema.tables where table_schema='public' and table_name='flyway_schema_history')",
-            Boolean.class);
+        Boolean exists = masterQuery.nativeScalar(MasterQueryText.Q_949, Boolean.class);
         if (!Boolean.TRUE.equals(exists)) return null;
-        List<String> versions = jdbc.queryForList(
-            "select version from public.flyway_schema_history where success=true and version is not null order by installed_rank desc limit 1",
-            String.class);
+        List<String> versions = masterQuery.nativeScalars(MasterQueryText.Q_945, String.class);
         return versions.isEmpty() ? null : versions.getFirst();
       } catch (Exception ex) {
         log.warn("Could not read tenant schema version for {}: {}", code, ex.getMessage());
@@ -962,11 +929,9 @@ public class OrganizationService {
       }
     }
     String schema = "tenant_" + code;
-    Boolean exists = jdbc.queryForObject(
-        "select exists(select 1 from information_schema.tables where table_schema=? "
-            + "and table_name='flyway_schema_history')", Boolean.class, schema);
+    Boolean exists = masterQuery.nativeScalar(MasterQueryText.Q_963, Boolean.class, schema);
     if (!Boolean.TRUE.equals(exists)) return null;
-    List<String> versions = jdbc.queryForList(
+    List<String> versions = masterQuery.nativeScalars(
         "select version from \"" + schema.replace("\"", "\"\"")
             + "\".flyway_schema_history where success=true and version is not null "
             + "order by installed_rank desc limit 1", String.class);
@@ -974,12 +939,7 @@ public class OrganizationService {
   }
 
   private List<Map<String, Object>> tenantInvoiceBriefs(long tenantId) {
-    List<Map<String, Object>> rows = jdbc.queryForList(
-        "select i.id,i.invoice_number,i.amount,i.due_date,i.paid_at,i.status,i.created_at,"
-            + "i.subscription_id,s.start_date,s.end_date,p.package_name from public.invoices i "
-            + "left join public.tenant_subscriptions s on s.id=i.subscription_id "
-            + "left join public.service_packages p on p.id=s.package_id "
-            + "where i.tenant_id=? order by i.created_at desc,i.id desc limit 5", tenantId);
+    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_1021, tenantId);
     List<Map<String, Object>> result = new ArrayList<>();
     for (Map<String, Object> row : rows) {
       Map<String, Object> period = new LinkedHashMap<>();
@@ -1013,13 +973,14 @@ public class OrganizationService {
       // The tenant schema is migrated piecewise, and the RAG tables only exist after
       // rag-service has run its own lazy migrations, so every count is guarded.
       if (tenantTableExists("users"))
-        result.put("userCount", jdbc.queryForObject("select count(*) from users", Long.class));
+        result.put("userCount", tenantQuery.count("select count(u) from User u"));
       if (tenantTableExists("tickets"))
-        result.put("ticketCount", jdbc.queryForObject("select count(*) from tickets", Long.class));
+        result.put("ticketCount", tenantQuery.count("select count(t) from Ticket t"));
       if (tenantTableExists("knowledge_documents"))
+        // RAG sở hữu bảng này, không có entity trong common: dùng SQL gốc qua EntityManager.
         result.put(
             "documentCount",
-            jdbc.queryForObject("select count(*) from knowledge_documents", Long.class));
+            tenantQuery.nativeScalar("select count(*) from knowledge_documents", Long.class));
       return result;
     } finally {
       if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
@@ -1029,25 +990,16 @@ public class OrganizationService {
   /** Whether the table exists in the database the current TenantContext routes to. */
   private boolean tenantTableExists(String table) {
     return Boolean.TRUE.equals(
-        jdbc.queryForObject(
-            "select exists(select 1 from information_schema.tables"
-                + " where table_schema=current_schema() and lower(table_name)=lower(?))",
-            Boolean.class,
-            table));
+        masterQuery.nativeScalar(MasterQueryText.Q_1024, Boolean.class, table));
   }
 
   private boolean tenantSchemaExists(String tenantCode) {
     if (databasePerTenant) {
       // A tenant row can exist while provisioning is still running; only a row with a
       // provisioned database can be addressed through the tenant datasource.
-      return Boolean.TRUE.equals(jdbc.queryForObject(
-          "select exists(select 1 from public.tenants where code=? and status in ('ACTIVE','PROVISIONING','SUSPENDED','EXPIRED')"
-              + " and db_name is not null and db_user is not null and db_password_encrypted is not null)",
-          Boolean.class, tenantCode));
+      return Boolean.TRUE.equals(masterQuery.nativeScalar(MasterQueryText.Q_1031, Boolean.class, tenantCode));
     }
-    return Boolean.TRUE.equals(jdbc.queryForObject(
-        "select exists(select 1 from information_schema.schemata where schema_name=?)",
-        Boolean.class, "tenant_" + tenantCode));
+    return Boolean.TRUE.equals(masterQuery.nativeScalar(MasterQueryText.Q_1033, Boolean.class, "tenant_" + tenantCode));
   }
 
   @Transactional
@@ -1055,21 +1007,15 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     tenantDetail(actor, id);
     if (body == null) body = Map.of();
-    jdbc.update(
-        "update public.tenants set"
-            + " display_name=coalesce(?,display_name),tax_code=?,admin_email=?,phone=?,address=?,"
-            + "default_language=coalesce(?,default_language),updated_at=now()"
-            + " where id=?",
-        body.getOrDefault("tenantName", body.get("displayName")),
-        body.get("taxCode"), body.get("adminEmail"), body.get("phone"), body.get("address"),
-        body.get("defaultLanguage"),
-        id);
+    masterQuery.nativeUpdate(MasterQueryText.Q_1038, body.getOrDefault("tenantName", body.get("displayName")), body.get("taxCode"), body.get("adminEmail"), body.get("phone"), body.get("address"), body.get("defaultLanguage"), id);
     String code = Objects.toString(tenantDetail(actor, id).get("code"));
     String previous = TenantContext.current();
     try {
       TenantContext.set(code);
-      jdbc.update("update users set email=?,updated_at=now() where username=?",
-          body.get("adminEmail"), tenantDetail(actor, id).get("admin_username"));
+      tenantQuery.execute(
+          "update User u set u.email=?1,u.updatedAt=?2 where u.username=?3",
+          body.get("adminEmail"), java.time.OffsetDateTime.now(),
+          tenantDetail(actor, id).get("admin_username"));
     } finally {
       if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
     }
@@ -1079,13 +1025,9 @@ public class OrganizationService {
   public Map<String, Object> tenantProvisioning(long actor, long id) {
     Map<String, Object> tenant = tenantDetail(actor, id);
     long tenantId = ((Number) tenant.get("id")).longValue();
-    List<Map<String, Object>> steps = jdbc.queryForList(
-        "select step_no as no,step_name as name,state,duration_ms as \"durationMs\" "
-            + "from public.tenant_provisioning_steps where tenant_id=? order by step_no", tenantId);
+    List<Map<String, Object>> steps = masterQuery.nativeRows(MasterQueryText.Q_1124, tenantId);
     if (steps.isEmpty()) steps = pendingProvisionSteps(tenantId);
-    List<Map<String, Object>> mailRows = jdbc.queryForList(
-        "select status,attempts,last_error as \"lastError\",sent_at as \"sentAt\" "
-            + "from public.mail_outbox where tenant_id=? order by id desc limit 1", tenantId);
+    List<Map<String, Object>> mailRows = masterQuery.nativeRows(MasterQueryText.Q_1126, tenantId);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("status", tenant.get("status"));
     result.put("steps", steps);
@@ -1098,16 +1040,14 @@ public class OrganizationService {
     List<Map<String, Object>> result = new ArrayList<>();
     String[] names = {"CREATE_DATABASE", "CREATE_DB_USER", "MIGRATE", "SEED_CATALOG", "CREATE_ADMIN", "ACTIVATE"};
     for (int i = 0; i < names.length; i++) {
-      jdbc.update("insert into public.tenant_provisioning_steps(tenant_id,step_no,step_name,state) "
-          + "values(?,?,?,'PENDING') on conflict(tenant_id,step_no) do nothing", tenantId, i + 1, names[i]);
+      masterQuery.nativeUpdate(MasterQueryText.Q_1071, tenantId, i + 1, names[i]);
       result.add(provisionStep(i + 1, names[i], "PENDING"));
     }
     return result;
   }
 
   private List<Map<String, Object>> provisionStepRows(long tenantId) {
-    return jdbc.queryForList("select step_no as no,step_name as name,state,duration_ms as \"durationMs\" "
-        + "from public.tenant_provisioning_steps where tenant_id=? order by step_no", tenantId);
+    return masterQuery.nativeRows(MasterQueryText.Q_1147, tenantId);
   }
 
   private Map<String, Object> provisionStep(int no, String name, String state) {
@@ -1136,7 +1076,7 @@ public class OrganizationService {
         && !Objects.equals(Objects.toString(tenant.get("code")), confirmCode))
       throw error("MSG-58", "Mã tenant xác nhận không khớp", HttpStatus.BAD_REQUEST);
     String databaseStatus = "TERMINATED".equals(targetStatus) ? "DELETED" : targetStatus;
-    jdbc.update("update public.tenants set status=?,terminated_at=case when ?='DELETED' then now() else terminated_at end,updated_at=now() where id=?", databaseStatus, databaseStatus, id);
+    masterQuery.nativeUpdate(MasterQueryText.Q_1107, databaseStatus, databaseStatus, id);
     // Đổi trạng thái có hiệu lực ngay với trợ lý: xoá đệm thông số chạy của rag-service (RBE-05).
     evictRagRuntime(Objects.toString(tenant.get("code"), null));
     platformAudit(actor, switch (targetStatus) {
@@ -1172,7 +1112,7 @@ public class OrganizationService {
       String previous = TenantContext.current();
       try {
         TenantContext.set(code);
-        String currentDb = jdbc.queryForObject("select current_database()", String.class);
+        String currentDb = masterQuery.nativeScalar(MasterQueryText.Q_1155, String.class);
         return Map.of(
             "tenantId", id,
             "tenantCode", code,
@@ -1194,10 +1134,7 @@ public class OrganizationService {
       }
     }
     Boolean schema =
-        jdbc.queryForObject(
-            "select exists(select 1 from information_schema.schemata where schema_name=?)",
-            Boolean.class,
-            "tenant_" + code);
+        masterQuery.nativeScalar(MasterQueryText.Q_1177, Boolean.class, "tenant_" + code);
     return Map.of(
         "tenantId",
         id,
@@ -1206,7 +1143,7 @@ public class OrganizationService {
         "reachable",
         Boolean.TRUE.equals(schema),
         "database",
-        jdbc.queryForObject("select current_database()", String.class),
+        masterQuery.nativeScalar(MasterQueryText.Q_1186, String.class),
         "schema",
         "tenant_" + code,
         "checkedAt",
@@ -1221,13 +1158,13 @@ public class OrganizationService {
       Map<String, Object> usage = new LinkedHashMap<>();
       // A tenant mid-provisioning may not have every table yet; report what exists.
       usage.put("users", tenantTableExists("users")
-          ? jdbc.queryForObject("select count(*) from users", Long.class) : 0L);
+          ? tenantQuery.count("select count(u) from User u") : 0L);
       usage.put("departments", tenantTableExists("departments")
-          ? jdbc.queryForObject("select count(*) from departments", Long.class) : 0L);
+          ? tenantQuery.count("select count(d) from Department d") : 0L);
       usage.put("forms", tenantTableExists("form_templates")
-          ? jdbc.queryForObject("select count(*) from form_templates", Long.class) : 0L);
+          ? tenantQuery.count("select count(f) from FormTemplate f") : 0L);
       usage.put("tickets", tenantTableExists("tickets")
-          ? jdbc.queryForObject("select count(*) from tickets", Long.class) : 0L);
+          ? tenantQuery.count("select count(t) from Ticket t") : 0L);
       usage.put("tenantId", id);
       usage.put("tenantCode", code);
       usage.put("period",
@@ -1264,10 +1201,7 @@ public class OrganizationService {
         packageById(
             ((Number) tenant.getOrDefault("effective_package_id", tenant.get("package_id")))
                 .longValue());
-    List<Map<String, Object>> platformUsage = masterJdbc.queryForList(
-        "select ai_call_count,knowledge_chunk_count from public.tenant_usages"
-            + " where tenant_id=? and usage_month=?",
-        id, month.atDay(1));
+    List<Map<String, Object>> platformUsage = masterQuery.nativeRows(MasterQueryText.Q_1304, id, month.atDay(1));
     long aiCallsUsed = platformUsage.isEmpty()
         ? 0L : ((Number) platformUsage.getFirst().get("ai_call_count")).longValue();
     long chunksUsed = platformUsage.isEmpty()
@@ -1277,23 +1211,23 @@ public class OrganizationService {
     try {
       TenantContext.set(code);
       java.time.ZoneId zone = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
-      java.sql.Timestamp from =
-          java.sql.Timestamp.from(month.atDay(1).atStartOfDay(zone).toInstant());
-      java.sql.Timestamp to =
-          java.sql.Timestamp.from(month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant());
+      java.time.OffsetDateTime from =
+          java.time.OffsetDateTime.ofInstant(month.atDay(1).atStartOfDay(zone).toInstant(), zone);
+      java.time.OffsetDateTime to =
+          java.time.OffsetDateTime.ofInstant(
+              month.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant(), zone);
       Map<String, Number> used = new LinkedHashMap<>();
-      used.put("maxUsers", jdbc.queryForObject(
-          "select count(*) from users where status<>'ANONYMIZED'", Long.class));
-      used.put("maxDepartments", jdbc.queryForObject("select count(*) from departments", Long.class));
+      used.put("maxUsers", tenantQuery.count("select count(u) from User u where u.status<>'ANONYMIZED'"));
+      used.put("maxDepartments", tenantQuery.count("select count(d) from Department d"));
       // RAG owns its tables and creates them lazily; a tenant without knowledge data has none.
       used.put("storageLimitGb", tenantTableExists("knowledge_files")
-          ? jdbc.queryForObject(
-              "select coalesce(sum(file_size),0)::double precision/1073741824 from knowledge_files",
-              Double.class)
+          // Bảng do RAG sở hữu, không có entity dùng chung — SQL gốc qua EntityManager.
+          ? safeDivideByGb(tenantQuery.nativeScalar(
+              "select coalesce(sum(file_size),0) from knowledge_files", Number.class))
           : 0.0);
-      used.put("maxFormTemplates", jdbc.queryForObject("select count(*) from form_templates", Long.class));
-      used.put("maxTicketsPerMonth", jdbc.queryForObject(
-          "select count(*) from tickets where created_at>=? and created_at<?", Long.class, from, to));
+      used.put("maxFormTemplates", tenantQuery.count("select count(f) from FormTemplate f"));
+      used.put("maxTicketsPerMonth", tenantQuery.count(
+          "select count(t) from Ticket t where t.createdAt>=?1 and t.createdAt<?2", from, to));
       used.put("maxAiCallsPerMonth", aiCallsUsed);
       used.put("maxKnowledgeChunks", chunksUsed);
 
@@ -1322,7 +1256,7 @@ public class OrganizationService {
    * BE-70: one row per contract period, current (non-cancelled) invoice only, and a per-tenant
    * sequential `no` instead of leaking the primary key.
    */
-  public Map<String, Object> tenantSubscriptions(long actor, long id, int page, int size) {
+  public PageResult<Map<String, Object>> tenantSubscriptions(long actor, long id, int page, int size) {
     tenantDetail(actor, id);
     String sql = "select * from ("
         + "select s.*,p.package_name,"
@@ -1337,11 +1271,10 @@ public class OrganizationService {
         + " ) i on true"
         + " where s.tenant_id=?"
         + ") x order by created_at desc,id desc limit ? offset ?";
-    List<Map<String, Object>> rows = jdbc.queryForList(sql, id, size, page * (long) size);
-    Long total = jdbc.queryForObject(
-        "select count(*) from public.tenant_subscriptions where tenant_id=?", Long.class, id);
+    List<Map<String, Object>> rows = masterQuery.nativeRows(sql, id, size, page * (long) size);
+    Long total = masterQuery.nativeScalar(MasterQueryText.Q_1315, Long.class, id);
     long count = total == null ? 0 : total;
-    return Map.of("data", rows.stream().map(this::subscriptionApiItem).toList(), "meta",
+    return PageResult.of(rows.stream().map(this::subscriptionApiItem).toList(),
         PageMeta.builder().page(page).size(size).totalElements(count)
             .totalPages((int) Math.ceil(count / (double) size)).build());
   }
@@ -1389,10 +1322,9 @@ public class OrganizationService {
     try {
       if (body.get("startDate") != null) start = java.time.LocalDate.parse(body.get("startDate").toString());
       else if ("RENEW".equals(kind)) {
-        List<java.time.LocalDate> ends = jdbc.query("select max(end_date) from public.tenant_subscriptions where tenant_id=?",
-            (rs, rowNum) -> rs.getObject(1, java.time.LocalDate.class), tenantId);
-        start = !ends.isEmpty() && ends.getFirst() != null && ends.getFirst().isAfter(java.time.LocalDate.now())
-            ? ends.getFirst() : java.time.LocalDate.now();
+        java.time.LocalDate latest = orgMaster.latestSubscriptionEnd(tenantId);
+        start = latest != null && latest.isAfter(java.time.LocalDate.now())
+            ? latest : java.time.LocalDate.now();
       } else start = java.time.LocalDate.now();
     } catch (java.time.DateTimeException ex) {
       throw error("MSG-58", "Ngày bắt đầu không hợp lệ", HttpStatus.BAD_REQUEST);
@@ -1405,27 +1337,11 @@ public class OrganizationService {
     // FE contract: kỳ tương lai (start sau hôm nay) là PENDING; kỳ bắt đầu ngay là ACTIVE.
     boolean futurePeriod = start.isAfter(java.time.LocalDate.now());
     Long id =
-        jdbc.queryForObject(
-            "insert into"
-                + " public.tenant_subscriptions(tenant_id,package_id,start_date,end_date,price,status,note)"
-                + " values(?,?,?,?,?,?,?) returning id",
-            Long.class,
-            tenantId,
-            packageId,
-            start,
-            end,
-            price,
-            futurePeriod ? "PENDING" : "ACTIVE",
-            body.get("note"));
+        masterQuery.nativeScalar(MasterQueryText.Q_1381, Long.class, tenantId, packageId, start, end, price, futurePeriod ? "PENDING" : "ACTIVE", body.get("note"));
     if (!futurePeriod)
-      jdbc.update(
-          "update public.tenant_subscriptions set status='EXPIRED' where tenant_id=? and id<>? and"
-              + " status='ACTIVE'",
-          tenantId,
-          id);
+      masterQuery.nativeUpdate(MasterQueryText.Q_1371, tenantId, id);
     if (!futurePeriod) {
-      jdbc.update(
-          "update public.tenants set package_id=?,updated_at=now() where id=?", packageId, tenantId);
+      masterQuery.nativeUpdate(MasterQueryText.Q_1373, packageId, tenantId);
     }
     // Đổi gói có hiệu lực ngay với trợ lý: xoá đệm thông số chạy của rag-service (RBE-05).
     evictRagRuntime(Objects.toString(tenant.get("code"), null));
@@ -1436,10 +1352,7 @@ public class OrganizationService {
         "startDate", start.toString(),
         "endDate", end.toString(),
         "price", price.toString()));
-    return subscriptionApiItem(jdbc.queryForMap(
-        "select s.*,p.package_name,i.id invoice_id,i.invoice_number,i.status invoice_status "
-            + "from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id "
-            + "left join public.invoices i on i.subscription_id=s.id where s.id=?", id));
+    return subscriptionApiItem(masterQuery.nativeRow(MasterQueryText.Q_1401, id));
   }
 
   /** FE PackageFit contract: { fits, exceeded: [{ limit, used, newLimit }] } (EP-03-22). */
@@ -1476,24 +1389,22 @@ public class OrganizationService {
     String previous = TenantContext.current();
     try {
       TenantContext.set(Objects.toString(tenant.get("code")));
-      quotas.put("maxUsers", jdbc.queryForObject(
-          "select count(*) from users where status<>'ANONYMIZED'", Long.class));
-      quotas.put("maxDepartments", jdbc.queryForObject(
-          "select count(*) from departments", Long.class));
+      quotas.put("maxUsers", tenantQuery.count("select count(u) from User u where u.status<>'ANONYMIZED'"));
+      quotas.put("maxDepartments", tenantQuery.count("select count(d) from Department d"));
       quotas.put("storageLimitGb", tenantTableExists("knowledge_files")
-          ? jdbc.queryForObject(
-              "select coalesce(sum(file_size),0)::double precision/1073741824 from knowledge_files",
-              Double.class)
+          // Bảng do RAG sở hữu, không có entity dùng chung — SQL gốc qua EntityManager.
+          ? safeDivideByGb(tenantQuery.nativeScalar(
+              "select coalesce(sum(file_size),0) from knowledge_files", Number.class))
           : 0.0);
-      quotas.put("maxFormTemplates", jdbc.queryForObject(
-          "select count(*) from form_templates", Long.class));
+      quotas.put("maxFormTemplates", tenantQuery.count("select count(f) from FormTemplate f"));
       java.time.ZoneId zone = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
       java.time.YearMonth currentMonth = java.time.YearMonth.now(zone);
-      quotas.put("maxTicketsPerMonth", jdbc.queryForObject(
-          "select count(*) from tickets where created_at>=? and created_at<?",
-          Long.class,
-          java.sql.Timestamp.from(currentMonth.atDay(1).atStartOfDay(zone).toInstant()),
-          java.sql.Timestamp.from(currentMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant())));
+      quotas.put("maxTicketsPerMonth", tenantQuery.count(
+          "select count(t) from Ticket t where t.createdAt>=?1 and t.createdAt<?2",
+          java.time.OffsetDateTime.ofInstant(
+              currentMonth.atDay(1).atStartOfDay(zone).toInstant(), zone),
+          java.time.OffsetDateTime.ofInstant(
+              currentMonth.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant(), zone)));
     } finally {
       if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
     }
@@ -1503,8 +1414,7 @@ public class OrganizationService {
   public Map<String, Object> packageSuggestion(long actor, long tenantId) {
     Map<String, Object> usage = tenantUsage(actor, tenantId);
     List<Map<String, Object>> packages =
-        jdbc.queryForList(
-            "select * from public.service_packages where is_active=true order by price asc");
+        masterQuery.nativeRows(MasterQueryText.Q_1538);
     for (Map<String, Object> pkg : packages) {
       boolean fits = true;
       for (String[] p :
@@ -1526,7 +1436,7 @@ public class OrganizationService {
     return Map.of("suggestedPackage", null, "usage", usage);
   }
 
-  public Map<String, Object> invoices(long actor, int page, int size, Map<String, String> filters) {
+  public PageResult<Map<String, Object>> invoices(long actor, int page, int size, Map<String, String> filters) {
     requireSystemAdmin(actor);
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
@@ -1551,7 +1461,7 @@ public class OrganizationService {
     Boolean overdue = filters.containsKey("overdueOnly") ? Boolean.parseBoolean(filters.get("overdueOnly")) : null;
     Object[] args = {statuses, statuses, statuses, tenantId, tenantId, overdue, overdue, from, from, to, to, like, like, like, like};
     List<Map<String, Object>> rawRows =
-        jdbc.queryForList(
+        masterQuery.nativeRows(
             "select i.id,i.invoice_number,i.amount,i.due_date,i.paid_at,i.status,i.created_at,"
                 + "i.subscription_id,i.tenant_id,t.code tenant_code,t.display_name,"
                 + "s.start_date,s.end_date,p.package_name from public.invoices i join"
@@ -1582,17 +1492,17 @@ public class OrganizationService {
       item.put("tenant", tenant);
       rows.add(item);
     }
-    Long total = jdbc.queryForObject("select count(*) from public.invoices i join public.tenants t on t.id=i.tenant_id" + where, Long.class, args);
-    Map<String, Object> summary = jdbc.queryForMap(
+    Long total = masterQuery.nativeScalar("select count(*) from public.invoices i join public.tenants t on t.id=i.tenant_id" + where, Long.class, args);
+    Map<String, Object> summary = masterQuery.nativeRow(
         "select coalesce(sum(i.amount) filter(where i.status='PAID'),0) paid_amount,"
             + "coalesce(sum(i.amount) filter(where i.status in ('PENDING','PROCESSING','FAILED')),0) unpaid_amount,"
             + "count(*) filter(where i.status in ('PENDING','PROCESSING','FAILED') and i.due_date<current_date) overdue_count,"
             + "count(*) filter(where i.status='FAILED') failed_count from public.invoices i join"
             + " public.tenants t on t.id=i.tenant_id" + where,
         args);
-    return Map.of(
-        "data", rows,
-        "meta", PageMeta.builder()
+    return PageResult.of(
+        rows,
+        PageMeta.builder()
             .page(page)
             .size(size)
             .totalElements(total == null ? 0 : total)
@@ -1610,8 +1520,7 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     long subscriptionId = Long.parseLong(Objects.toString(body.get("subscriptionId")));
     Map<String, Object> sub =
-        jdbc.queryForMap(
-            "select * from public.tenant_subscriptions where id=?", subscriptionId);
+        masterQuery.nativeRow(MasterQueryText.Q_1569, subscriptionId);
     long tenantId = ((Number) sub.get("tenant_id")).longValue();
     tenantDetail(actor, tenantId);
     java.time.LocalDate issueDate = body.get("issueDate") == null
@@ -1626,16 +1535,7 @@ public class OrganizationService {
             + issueDate.toString().replace("-", "")
             + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
     Long id =
-        jdbc.queryForObject(
-            "insert into public.invoices(tenant_id,subscription_id,invoice_number,amount,due_date,created_at)"
-                + " values(?,?,?,?,?,?) returning id",
-            Long.class,
-            tenantId,
-            subscriptionId,
-            number,
-            amount,
-            dueDate,
-            java.sql.Timestamp.valueOf(issueDate.atStartOfDay()));
+        masterQuery.nativeScalar(MasterQueryText.Q_1588, Long.class, tenantId, subscriptionId, number, amount, dueDate, java.sql.Timestamp.valueOf(issueDate.atStartOfDay()));
     platformAudit(actor, "INVOICE_CREATE", id, Map.of("invoiceNo", number, "tenantId", tenantId));
     Map<String, Object> mail = sendInvoiceMail(tenantId, number, amount, dueDate.toString());
     return Map.of(
@@ -1648,8 +1548,7 @@ public class OrganizationService {
 
   /** Xếp thư hoá đơn MAIL-08 vào hàng đợi cho quản trị doanh nghiệp; trả `{mailSent, mailTo}` (BE-26). */
   private Map<String, Object> sendInvoiceMail(long tenantId, String invoiceNo, Object amount, String dueDate) {
-    Map<String, Object> tenant = jdbc.queryForMap(
-        "select code,display_name,admin_email from public.tenants where id=?", tenantId);
+    Map<String, Object> tenant = masterQuery.nativeRow(MasterQueryText.Q_1597, tenantId);
     String mailTo = Objects.toString(tenant.get("admin_email"), "");
     String code = Objects.toString(tenant.get("code"), "");
     String paymentUrl = signedPaymentPageUrl(invoiceNo);
@@ -1686,14 +1585,7 @@ public class OrganizationService {
   public Map<String, Object> invoice(long actor, long id) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> rows =
-        jdbc.queryForList(
-            "select i.id,i.invoice_number,i.amount,i.due_date,i.paid_at,i.status,i.created_at,"
-                + "i.subscription_id,i.tenant_id,t.code tenant_code,t.display_name,"
-                + "s.start_date,s.end_date,p.package_name from public.invoices i join"
-                + " public.tenants t on t.id=i.tenant_id left join public.tenant_subscriptions s"
-                + " on s.id=i.subscription_id left join public.service_packages p on p.id=s.package_id"
-                + " where i.id=?",
-            id);
+        masterQuery.nativeRows(MasterQueryText.Q_1720, id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
     Map<String, Object> raw = rows.getFirst();
     Map<String, Object> period = new LinkedHashMap<>();
@@ -1706,9 +1598,7 @@ public class OrganizationService {
     tenant.put("tenantCode", raw.get("tenant_code"));
     tenant.put("tenantName", raw.get("display_name"));
     List<Map<String, Object>> transactions = new ArrayList<>();
-    for (Map<String, Object> txn : jdbc.queryForList(
-        "select id,txn_ref,gateway_txn_no,amount,bank_code,response_code,status,pay_date,created_at,raw_response"
-            + " from public.payment_transactions where invoice_id=? order by created_at desc", id)) {
+    for (Map<String, Object> txn : masterQuery.nativeRows(MasterQueryText.Q_1733, id)) {
       Map<String, Object> item = new LinkedHashMap<>();
       item.put("txnRef", txn.get("txn_ref"));
       item.put("gatewayTxnNo", txn.get("gateway_txn_no"));
@@ -1742,17 +1632,12 @@ public class OrganizationService {
     if (!Set.of("PAID", "CANCELLED").contains(status))
       throw error("MSG-58", "Trạng thái hoá đơn không hợp lệ", HttpStatus.BAD_REQUEST);
     Map<String, Object> invoice =
-        jdbc.queryForMap("select tenant_id,status from public.invoices where id=?", id);
+        masterQuery.nativeRow(MasterQueryText.Q_1681, id);
     Long tenantId = invoice.get("tenant_id") instanceof Number n ? n.longValue() : null;
     String currentStatus = Objects.toString(invoice.get("status"), "");
     if (!Set.of("PENDING", "FAILED").contains(currentStatus))
       throw error("MSG-34", "Chỉ hoá đơn chờ thanh toán hoặc thanh toán lỗi được cập nhật", HttpStatus.CONFLICT);
-    int updated = jdbc.update(
-        "update public.invoices set status=?,paid_at=case when ?='PAID' then now() else paid_at"
-            + " end,updated_at=now() where id=? and status in ('PENDING','FAILED')",
-        status,
-        status,
-        id);
+    int updated = masterQuery.nativeUpdate(MasterQueryText.Q_1669, status, status, id);
     if (updated == 0)
       throw error("MSG-34", "Hoá đơn đã được cập nhật ở nơi khác; hãy tải lại", HttpStatus.CONFLICT);
     // Nhật ký nền tảng cho lập / huỷ / đánh dấu đã thu hoá đơn (BE-10).
@@ -1799,13 +1684,12 @@ public class OrganizationService {
       } else {
         dropTenantDatabase(code, Objects.toString(tenant.get("db_name"), "tenant_" + code));
       }
-      jdbc.update("update public.tenants set db_host=null,db_port=null,db_name=null,db_user=null,"
-          + "db_password_encrypted=null,updated_at=now() where id=?", id);
+      masterQuery.nativeUpdate(MasterQueryText.Q_1716, id);
       platformAudit(actor, "DATA_DELETE", id, id, Map.of("kind", "database", "database", "tenant_" + code));
       return Map.of("tenantId", id, "database", "tenant_" + code, "deleted", true);
     }
     String schema = "tenant_" + code;
-    jdbc.execute("drop schema if exists " + quoteIdentifier(schema) + " cascade");
+    infrastructure.dropSchema(code);
     platformAudit(actor, "DATA_DELETE", id, id, Map.of("kind", "schema", "schema", schema));
     return Map.of("tenantId", id, "schema", schema, "deleted", true);
   }
@@ -1820,11 +1704,8 @@ public class OrganizationService {
     try {
       if (databasePerTenant) TenantContext.set(code);
       for (String table :
-          jdbc.queryForList(
-              "select table_name from information_schema.tables where table_schema=? and"
-                  + " table_type='BASE TABLE' and table_name <> 'flyway_schema_history' order by table_name",
-              String.class, schema))
-        snapshot.put(table, jdbc.queryForList(
+          masterQuery.nativeScalars(MasterQueryText.Q_1731, String.class, schema))
+        snapshot.put(table, masterQuery.nativeRows(
             "select * from " + quoteIdentifier(schema) + "." + quoteIdentifier(table)));
     } finally {
       restoreTenantContext(previous);
@@ -1845,19 +1726,7 @@ public class OrganizationService {
       String filename = "tenant-" + tenantId + "-" + UUID.randomUUID() + ".zip";
       String checksum = sha256Hex(content);
       Long id =
-          jdbc.queryForObject(
-              "insert into"
-                  + " public.tenant_backups(tenant_id,status,backup_type,file_key,file_name,file_size_bytes,checksum_sha256,file_content,completed_at,created_by_admin_id,schema_version)"
-                  + " values(?,'SUCCESS','FULL',?,?,?,?,?,now(),?,?) returning id",
-              Long.class,
-              tenantId,
-              filename,
-              filename,
-              (long) content.length,
-              checksum,
-              content,
-              actor,
-              schemaVersion);
+          masterQuery.nativeScalar(MasterQueryText.Q_1789, Long.class, tenantId, filename, filename, (long) content.length, checksum, content, actor, schemaVersion);
       platformAudit(actor, "BACKUP", id, tenantId, Map.of("fileName", filename, "fileSizeBytes", content.length));
       // Kiểu `BackupRow` của FE (BE-06): camelCase, có startedAt và createdBy.
       Map<String, Object> result = new LinkedHashMap<>();
@@ -1870,11 +1739,7 @@ public class OrganizationService {
       result.put("startedAt", java.time.Instant.now().toString());
       Map<String, Object> createdBy = new LinkedHashMap<>();
       createdBy.put("id", actor);
-      createdBy.put("fullName", Objects.toString(
-          jdbc.query(
-              "select full_name from public.system_admins where id=?",
-              (rs) -> rs.next() ? rs.getString(1) : null,
-              actor), "System Admin"));
+      createdBy.put("fullName", Objects.toString(orgMaster.systemAdminFullName(actor), "System Admin"));
       result.put("createdBy", createdBy);
       return result;
     } catch (Exception ex) {
@@ -1884,14 +1749,10 @@ public class OrganizationService {
 
   public byte[] backupFile(long actor, long backupId) {
     requireSystemAdmin(actor);
-    List<byte[]> files =
-        jdbc.query(
-            "select file_content from public.tenant_backups where id=? and status='SUCCESS'",
-            (rs, i) -> rs.getBytes(1),
-            backupId);
-    if (files.isEmpty() || files.getFirst() == null)
+    byte[] content = orgMaster.backupFile(backupId);
+    if (content == null)
       throw error("MSG-56", "Tệp sao lưu không còn tồn tại", HttpStatus.UNPROCESSABLE_ENTITY);
-    return files.getFirst();
+    return content;
   }
 
   @Transactional
@@ -1910,15 +1771,7 @@ public class OrganizationService {
         throw error("MSG-54", "Tệp sao lưu không chứa dữ liệu tenant hợp lệ", HttpStatus.BAD_REQUEST);
       String checksum = sha256Hex(bytes);
       UUID id = UUID.randomUUID();
-      jdbc.update(
-          "insert into"
-              + " public.restore_uploads(id,tenant_id,file_content,tenant_code,checksum_sha256,expires_at)"
-              + " values(?,?,?,?,?,now()+interval '30 minutes')",
-          id,
-          tenantId,
-          bytes,
-          source,
-          checksum);
+      masterQuery.nativeUpdate(MasterQueryText.Q_1814, id, tenantId, bytes, source, checksum);
       return Map.of(
           "uploadId",
           id.toString(),
@@ -1947,18 +1800,11 @@ public class OrganizationService {
       throw error(
           "MSG-58", "Cần xác nhận tenantCode và acknowledgeBackedUp", HttpStatus.BAD_REQUEST);
     backup(actor, tenantId);
-    jdbc.update(
-        "update public.tenant_backups set backup_type='PRE_RESTORE' where id=(select max(id) from"
-            + " public.tenant_backups where tenant_id=?)",
-        tenantId);
+    masterQuery.nativeUpdate(MasterQueryText.Q_1843, tenantId);
     Map<String, Object> upload;
     try {
       upload =
-          jdbc.queryForMap(
-              "select file_content,checksum_sha256 from public.restore_uploads where id=?::uuid and"
-                  + " tenant_id=? and expires_at>now()",
-              uploadId,
-              tenantId);
+          masterQuery.nativeRow(MasterQueryText.Q_1881, uploadId, tenantId);
     } catch (Exception ex) {
       throw error(
           "MSG-55", "Tệp phục hồi không tồn tại hoặc đã hết hạn", HttpStatus.UNPROCESSABLE_ENTITY);
@@ -1970,7 +1816,7 @@ public class OrganizationService {
         expected.getBytes(StandardCharsets.UTF_8)))
       throw error("MSG-55", "Checksum tệp phục hồi không khớp", HttpStatus.UNPROCESSABLE_ENTITY);
     applySnapshot(tenantId, content);
-    jdbc.update("delete from public.restore_uploads where id=?::uuid", uploadId);
+    masterQuery.nativeUpdate(MasterQueryText.Q_1859, uploadId);
     platformAudit(actor, "RESTORE", tenantId, tenantId, Map.of("source", "UPLOAD"));
     return Map.of("tenantId", tenantId, "status", "RESTORED");
   }
@@ -1989,11 +1835,7 @@ public class OrganizationService {
     Map<String, Object> backup;
     try {
       backup =
-          jdbc.queryForMap(
-              "select file_content,tenant_id from public.tenant_backups where id=? and"
-                  + " tenant_id=? and status='SUCCESS'",
-              backupId,
-              tenantId);
+          masterQuery.nativeRow(MasterQueryText.Q_1912, backupId, tenantId);
     } catch (Exception ex) {
       throw error(
           "MSG-55", "Bản sao lưu không tồn tại hoặc chưa hoàn tất", HttpStatus.UNPROCESSABLE_ENTITY);
@@ -2002,10 +1844,7 @@ public class OrganizationService {
     if (content == null || content.length == 0)
       throw error("MSG-56", "Nội dung bản sao lưu không còn", HttpStatus.UNPROCESSABLE_ENTITY);
     backup(actor, tenantId);
-    jdbc.update(
-        "update public.tenant_backups set backup_type='PRE_RESTORE' where id=(select max(id) from"
-            + " public.tenant_backups where tenant_id=?)",
-        tenantId);
+    masterQuery.nativeUpdate(MasterQueryText.Q_1887, tenantId);
     applySnapshot(tenantId, content);
     platformAudit(actor, "RESTORE", backupId, tenantId, Map.of("source", "BACKUP", "backupId", backupId));
     return Map.of("tenantId", tenantId, "status", "RESTORED");
@@ -2026,8 +1865,7 @@ public class OrganizationService {
       }
       String code =
           Objects.toString(
-              jdbc.queryForObject(
-                  "select code from public.tenants where id=?", String.class, tenantId));
+              masterQuery.nativeScalar(MasterQueryText.Q_1958, String.class, tenantId));
       String schema = databasePerTenant ? "public" : "tenant_" + code;
       String previous = TenantContext.current();
       try {
@@ -2035,11 +1873,7 @@ public class OrganizationService {
         requiresNew.executeWithoutResult(
             status -> {
               List<String> tables =
-                  jdbc.queryForList(
-                      "select table_name from information_schema.tables where table_schema=? "
-                          + "and table_type='BASE TABLE' and table_name <> 'flyway_schema_history'",
-                      String.class,
-                      schema);
+                  masterQuery.nativeScalars(MasterQueryText.Q_1908, String.class, schema);
               Set<String> existingTables = new HashSet<>(tables);
               for (Object table : data.keySet())
                 if (!existingTables.contains(table))
@@ -2047,13 +1881,7 @@ public class OrganizationService {
                       "MSG-55",
                       "Bản sao lưu chứa bảng không tồn tại trong tenant",
                       HttpStatus.UNPROCESSABLE_ENTITY);
-              for (String table : tables)
-                jdbc.execute(
-                    "truncate table "
-                        + quoteIdentifier(schema)
-                        + "."
-                        + quoteIdentifier(table)
-                        + " cascade");
+              infrastructure.truncateTables(schema, tables);
               if (data != null)
                 for (Map.Entry<?, ?> entry : data.entrySet())
                   if (entry.getValue() instanceof Collection<?> rows)
@@ -2073,7 +1901,7 @@ public class OrganizationService {
                                 + ") values ("
                                 + String.join(",", Collections.nCopies(columns.size(), "?"))
                                 + ")";
-                        jdbc.update(sql, columns.stream().map(row::get).toArray());
+                        masterQuery.nativeUpdate(sql, columns.stream().map(row::get).toArray());
                       }
             });
       } finally {
@@ -2086,7 +1914,7 @@ public class OrganizationService {
     }
   }
 
-  public Map<String, Object> usages(long actor, int page, int size, Map<String, String> filters) {
+  public PageResult<Map<String, Object>> usages(long actor, int page, int size, Map<String, String> filters) {
     requireSystemAdmin(actor);
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
@@ -2096,20 +1924,11 @@ public class OrganizationService {
     catch (Exception ex) { throw error("MSG-58", "month phải có định dạng yyyy-MM", HttpStatus.BAD_REQUEST); }
     List<Map<String, Object>> rows = new ArrayList<>();
     for (Map<String, Object> t :
-        jdbc.queryForList(
-            "select id,code,display_name from public.tenants where status<>'DELETED' "
-                + "and (?::text is null or code ilike ? or display_name ilike ?) order by code",
-            q == null || q.isBlank() ? null : "%" + q + "%",
-            q == null || q.isBlank() ? null : "%" + q + "%",
-            q == null || q.isBlank() ? null : "%" + q + "%")) {
+        masterQuery.nativeRows(MasterQueryText.Q_2121, q == null || q.isBlank() ? null : "%" + q + "%", q == null || q.isBlank() ? null : "%" + q + "%", q == null || q.isBlank() ? null : "%" + q + "%")) {
       Map<String, Object> u = tenantUsage(actor, ((Number) t.get("id")).longValue());
-      Map<String, Object> packageRow = jdbc.queryForMap(
-          "select p.* from public.tenants x join public.service_packages p on p.id=x.package_id where x.id=?",
-          ((Number)t.get("id")).longValue());
+      Map<String, Object> packageRow = masterQuery.nativeRow(MasterQueryText.Q_2016, ((Number)t.get("id")).longValue());
       YearMonth usageMonth = month == null ? YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh")) : YearMonth.parse(month);
-      List<Map<String, Object>> monthlyUsage = jdbc.queryForList(
-          "select ai_call_count,knowledge_chunk_count from public.tenant_usages where tenant_id=? and usage_month=?",
-          ((Number)t.get("id")).longValue(), usageMonth.atDay(1));
+      List<Map<String, Object>> monthlyUsage = masterQuery.nativeRows(MasterQueryText.Q_2127, ((Number)t.get("id")).longValue(), usageMonth.atDay(1));
       long aiCalls = monthlyUsage.isEmpty() ? 0L : ((Number)monthlyUsage.getFirst().get("ai_call_count")).longValue();
       long knowledgeChunks = monthlyUsage.isEmpty() ? 0L : ((Number)monthlyUsage.getFirst().get("knowledge_chunk_count")).longValue();
       Map<String, Object> counts = new LinkedHashMap<>();
@@ -2150,7 +1969,7 @@ public class OrganizationService {
     long near = rows.stream().filter(r -> ((Number)r.get("maxPercent")).doubleValue() >= 90 && ((Number)r.get("maxPercent")).doubleValue() <= 100).count();
     int start = Math.min(page * size, rows.size());
     int end = Math.min(start + size, rows.size());
-    return Map.of("data", rows.subList(start, end), "meta", PageMeta.builder().page(page).size(size).totalElements(rows.size()).totalPages((int)Math.ceil(rows.size()/(double)size)).summary(Map.of("exceededCount",exceeded,"nearCount",near,"periodHasData",!rows.isEmpty())).build());
+    return PageResult.of(rows.subList(start, end), PageMeta.builder().page(page).size(size).totalElements(rows.size()).totalPages((int)Math.ceil(rows.size()/(double)size)).summary(Map.of("exceededCount",exceeded,"nearCount",near,"periodHasData",!rows.isEmpty())).build());
   }
 
   private String toSnakeCase(String camelCase) {
@@ -2160,16 +1979,12 @@ public class OrganizationService {
   public Map<String, Object> schemaVersions(long actor) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> rows = new ArrayList<>();
-    for (Map<String, Object> t : jdbc.queryForList("select id,code,display_name,status from public.tenants order by id")) {
+    for (Map<String, Object> t : masterQuery.nativeRows(MasterQueryText.Q_2178)) {
       long tenantId = ((Number) t.get("id")).longValue();
       String code = Objects.toString(t.get("code"));
       String version = tenantSchemaVersion("tenant_" + code);
-      if (version != null) jdbc.update("update public.tenants set schema_version=? where id=? and schema_version is distinct from ?", version, tenantId, version);
-      List<Map<String, Object>> lastRuns = jdbc.queryForList(
-          "select id,run_code as \"runCode\",tenant_id as \"tenantId\",from_version as \"fromVersion\","
-              + "target_version as \"targetVersion\",to_version as \"toVersion\",status,failed_script as \"failedScript\","
-              + "error_message as \"errorMessage\",started_at as \"startedAt\",finished_at as \"finishedAt\",duration_ms as \"durationMs\" "
-              + "from public.tenant_schema_upgrades where tenant_id=? order by started_at desc,id desc limit 1", tenantId);
+      if (version != null) masterQuery.nativeUpdate(MasterQueryText.Q_2036, version, tenantId, version);
+      List<Map<String, Object>> lastRuns = masterQuery.nativeRows(MasterQueryText.Q_2183, tenantId);
       Map<String, Object> row = new LinkedHashMap<>();
       row.put("tenantId", t.get("id")); row.put("tenantCode", t.get("code"));
       row.put("tenantName", t.get("display_name"));       row.put(
@@ -2194,12 +2009,11 @@ public class OrganizationService {
     }
     String runCode = UUID.randomUUID().toString();
     for (Long tenantId : tenantIds) {
-      List<Map<String, Object>> tenants = jdbc.queryForList("select id,code from public.tenants where id=?", tenantId);
+      List<Map<String, Object>> tenants = masterQuery.nativeRows(MasterQueryText.Q_2208, tenantId);
       if (tenants.isEmpty()) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
       String code = Objects.toString(tenants.getFirst().get("code"));
       String fromVersion = tenantSchemaVersion("tenant_" + code);
-      jdbc.update("insert into public.tenant_schema_upgrades(run_code,tenant_id,from_version,target_version,status,triggered_by_admin_id) "
-              + "values(?::uuid,?,?,?,'RUNNING',?)", runCode, tenantId, fromVersion, LATEST_TENANT_SCHEMA_VERSION, actor);
+      masterQuery.nativeUpdate(MasterQueryText.Q_2066, runCode, tenantId, fromVersion, LATEST_TENANT_SCHEMA_VERSION, actor);
     }
     TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
       @Override public void afterCommit() { schemaUpgradeWorker.run(runCode, actor); }
@@ -2207,7 +2021,7 @@ public class OrganizationService {
     return Map.of("runCode", runCode);
   }
 
-  public Map<String, Object> schemaUpgradeResults(long actor, int page, int size, Map<String, String> filters) {
+  public PageResult<Map<String, Object>> schemaUpgradeResults(long actor, int page, int size, Map<String, String> filters) {
     requireSystemAdmin(actor);
     if (page < 0 || size < 1 || size > 200)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
@@ -2220,29 +2034,22 @@ public class OrganizationService {
     } catch (Exception ex) { throw error("MSG-58", "Bộ lọc nâng cấp cấu trúc không hợp lệ", HttpStatus.BAD_REQUEST); }
     String where = " where (?::uuid is null or run_code=?::uuid) and (?::bigint is null or tenant_id=?::bigint) and (?::text is null or status=?)";
     Object[] args = {runCode, runCode, tenantId, tenantId, status, status};
-    List<Map<String, Object>> rows = jdbc.queryForList(
+    List<Map<String, Object>> rows = masterQuery.nativeRows(
         "select id,run_code as \"runCode\",tenant_id as \"tenantId\",from_version as \"fromVersion\","
             + "target_version as \"targetVersion\",to_version as \"toVersion\",status,failed_script as \"failedScript\","
             + "error_message as \"errorMessage\",started_at as \"startedAt\",finished_at as \"finishedAt\",duration_ms as \"durationMs\" "
             + "from public.tenant_schema_upgrades" + where + " order by id limit ? offset ?", append(args, size, page * size));
-    Long total = jdbc.queryForObject("select count(*) from public.tenant_schema_upgrades" + where, Long.class, args);
+    Long total = masterQuery.nativeScalar("select count(*) from public.tenant_schema_upgrades" + where, Long.class, args);
     long count = total == null ? 0 : total;
-    return Map.of("data", rows, "meta", PageMeta.builder().page(page).size(size).totalElements(count)
+    return PageResult.of(rows, PageMeta.builder().page(page).size(size).totalElements(count)
         .totalPages((int) Math.ceil(count / (double) size)).sort("id,asc").build());
   }
 
-  public Map<String, Object> backups(long actor, long tenantId, int page, int size) {
+  public PageResult<Map<String, Object>> backups(long actor, long tenantId, int page, int size) {
     tenantDetail(actor, tenantId);
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
-    List<Map<String, Object>> rows = jdbc.queryForList(
-        "select b.id,b.backup_type as \"backupType\",b.status,b.file_name as \"fileName\","
-            + "b.file_size_bytes as \"fileSizeBytes\",b.schema_version as \"schemaVersion\","
-            + "b.created_at as \"startedAt\",b.created_by_admin_id as \"createdById\","
-            + "a.full_name as \"createdByName\" from public.tenant_backups b "
-            + "left join public.system_admins a on a.id=b.created_by_admin_id "
-            + "where b.tenant_id=? order by b.created_at desc,b.id desc limit ? offset ?",
-        tenantId, size, page * size);
+    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_2249, tenantId, size, page * size);
     rows.forEach(row -> {
       Object createdById = row.remove("createdById");
       Object createdByName = row.remove("createdByName");
@@ -2254,44 +2061,32 @@ public class OrganizationService {
       }
       row.put("createdBy", createdBy);
     });
-    Long total = jdbc.queryForObject(
-        "select count(*) from public.tenant_backups where tenant_id=?", Long.class, tenantId);
+    Long total = masterQuery.nativeScalar(MasterQueryText.Q_2167, Long.class, tenantId);
     long count = total == null ? 0 : total;
-    return Map.of(
-        "data", rows,
-        "meta", PageMeta.builder().page(page).size(size).totalElements(count)
+    return PageResult.of(
+        rows,
+        PageMeta.builder().page(page).size(size).totalElements(count)
             .totalPages((int) Math.ceil(count / (double) size)).build());
   }
 
   public List<Map<String, Object>> platformNotifications(long actor, int days) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> alerts = new ArrayList<>();
-    for (Map<String, Object> row : jdbc.queryForList(
-        "select pt.invoice_id,i.invoice_number,coalesce(pt.pay_date,pt.created_at) occurred_at"
-            + " from public.payment_transactions pt join public.invoices i on i.id=pt.invoice_id"
-            + " where pt.status='SUSPICIOUS' and coalesce(pt.pay_date,pt.created_at)>=now()-(? * interval '1 day')",
-        days)) {
+    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2273, days)) {
       alerts.add(platformAlert(
           "PAYMENT_SUSPICIOUS",
           "Giao dịch thanh toán nghi vấn: " + row.get("invoice_number"),
           row.get("occurred_at"),
           "/invoices/" + row.get("invoice_id")));
     }
-    for (Map<String, Object> row : jdbc.queryForList(
-        "select id,created_at from public.platform_audit_logs where action='SECURITY_ALERT'"
-            + " and created_at>=now()-(? * interval '1 day')",
-        days)) {
+    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2280, days)) {
       alerts.add(platformAlert(
           "SECURITY_ALERT",
           "Cảnh báo bảo mật #" + row.get("id"),
           row.get("created_at"),
           "/audit-logs"));
     }
-    for (Map<String, Object> row : jdbc.queryForList(
-        "select b.tenant_id,t.code,b.created_at from public.tenant_backups b"
-            + " join public.tenants t on t.id=b.tenant_id where b.status='FAILED'"
-            + " and b.created_at>=now()-(? * interval '1 day')",
-        days)) {
+    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2287, days)) {
       alerts.add(platformAlert(
           "BACKUP_FAILED",
           "Sao lưu thất bại: " + row.get("code"),
@@ -2316,23 +2111,18 @@ public class OrganizationService {
     requireTenantAdmin(actor);
     if (page < 0 || size < 1 || size > 100) throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String code = TenantContext.current();
-    Long id = masterJdbc.queryForObject("select id from public.tenants where code=?", Long.class, code);
-    List<Map<String, Object>> rows = masterJdbc.queryForList(
-        "select s.id,row_number() over(order by s.created_at,s.id) as no,p.package_name as \"packageName\",s.start_date as \"startDate\",s.end_date as \"endDate\",s.price,s.status from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=? order by s.created_at desc,s.id desc limit ? offset ?",
-        id, size, page * size);
-    Long total = masterJdbc.queryForObject("select count(*) from public.tenant_subscriptions where tenant_id=?", Long.class, id);
+    Long id = masterQuery.nativeScalar(MasterQueryText.Q_2217, Long.class, code);
+    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_2313, id, size, page * size);
+    Long total = masterQuery.nativeScalar(MasterQueryText.Q_2219, Long.class, id);
     return Map.of("items", rows, "total", total == null ? 0 : total, "overview", tenantBillingOverview(id));
   }
 
   private Map<String, Object> tenantBillingOverview(long tenantId) {
-    List<Map<String, Object>> rows = masterJdbc.queryForList(
-        "select p.package_name as \"packageName\",s.end_date as \"expireDate\" from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id where s.tenant_id=? and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date) order by s.start_date desc,s.id desc limit 1",
-        tenantId);
-    if (rows.isEmpty()) rows = masterJdbc.queryForList(
-        "select p.package_name as \"packageName\",null::date as \"expireDate\" from public.tenants t left join public.service_packages p on p.id=t.package_id where t.id=?", tenantId);
+    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_2319, tenantId);
+    if (rows.isEmpty()) rows = masterQuery.nativeRows(MasterQueryText.Q_2320, tenantId);
     Map<String, Object> result = new LinkedHashMap<>(rows.getFirst());
     result.put("expireDate", apiDate(result.get("expireDate")));
-    result.put("unpaidCount", masterJdbc.queryForObject("select count(*) from public.invoices where tenant_id=? and status in ('PENDING','PROCESSING','FAILED')", Long.class, tenantId));
+    result.put("unpaidCount", masterQuery.nativeScalar(MasterQueryText.Q_2228, Long.class, tenantId));
     return result;
   }
 
@@ -2340,11 +2130,11 @@ public class OrganizationService {
     requireTenantAdmin(actor);
     if (page < 0 || size < 1 || size > 100) throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String code = TenantContext.current();
-    Long id = masterJdbc.queryForObject("select id from public.tenants where code=?", Long.class, code);
+    Long id = masterQuery.nativeScalar(MasterQueryText.Q_2236, Long.class, code);
     List<String> statuses = status == null || status.isBlank() ? List.of() : Arrays.stream(status.split(",")).filter(s -> !s.isBlank()).toList();
     String statusClause = statuses.isEmpty() ? "" : " and i.status in (" + String.join(",", Collections.nCopies(statuses.size(), "?")) + ")";
     List<Object> args = new ArrayList<>(); args.add(id); args.addAll(statuses); args.add(size); args.add(page * size);
-    List<Map<String, Object>> rows = masterJdbc.queryForList(
+    List<Map<String, Object>> rows = masterQuery.nativeRows(
         "select i.id,i.invoice_number as \"invoiceNo\",i.amount,i.created_at::date as \"issueDate\",i.due_date as \"dueDate\",i.status,i.paid_at as \"paidAt\",s.id as \"subscriptionId\",s.start_date as \"startDate\",s.end_date as \"endDate\",p.package_name as \"packageName\" from public.invoices i left join public.tenant_subscriptions s on s.id=i.subscription_id left join public.service_packages p on p.id=s.package_id where i.tenant_id=?" + statusClause + " order by i.created_at desc,i.id desc limit ? offset ?", args.toArray());
     rows.forEach(r -> {
       r.put("issueDate", apiDate(r.get("issueDate"))); r.put("dueDate", apiDate(r.get("dueDate")));
@@ -2354,7 +2144,7 @@ public class OrganizationService {
       r.put("period", period);
     });
     List<Object> countArgs = new ArrayList<>(); countArgs.add(id); countArgs.addAll(statuses);
-    Long total = masterJdbc.queryForObject("select count(*) from public.invoices i where i.tenant_id=?" + statusClause, Long.class, countArgs.toArray());
+    Long total = masterQuery.nativeScalar("select count(*) from public.invoices i where i.tenant_id=?" + statusClause, Long.class, countArgs.toArray());
     return Map.of("items", rows, "total", total == null ? 0 : total);
   }
 
@@ -2362,21 +2152,16 @@ public class OrganizationService {
     if (TenantContext.current() == null)
       throw error("MSG-16", "Yêu cầu phiên tenant", HttpStatus.UNAUTHORIZED);
     List<Map<String, Object>> rows =
-        masterJdbc.queryForList(
-            "select i.* from public.invoices i join public.tenants t on t.id=i.tenant_id where"
-                + " i.invoice_number=? and t.code=?",
-            number,
-            TenantContext.current());
+        masterQuery.nativeRows(MasterQueryText.Q_2353, number, TenantContext.current());
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
     return rows.getFirst();
   }
 
   /** BE-81: the signed frontend payment page, also embedded in the invoice email. */
   public String paymentLink(long actor, long invoiceId) {
-    List<String> numbers = masterJdbc.query(
-        "select invoice_number from public.invoices where id=?", (rs, n) -> rs.getString(1), invoiceId);
-    if (numbers.isEmpty()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
-    return signedPaymentPageUrl(numbers.getFirst());
+    String number = orgMaster.invoiceNumber(invoiceId);
+    if (number == null) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
+    return signedPaymentPageUrl(number);
   }
 
   private String signedPaymentPageUrl(String invoiceNo) {
@@ -2438,38 +2223,17 @@ public class OrganizationService {
             + query
             + "&vnp_SecureHash="
             + hmac(query);
-    masterJdbc.update(
-        "insert into public.payment_transactions(invoice_id,txn_ref,amount,bank_code,status)"
-            + " values(?,?,?,?,'INITIATED')",
-        invoice.get("id"),
-        reference,
-        invoice.get("amount"),
-        bankCode.isBlank() ? null : bankCode);
-    masterJdbc.update(
-        "update public.invoices set status='PROCESSING',updated_at=now() where id=?",
-        invoice.get("id"));
+    masterQuery.nativeUpdate(MasterQueryText.Q_2277, invoice.get("id"), reference, invoice.get("amount"), bankCode.isBlank() ? null : bankCode);
+    masterQuery.nativeUpdate(MasterQueryText.Q_2278, invoice.get("id"));
     return Map.of("paymentUrl", url, "txnRef", reference, "expiresInSeconds", 900);
   }
 
   public Map<String, Object> publicInvoice(String number) {
-    return masterJdbc.query(
-        "select i.id,i.invoice_number,i.amount,i.currency,i.status,i.due_date,i.paid_at,t.code"
-            + " tenant_code from public.invoices i join public.tenants t on t.id=i.tenant_id where"
-            + " i.invoice_number=?",
-        rs -> {
-          if (!rs.next()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
-          Map<String, Object> row = new LinkedHashMap<>();
-          row.put("id", rs.getLong("id"));
-          row.put("invoiceNo", rs.getString("invoice_number"));
-          row.put("amount", rs.getBigDecimal("amount"));
-          row.put("currency", rs.getString("currency"));
-          row.put("status", rs.getString("status"));
-          row.put("dueDate", rs.getObject("due_date"));
-          row.put("paidAt", rs.getObject("paid_at"));
-          row.put("tenantCode", rs.getString("tenant_code"));
-          return row;
-        });
+    Map<String, Object> row = orgMaster.publicInvoice(number);
+    if (row == null) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
+    return row;
   }
+
 
   /**
    * BE-81: bad/missing signature is indistinguishable from a missing invoice (404); an expired
@@ -2494,43 +2258,15 @@ public class OrganizationService {
 
   /** Flat invoice shape for the public payment page (EP-03-53). */
   private Map<String, Object> publicInvoiceApi(String number) {
-    return masterJdbc.query(
-        "select i.id,i.invoice_number,i.amount,i.status,i.created_at,i.due_date,i.paid_at,"
-            + " t.display_name tenant_name,p.package_name,p.duration_months,"
-            + " s.start_date,s.end_date"
-            + " from public.invoices i join public.tenants t on t.id=i.tenant_id"
-            + " left join public.tenant_subscriptions s on s.id=i.subscription_id"
-            + " left join public.service_packages p on p.id=s.package_id"
-            + " where i.invoice_number=?",
-        rs -> {
-          if (!rs.next()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
-          long invoiceId = rs.getLong("id");
-          String status = rs.getString("status");
-          List<java.sql.Timestamp> attempts = masterJdbc.query(
-              "select created_at from public.payment_transactions where invoice_id=?"
-                  + " order by created_at desc,id desc limit 1",
-              (row, n) -> row.getTimestamp(1), invoiceId);
-          boolean timedOut = attempts.isEmpty() || attempts.getFirst() == null
-              || attempts.getFirst().toInstant().isBefore(java.time.Instant.now().minusSeconds(900));
-          boolean payable = "PENDING".equals(status) || "FAILED".equals(status)
-              || ("PROCESSING".equals(status) && timedOut);
-          Map<String, Object> result = new LinkedHashMap<>();
-          result.put("invoiceNo", rs.getString("invoice_number"));
-          result.put("tenantName", rs.getString("tenant_name"));
-          result.put("packageName", Objects.toString(rs.getString("package_name"), ""));
-          int duration = rs.getInt("duration_months");
-          result.put("durationMonths", rs.wasNull() ? 0 : duration);
-          result.put("periodStart", apiDate(rs.getDate("start_date")));
-          result.put("periodEnd", apiDate(rs.getDate("end_date")));
-          result.put("issueDate", apiDate(rs.getTimestamp("created_at")));
-          result.put("dueDate", apiDate(rs.getDate("due_date")));
-          result.put("amount", rs.getBigDecimal("amount"));
-          result.put("status", status);
-          result.put("payable", payable);
-          result.put("paidAt", rs.getTimestamp("paid_at"));
-          return result;
-        });
+    Map<String, Object> result = orgMaster.publicInvoiceApi(number);
+    if (result == null) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
+    result.put("periodStart", apiDate(result.get("periodStart")));
+    result.put("periodEnd", apiDate(result.get("periodEnd")));
+    result.put("issueDate", apiDate(result.get("issueDate")));
+    result.put("dueDate", apiDate(result.get("dueDate")));
+    return result;
   }
+
 
   @Transactional
   public Map<String, Object> processPaymentIpn(Map<String, String> params) {
@@ -2542,10 +2278,7 @@ public class OrganizationService {
             provided.getBytes(StandardCharsets.UTF_8)))
       return Map.of("RspCode", "97", "Message", "Invalid signature");
     List<Map<String, Object>> rows =
-        masterJdbc.queryForList(
-            "select pt.id,pt.invoice_id,pt.amount,pt.status from public.payment_transactions pt"
-                + " where pt.txn_ref=?",
-            reference);
+        masterQuery.nativeRows(MasterQueryText.Q_2529, reference);
     if (rows.isEmpty()) return Map.of("RspCode", "01", "Message", "Order not found");
     Map<String, Object> transaction = rows.getFirst();
     if (Set.of("SUCCESS", "FAILED", "SUSPICIOUS").contains(transaction.get("status")))
@@ -2558,30 +2291,12 @@ public class OrganizationService {
       return Map.of("RspCode", "04", "Message", "Invalid amount");
     }
     if (received.compareTo((java.math.BigDecimal) transaction.get("amount")) != 0) {
-      masterJdbc.update(
-          "update public.payment_transactions set"
-              + " status='SUSPICIOUS',response_code=?,raw_response=?,updated_at=now() where id=?",
-          params.get("vnp_ResponseCode"),
-          writeFeatures(params),
-          transaction.get("id"));
+      masterQuery.nativeUpdate(MasterQueryText.Q_2386, params.get("vnp_ResponseCode"), writeFeatures(params), transaction.get("id"));
       return Map.of("RspCode", "04", "Message", "Invalid amount");
     }
     boolean success = "00".equals(params.get("vnp_ResponseCode"));
-    masterJdbc.update(
-        "update public.payment_transactions set"
-            + " gateway_txn_no=?,response_code=?,status=?,raw_response=?,pay_date=now(),updated_at=now()"
-            + " where id=?",
-        params.get("vnp_TransactionNo"),
-        params.get("vnp_ResponseCode"),
-        success ? "SUCCESS" : "FAILED",
-        writeFeatures(params),
-        transaction.get("id"));
-    masterJdbc.update(
-        "update public.invoices set status=?,paid_at=case when ? then coalesce(paid_at,now()) else"
-            + " paid_at end,updated_at=now() where id=?",
-        success ? "PAID" : "FAILED",
-        success,
-        transaction.get("invoice_id"));
+    masterQuery.nativeUpdate(MasterQueryText.Q_2390, params.get("vnp_TransactionNo"), params.get("vnp_ResponseCode"), success ? "SUCCESS" : "FAILED", writeFeatures(params), transaction.get("id"));
+    masterQuery.nativeUpdate(MasterQueryText.Q_2391, success ? "PAID" : "FAILED", success, transaction.get("invoice_id"));
     return Map.of("RspCode", "00", "Message", "Confirm Success");
   }
 
@@ -2609,10 +2324,7 @@ public class OrganizationService {
     if (reference == null || !validIpnSignature(params))
       throw error("MSG-32", "Không tìm thấy giao dịch", HttpStatus.NOT_FOUND);
     List<Map<String, Object>> rows =
-        masterJdbc.queryForList(
-            "select pt.status,pt.response_code,i.invoice_number from public.payment_transactions pt"
-                + " join public.invoices i on i.id=pt.invoice_id where pt.txn_ref=?",
-            reference);
+        masterQuery.nativeRows(MasterQueryText.Q_2593, reference);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy giao dịch", HttpStatus.NOT_FOUND);
     Map<String, Object> row = rows.getFirst();
     String status = Objects.toString(row.get("status"));
@@ -2711,11 +2423,10 @@ public class OrganizationService {
   /** BE-84: a real XLSX template with the current department/role catalogues as reference rows. */
   public byte[] importTemplate(long actor) {
     requireTenantAdmin(actor);
-    List<String> departments = jdbc.query(
-        "select code from departments where code is not null order by code limit 200",
-        (rs, n) -> rs.getString(1));
-    List<String> roles = jdbc.query(
-        "select role_code from roles order by role_code limit 200", (rs, n) -> rs.getString(1));
+    List<String> departments = tenantQuery.scalarsPaged(
+        "select d.code from Department d where d.code is not null order by d.code", String.class, 200, 0);
+    List<String> roles = tenantQuery.scalarsPaged(
+        "select r.roleCode from Role r order by r.roleCode", String.class, 200, 0);
     List<List<?>> sheet = new ArrayList<>();
     sheet.add(List.of("username", "fullName", "email", "phone", "departmentCode", "roleCodes"));
     sheet.add(List.of("nguyenvana", "Nguyễn Văn A", "nguyenvana@example.com", "0900000000",
@@ -2751,12 +2462,7 @@ public class OrganizationService {
         errors.add(Map.of("column", "username", "message", "Tên đăng nhập bị trùng trong tệp."));
       if (!fullName.matches("^.{3,100}$"))
         errors.add(Map.of("column", "fullName", "message", "Họ tên phải dài 3–100 ký tự."));
-      Boolean exists =
-          jdbc.queryForObject(
-              "select exists(select 1 from users where lower(username)=lower(?))",
-              Boolean.class,
-              username);
-      if (Boolean.TRUE.equals(exists))
+      if (userRepository.existsByUsernameIgnoreCase(username))
         errors.add(Map.of("column", "username", "message", "Tên đăng nhập đã tồn tại."));
       String email = Objects.toString(row.get("email"), "").trim();
       if (!email.isBlank() && !email.matches("^[^@\\s]{1,64}@[^@\\s]{1,255}$"))
@@ -2814,18 +2520,7 @@ public class OrganizationService {
       createUser(row);
       created++;
     }
-    jdbc.update(
-        "insert into"
-            + " public.bulk_import_jobs(id,tenant_code,file_name,total_rows,created_rows,skipped_rows,status,error_details,created_by)"
-            + " values(?::uuid,?,?,?,?,?,'COMPLETED',?::jsonb,?)",
-        job,
-        tenant,
-        Objects.toString(body.getOrDefault("fileName", "import.json"), "import.json"),
-        rows.size(),
-        created,
-        skipped,
-        writeFeatures(failures),
-        actor);
+    masterQuery.nativeUpdate(MasterQueryText.Q_2615, job, tenant, Objects.toString(body.getOrDefault("fileName", "import.json"), "import.json"), rows.size(), created, skipped, writeFeatures(failures), actor);
     audit(
         actor,
         "USER_IMPORT",
@@ -2842,20 +2537,10 @@ public class OrganizationService {
 
   private Map<String, Object> importQuota() {
     String tenant = TenantContext.current();
-    Long current =
-        jdbc.queryForObject("select count(*) from users where status='ACTIVE'", Long.class);
+    long current = tenantQuery.count("select count(u) from User u where u.status='ACTIVE'");
     Integer limit =
-        masterJdbc.queryForObject(
-            "select p.max_users from public.tenants t left join lateral"
-                + " (select s.package_id from public.tenant_subscriptions s where s.tenant_id=t.id"
-                + " and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date"
-                + " and (s.end_date is null or s.end_date>=current_date)"
-                + " order by s.start_date desc,s.id desc limit 1) active_subscription on true"
-                + " join public.service_packages p on p.id=coalesce(active_subscription.package_id,t.package_id)"
-                + " where t.code=?",
-            Integer.class,
-            tenant);
-    long used = current == null ? 0 : current;
+        masterQuery.nativeScalar(MasterQueryText.Q_2724, Integer.class, tenant);
+    long used = current;
     long max = limit == null ? Long.MAX_VALUE : limit;
     return Map.of("limit", max, "current", used, "remaining", Math.max(0, max - used));
   }
@@ -2935,8 +2620,7 @@ public class OrganizationService {
 
   private Long departmentIdByCode(String code) {
     if (code == null || code.isBlank()) return null;
-    return jdbc.query("select id from departments where lower(code)=lower(?) limit 1",
-        (rs, n) -> rs.getLong(1), code).stream().findFirst().orElse(null);
+    return departmentRepository.findFirstByCodeIgnoreCase(code).map(Department::getId).orElse(null);
   }
 
   private String cellText(Cell cell) {
@@ -2972,39 +2656,28 @@ public class OrganizationService {
     long days = java.time.temporal.ChronoUnit.DAYS.between(start, end) + 1;
     java.time.LocalDate previousStart = start.minusDays(days), previousEnd = start.minusDays(1);
     Map<String, Object> result = new LinkedHashMap<>();
-    result.put("firstMonth", masterJdbc.queryForObject("select to_char(min(created_at),'YYYY-MM') from public.tenants", String.class));
-    result.put("tenantTotal", masterJdbc.queryForObject("select count(*) from public.tenants where status<>'DELETED'", Long.class));
-    result.put("newInPeriod", masterJdbc.queryForObject("select count(*) from public.tenants where created_at::date between ? and ?", Long.class, start, end));
+    result.put("firstMonth", masterQuery.nativeScalar(MasterQueryText.Q_2841, String.class));
+    result.put("tenantTotal", masterQuery.nativeScalar(MasterQueryText.Q_2842, Long.class));
+    result.put("newInPeriod", masterQuery.nativeScalar(MasterQueryText.Q_2843, Long.class, start, end));
     Map<String, Object> byStatus = new LinkedHashMap<>();
     for (String status : List.of("PENDING", "PROVISIONING", "PROVISION_FAILED", "ACTIVE", "SUSPENDED", "EXPIRED", "TERMINATED")) {
       // DB lưu trạng thái chấm dứt là `DELETED`; hợp đồng FE là `TERMINATED`.
       Long count;
       if ("TERMINATED".equals(status)) {
         count =
-            masterJdbc.queryForObject(
-                "select count(*) from public.tenants where status in ('TERMINATED','DELETED')",
-                Long.class);
+            masterQuery.nativeScalar(MasterQueryText.Q_2850, Long.class);
       } else {
         count =
-            masterJdbc.queryForObject(
-                "select count(*) from public.tenants where status=?", Long.class, status);
+            masterQuery.nativeScalar(MasterQueryText.Q_2853, Long.class, status);
       }
       byStatus.put(status, count == null ? 0 : count);
     }
     result.put("byStatus", byStatus);
     result.put("revenue", paidRevenue(start, end));
     result.put("previousRevenue", paidRevenue(previousStart, previousEnd));
-    result.put("outstanding", masterJdbc.queryForMap(
-        "select count(*) count,coalesce(sum(amount),0) amount from public.invoices where status in ('PENDING','PROCESSING','FAILED')"));
+    result.put("outstanding", masterQuery.nativeRow(MasterQueryText.Q_2845));
     List<Map<String, Object>> packageCounts = new ArrayList<>();
-    for (Map<String, Object> row : masterJdbc.queryForList(
-        "select p.id package_id,p.package_name,count(t.id) tenant_count from public.service_packages p"
-            + " left join public.tenants t on t.status<>'DELETED' and coalesce((select s.package_id"
-            + " from public.tenant_subscriptions s where s.tenant_id=t.id"
-            + " and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date"
-            + " and (s.end_date is null or s.end_date>=current_date)"
-            + " order by s.start_date desc,s.id desc limit 1),t.package_id)=p.id"
-            + " group by p.id,p.package_name order by p.package_name")) {
+    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2970)) {
       packageCounts.add(Map.of("packageId", row.get("package_id"), "packageName", row.get("package_name"), "count", row.get("tenant_count")));
     }
     result.put("tenantsByPackage", packageCounts);
@@ -3013,8 +2686,7 @@ public class OrganizationService {
     alerts.put("overQuota", List.of());
     alerts.put("outdatedSchema", List.of());
     List<Map<String, Object>> expiring = new ArrayList<>();
-    for (Map<String, Object> row : masterJdbc.queryForList(
-        "select t.id tenant_id,t.code tenant_code,t.display_name tenant_name,s.end_date expire_date,(s.end_date-current_date) days_left from public.tenants t join public.tenant_subscriptions s on s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date) where t.status='ACTIVE' and s.end_date between current_date and current_date+30 order by s.end_date")) {
+    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2979)) {
       expiring.add(Map.of("tenantId", row.get("tenant_id"), "tenantCode", row.get("tenant_code"),
           "tenantName", row.get("tenant_name"), "expireDate", apiDate(row.get("expire_date")), "daysLeft", row.get("days_left")));
     }
@@ -3036,48 +2708,39 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     java.time.LocalDate start = java.time.LocalDate.parse(from), end = java.time.LocalDate.parse(to);
     Map<String, Object> result = new LinkedHashMap<>();
-    Map<String, Object> summary = masterJdbc.queryForMap(
-        "select coalesce(sum(amount) filter(where status='PAID'),0) collected,"
-            + "count(*) filter(where status='PAID') paid_count,"
-            + "coalesce(sum(amount) filter(where status in ('PENDING','PROCESSING','FAILED')),0) outstanding,"
-            + "count(*) filter(where status in ('PENDING','PROCESSING','FAILED') and due_date<current_date) overdue_count,"
-            + "count(*) invoice_count from public.invoices where created_at::date between ? and ?", start, end);
+    Map<String, Object> summary = masterQuery.nativeRow(MasterQueryText.Q_2878, start, end);
     result.put("summary", Map.of("collected", summary.get("collected"), "paidCount", summary.get("paid_count"),
         "outstanding", summary.get("outstanding"), "overdueCount", summary.get("overdue_count"), "invoiceCount", summary.get("invoice_count")));
     List<Map<String, Object>> byMonth = new ArrayList<>();
     for (java.time.YearMonth cursor = java.time.YearMonth.from(start); !cursor.isAfter(java.time.YearMonth.from(end)); cursor = cursor.plusMonths(1)) {
       java.time.LocalDate monthStart = cursor.atDay(1), monthEnd = cursor.atEndOfMonth();
-      Map<String, Object> agg = masterJdbc.queryForMap("select coalesce(sum(amount),0) amount,count(*) invoice_count from public.invoices where status='PAID' and paid_at::date between ? and ?", monthStart, monthEnd);
+      Map<String, Object> agg = masterQuery.nativeRow(MasterQueryText.Q_2884, monthStart, monthEnd);
       byMonth.add(Map.of("month", cursor.toString(), "amount", agg.get("amount"), "count", agg.get("invoice_count")));
     }
     result.put("byMonth", byMonth);
     List<Map<String, Object>> byPackage = new ArrayList<>();
-    for (Map<String, Object> row : masterJdbc.queryForList(
-        "select p.id package_id,p.package_name,sum(i.amount) amount,count(*) invoice_count from public.invoices i join public.tenant_subscriptions s on s.id=i.subscription_id join public.service_packages p on p.id=s.package_id where i.status='PAID' and i.paid_at::date between ? and ? group by p.id,p.package_name order by sum(i.amount) desc", start, end)) {
+    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_3017, start, end)) {
       byPackage.add(Map.of("packageId", row.get("package_id"), "packageName", row.get("package_name"), "amount", row.get("amount"), "count", row.get("invoice_count")));
     }
     result.put("byPackage", byPackage);
     java.time.LocalDate unpaidFrom = month == null ? start : java.time.YearMonth.parse(month).atDay(1);
     java.time.LocalDate unpaidTo = month == null ? end : java.time.YearMonth.parse(month).atEndOfMonth();
     List<Map<String, Object>> unpaidInvoices = new ArrayList<>();
-    for (Map<String, Object> row : masterJdbc.queryForList(
-        "select i.id invoice_id,i.invoice_number invoice_no,t.display_name tenant_name,i.amount,i.due_date,"
-            + "greatest(current_date-coalesce(i.due_date,current_date),0) overdue_days,i.status from public.invoices i join public.tenants t on t.id=i.tenant_id "
-            + "where i.status in ('PENDING','PROCESSING','FAILED') and i.created_at::date between ? and ? order by overdue_days desc,i.due_date", unpaidFrom, unpaidTo)) {
+    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_3024, unpaidFrom, unpaidTo)) {
       unpaidInvoices.add(Map.of("invoiceId", row.get("invoice_id"), "invoiceNo", row.get("invoice_no"),
           "tenantName", row.get("tenant_name"), "amount", row.get("amount"), "dueDate", apiDate(row.get("due_date")),
           "overdueDays", row.get("overdue_days"), "status", row.get("status")));
     }
     result.put("unpaidInvoices", unpaidInvoices);
-    result.put("packages", masterJdbc.queryForList("select id,name from (select id,package_name name from public.service_packages) p order by name"));
+    result.put("packages", masterQuery.nativeRows(MasterQueryText.Q_3030));
     return result;
   }
 
   private java.math.BigDecimal paidRevenue(java.time.LocalDate from, java.time.LocalDate to) {
-    return masterJdbc.queryForObject("select coalesce(sum(amount),0) from public.invoices where status='PAID' and paid_at::date between ? and ?", java.math.BigDecimal.class, from, to);
+    return masterQuery.nativeScalar(MasterQueryText.Q_2928, java.math.BigDecimal.class, from, to);
   }
 
-  public Map<String, Object> platformAuditLogs(
+  public PageResult<Map<String, Object>> platformAuditLogs(
       long actor, int page, int size, org.springframework.util.MultiValueMap<String, String> filters) {
     requireSystemAdmin(actor);
     if (page < 0 || size < 1 || size > 200)
@@ -3114,7 +2777,7 @@ public class OrganizationService {
             + " then (l.detail->>'tenantId')::bigint end=?::bigint)");
     Collections.addAll(args, tenantId, tenantId);
     List<Map<String, Object>> rows = new ArrayList<>();
-    List<Map<String, Object>> rawRows = masterJdbc.queryForList(
+    List<Map<String, Object>> rawRows = masterQuery.nativeRows(
         "select l.id,l.actor_admin_id,l.action,l.detail,l.created_at,"
             + "a.full_name actor_name,t.id tenant_id,t.code tenant_code,t.display_name tenant_name "
             + "from public.platform_audit_logs l left join public.system_admins a on a.id=l.actor_admin_id "
@@ -3140,9 +2803,9 @@ public class OrganizationService {
       item.put("ipAddress", null);
       rows.add(item);
     }
-    Long total = masterJdbc.queryForObject(
+    Long total = masterQuery.nativeScalar(
         "select count(*) from public.platform_audit_logs l" + where, Long.class, args.toArray());
-    return Map.of("data", rows, "meta", PageMeta.builder().page(page).size(size)
+    return PageResult.of(rows, PageMeta.builder().page(page).size(size)
         .totalElements(total == null ? 0 : total)
         .totalPages((int)Math.ceil((total == null ? 0 : total)/(double)size))
         .sort("createdAt,desc").build());
@@ -3155,8 +2818,7 @@ public class OrganizationService {
 
   public byte[] platformAuditLogsExport(
       long actor, org.springframework.util.MultiValueMap<String, String> filters) {
-    List<Map<String, Object>> rows =
-        (List<Map<String, Object>>) platformAuditLogs(actor, 0, 200, filters).get("data");
+    List<Map<String, Object>> rows = platformAuditLogs(actor, 0, 200, filters).getData();
     List<List<?>> sheet = new ArrayList<>();
     sheet.add(List.of("Mã", "Người thực hiện", "Thao tác", "Doanh nghiệp", "Đối tượng",
         "Mã đối tượng", "Chi tiết", "Thời điểm"));
@@ -3172,8 +2834,7 @@ public class OrganizationService {
   }
 
   public byte[] tenantAuditLogsExport(long actor, org.springframework.util.MultiValueMap<String, String> filters) {
-    List<Map<String, Object>> rows =
-        (List<Map<String, Object>>) auditLogs(actor, 0, 200, filters).get("data");
+    List<Map<String, Object>> rows = auditLogs(actor, 0, 200, filters).getData();
     List<List<?>> sheet = new ArrayList<>();
     sheet.add(List.of("Mã", "Người thực hiện", "Thao tác", "Đối tượng", "Mã đối tượng",
         "Tên đối tượng", "Chi tiết", "Địa chỉ IP", "Thời điểm"));
@@ -3191,10 +2852,10 @@ public class OrganizationService {
     List<Map<String, Object>> rows = new ArrayList<>();
     int page = 0;
     while (true) {
-      Map<String, Object> result = invoices(actor, page++, 100, filters);
-      rows.addAll((List<Map<String, Object>>) result.get("data"));
-      PageMeta meta = (PageMeta) result.get("meta");
-      if (rows.size() >= meta.getTotalElements() || ((List<?>) result.get("data")).isEmpty()) break;
+      PageResult<Map<String, Object>> result = invoices(actor, page++, 100, filters);
+      rows.addAll(result.getData());
+      PageMeta meta = result.getMeta();
+      if (rows.size() >= meta.getTotalElements() || result.getData().isEmpty()) break;
     }
     List<List<?>> sheet = new ArrayList<>();
     sheet.add(List.of("Mã hóa đơn", "Doanh nghiệp", "Mã tenant", "Gói", "Từ ngày", "Đến ngày", "Số tiền", "Trạng thái", "Hạn thanh toán", "Ngày thanh toán"));
@@ -3211,11 +2872,11 @@ public class OrganizationService {
     // Tải theo trang 100 (giới hạn của `usages`) thay vì size 10.000 vốn bị chặn 400 (BE-36).
     List<Map<String, Object>> rows = new ArrayList<>();
     for (int page = 0;; page++) {
-      Map<String, Object> result = usages(actor, page, 100, filters);
-      List<Map<String, Object>> data = (List<Map<String, Object>>) result.get("data");
+      PageResult<Map<String, Object>> result = usages(actor, page, 100, filters);
+      List<Map<String, Object>> data = result.getData();
       if (data.isEmpty()) break;
       rows.addAll(data);
-      PageMeta meta = (PageMeta) result.get("meta");
+      PageMeta meta = result.getMeta();
       if (rows.size() >= meta.getTotalElements() || page > 1000) break;
     }
     List<List<?>> sheet = new ArrayList<>();
@@ -3307,8 +2968,7 @@ public class OrganizationService {
     if (effectiveDate.isBefore(LocalDate.now()) || effectiveDate.isAfter(LocalDate.now().plusDays(90)))
       throw error("MSG-58", "Ngày hiệu lực phải từ hôm nay đến 90 ngày tới", HttpStatus.BAD_REQUEST);
     List<Map<String, Object>> existingTenants =
-        jdbc.queryForList(
-            "select id,status from public.tenants where code=? order by id desc limit 1", code);
+        masterQuery.nativeRows(MasterQueryText.Q_3266, code);
     if (!existingTenants.isEmpty()) {
       Map<String, Object> existing = existingTenants.getFirst();
       if ("PROVISION_FAILED".equals(existing.get("status")))
@@ -3327,38 +2987,17 @@ public class OrganizationService {
     }
     if (packageId == null
         || !Boolean.TRUE.equals(
-            jdbc.queryForObject(
-                "select exists(select 1 from public.service_packages where id=? and"
-                    + " is_active=true)",
-                Boolean.class,
-                packageId)))
+            masterQuery.nativeScalar(MasterQueryText.Q_3178, Boolean.class, packageId)))
       throw error(
           "MSG-32", "Gói dịch vụ không tồn tại hoặc không hoạt động", HttpStatus.BAD_REQUEST);
     Long id =
-        jdbc.queryForObject(
-            "insert into"
-            + " public.tenants(code,display_name,logo_url,primary_color,default_language,status,package_id,"
-                + "tax_code,admin_email,phone,address,effective_date,expire_date,admin_username,admin_full_name)"
-                + " values(?,?,?,?,?,'PROVISIONING',?,?,?,?,?,?,?,?,?) on conflict (code) do nothing returning id",
-            Long.class,
-            code,
-            name,
-            body.get("logoUrl"),
-            body.get("primaryColor"),
-            body.getOrDefault("defaultLanguage", "vi"),
-            packageId,
-            taxCode.isBlank() ? null : taxCode, adminEmail, phone.isBlank() ? null : phone, body.get("address"),
-            effectiveDate,
-            effectiveDate.plusMonths(
-                jdbc.queryForObject("select duration_months from public.service_packages where id=?", Integer.class, packageId)),
-            adminUsername, adminFullName);
+        masterQuery.nativeScalar(MasterQueryText.Q_3182, Long.class, code, name, body.get("logoUrl"), body.get("primaryColor"), body.getOrDefault("defaultLanguage", "vi"), packageId, taxCode.isBlank() ? null : taxCode, adminEmail, phone.isBlank() ? null : phone, body.get("address"), effectiveDate, effectiveDate.plusMonths(
+                masterQuery.nativeScalar("select duration_months from public.service_packages where id=?", Integer.class, packageId)), adminUsername, adminFullName);
     if (id == null)
       throw duplicateCode("tenantCode", "Mã doanh nghiệp đã tồn tại");
-    int duration = jdbc.queryForObject("select duration_months from public.service_packages where id=?", Integer.class, packageId);
+    int duration = masterQuery.nativeScalar(MasterQueryText.Q_3186, Integer.class, packageId);
     LocalDate expireDate = effectiveDate.plusMonths(duration);
-    jdbc.update("insert into public.tenant_subscriptions(tenant_id,package_id,start_date,end_date,price,status,note) "
-        + "select ?,id,?,?,price,'ACTIVE','Kỳ đầu' from public.service_packages where id=?",
-        id, effectiveDate, expireDate, packageId);
+    masterQuery.nativeUpdate(MasterQueryText.Q_3092, id, effectiveDate, expireDate, packageId);
     pendingProvisionSteps(id);
     String initialPassword = randomInitialPassword();
     Map<String, Object> response = new LinkedHashMap<>();
@@ -3428,8 +3067,7 @@ public class OrganizationService {
       runner.provisionTenantSchema(code);
       String schemaVersion = tenantSchemaVersion(code);
       if (schemaVersion != null)
-        requiresNew.executeWithoutResult(status -> jdbc.update(
-            "update public.tenants set schema_version=?,updated_at=now() where id=?", schemaVersion, tenantId));
+        requiresNew.executeWithoutResult(status -> masterQuery.nativeUpdate(MasterQueryText.Q_3162, schemaVersion, tenantId));
       markProvisionStep(tenantId, 3, "DONE");
 
       failedStep = 4;
@@ -3442,32 +3080,17 @@ public class OrganizationService {
       String previous = TenantContext.current();
       try {
         TenantContext.set(code);
-        JdbcTemplate tenantJdbc = tenantJdbc(code);
-        Long roleId = tenantJdbc.queryForObject("select id from roles where name='TENANT_ADMIN' and is_system=true order by id limit 1", Long.class);
-        Long departmentId = tenantJdbc.queryForObject("select id from departments where parent_id is null order by id limit 1", Long.class);
-        List<Long> users = tenantJdbc.queryForList("select id from users where username=?", Long.class, username);
-        String adminLang = (language == null || language.isBlank()) ? "vi" : language;
-        Long userId = users.isEmpty()
-            ? tenantJdbc.queryForObject(
-                "insert into users(username,password_hash,full_name,email,language,department_id,status,must_change_password) "
-                    + "values(?,?,?,?,?,?,'ACTIVE',true) returning id",
-                Long.class, username, passwordEncoder.encode(initialPassword), fullName, email,
-                adminLang,
-                departmentId)
-            : users.getFirst();
-        if (!users.isEmpty()) {
-          tenantJdbc.update("update users set password_hash=?,full_name=?,email=?,must_change_password=true,updated_at=now() where id=?",
-              passwordEncoder.encode(initialPassword), fullName, email, userId);
-        }
-        tenantJdbc.update("insert into user_roles(user_id,role_id) values(?,?) on conflict do nothing", userId, roleId);
+        Long roleId = bootstrap.adminRoleId(code);
+        Long departmentId = bootstrap.rootDepartmentId(code);
+        bootstrap.createAdmin(code, username, passwordEncoder.encode(initialPassword), fullName,
+            email, language, departmentId, roleId);
       } finally {
         if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
       }
       markProvisionStep(tenantId, 5, "DONE");
       failedStep = 6;
       markProvisionStep(tenantId, 6, "RUNNING");
-      requiresNew.executeWithoutResult(status -> jdbc.update(
-          "update public.tenants set status='ACTIVE',provisioning_error=null,updated_at=now() where id=?", tenantId));
+      requiresNew.executeWithoutResult(status -> masterQuery.nativeUpdate(MasterQueryText.Q_3199, tenantId));
       evictRagRuntimeById(tenantId);
     } catch (RuntimeException e) {
       log.error("Tenant provisioning failed at step {} for tenant {}", names[failedStep - 1], tenantId, e);
@@ -3482,9 +3105,7 @@ public class OrganizationService {
       }
       while (detail.endsWith(".") || detail.endsWith("。")) detail = detail.substring(0, detail.length() - 1).trim();
       String failure = names[failedStep - 1] + ": " + detail;
-      requiresNew.executeWithoutResult(status -> jdbc.update(
-          "update public.tenants set status='PROVISION_FAILED',provisioning_error=?,updated_at=now() where id=?",
-          failure, tenantId));
+      requiresNew.executeWithoutResult(status -> masterQuery.nativeUpdate(MasterQueryText.Q_3214, failure, tenantId));
       evictRagRuntimeById(tenantId);
       throw e;
     }
@@ -3496,19 +3117,9 @@ public class OrganizationService {
    * là chủ CSDL nên tự tạo được bảng tri thức; mật khẩu được mã hoá AES-256-GCM
    * và ghi cùng thông số kết nối vào Master `tenants` cho điểm cuối runtime (RBE-05).
    */
-  private boolean roleExists(java.sql.Connection connection, String roleName) throws java.sql.SQLException {
-    try (var check = connection.prepareStatement("select 1 from pg_roles where rolname=?")) {
-      check.setString(1, roleName);
-      return check.executeQuery().next();
-    }
-  }
 
-  private boolean databaseExists(java.sql.Connection connection, String dbName) throws java.sql.SQLException {
-    try (var check = connection.prepareStatement("select 1 from pg_database where datname=?")) {
-      check.setString(1, dbName);
-      return check.executeQuery().next();
-    }
-  }
+
+
 
   private void provisionTenantDatabase(String code, TenantSecretCipher cipher) {
     if (!code.matches("[a-z0-9][a-z0-9-]{0,29}"))
@@ -3522,78 +3133,22 @@ public class OrganizationService {
       provisionTenantCluster(code, cipher, dbPassword);
       return;
     }
-    Integer maxUsers = jdbc.queryForObject(
-        "select coalesce(p.max_users,10) from public.tenants t "
-            + "left join public.service_packages p on p.id=t.package_id where t.code=?",
-        Integer.class, code);
+    Integer maxUsers = masterQuery.nativeScalar(MasterQueryText.Q_3354, Integer.class, code);
     int connectionLimit = Math.max(5, Math.min(100, (maxUsers == null ? 10 : maxUsers) + 5));
-    String quotedDb = quoteIdentifier(dbName);
-    String quotedRole = quoteIdentifier(roleName);
-    try (Connection connection = tenantPool.getConnection()) {
-      // CREATE DATABASE is rejected inside a transaction. tenantPool is deliberately used
-      // instead of JdbcTemplate so this connection cannot be bound to the request transaction.
-      connection.setAutoCommit(true);
-      String adminRole;
-      try (var currentUser = connection.prepareStatement("select current_user");
-          var result = currentUser.executeQuery()) {
-        if (!result.next()) throw new IllegalStateException("Cannot determine PostgreSQL admin role");
-        adminRole = result.getString(1);
-      }
-
-      // Retry after a partial failure must rotate the existing role password as well.
-      if (!roleExists(connection, roleName)) {
-        try (Statement statement = connection.createStatement()) {
-          statement.execute("CREATE ROLE " + quotedRole + " LOGIN");
-        }
-      }
-      try (Statement alterRole = connection.createStatement()) {
-        alterRole.execute(
-            "ALTER ROLE " + quotedRole + " LOGIN PASSWORD '" + dbPassword.replace("'", "''") + "'");
-        alterRole.execute("ALTER ROLE " + quotedRole + " CONNECTION LIMIT " + connectionLimit);
-      }
-      try (Statement statement = connection.createStatement()) {
-        statement.execute(
-            "GRANT " + quotedRole + " TO " + quoteIdentifier(adminRole) + " WITH SET TRUE");
-      }
-      if (!databaseExists(connection, dbName)) {
-        try (Statement statement = connection.createStatement()) {
-          statement.execute("CREATE DATABASE " + quotedDb + " OWNER " + quotedRole);
-        }
-      }
-      try (Statement statement = connection.createStatement()) {
-        statement.execute("REVOKE CONNECT ON DATABASE " + quotedDb + " FROM PUBLIC");
-        statement.execute("GRANT CONNECT ON DATABASE " + quotedDb + " TO " + quotedRole);
-        statement.execute("GRANT CONNECT ON DATABASE " + quotedDb + " TO \"sflow_system_admin\"");
-      }
-    } catch (java.sql.SQLException e) {
-      throw new IllegalStateException(
-          "Cannot provision PostgreSQL database " + dbName + ": " + e.getMessage(), e);
-    }
+    infrastructure.provisionDatabase(code, dbPassword, connectionLimit);
     String jdbcHost = jdbcHost();
-    jdbc.update(
-        "update public.tenants set db_host=?,db_port=?,db_name=?,db_user=?,db_password_encrypted=?,updated_at=now() "
-            + "where code=?",
-        jdbcHost, jdbcPort(), dbName, roleName, cipher.encrypt(dbPassword), code);
+    masterQuery.nativeUpdate(MasterQueryText.Q_3297, jdbcHost, jdbcPort(), dbName, roleName, cipher.encrypt(dbPassword), code);
   }
 
   private void provisionTenantCluster(String code, TenantSecretCipher cipher, String dbPassword) {
     String roleName = ("tenant_" + code + "_app").replace("-", "_");
-    Map<String, Object> limits = jdbc.queryForMap(
-        "select coalesce(p.cpu_limit_millicores,250) as cpu_limit_millicores,"
-            + "coalesce(p.ram_limit_mb,256) as ram_limit_mb,"
-            + "coalesce(p.storage_limit_gb,1) as storage_limit_gb "
-            + "from public.tenants t left join public.service_packages p on p.id=t.package_id "
-            + "where t.code=?", code);
-    TenantClusterProvisioner.TenantClusterConnection connection =
+    Map<String, Object> limits = masterQuery.nativeRow(MasterQueryText.Q_3386, code);
+    TenantClusterConnection connection =
         tenantClusterProvisioner.provision(code, roleName, dbPassword,
             ((Number) limits.get("cpu_limit_millicores")).intValue(),
             ((Number) limits.get("ram_limit_mb")).intValue(),
             ((Number) limits.get("storage_limit_gb")).intValue());
-    jdbc.update(
-        "update public.tenants set db_host=?,db_port=?,db_name=?,db_user=?,"
-            + "db_password_encrypted=?,updated_at=now() where code=?",
-        connection.host(), connection.port(), connection.database(), connection.username(),
-        cipher.encrypt(connection.password()), code);
+    masterQuery.nativeUpdate(MasterQueryText.Q_3308, connection.getHost(), connection.getPort(), connection.getDatabase(), connection.getUsername(), cipher.encrypt(connection.getPassword()), code);
   }
 
   private static String quoteIdentifier(String identifier) {
@@ -3605,36 +3160,16 @@ public class OrganizationService {
   }
 
   private void dropTenantDatabase(String code, String database) {
-    if (!database.equals("tenant_" + code) || !code.matches("[a-z0-9][a-z0-9-]{0,29}"))
-      throw new IllegalArgumentException("Invalid tenant database identifier");
-    String role = ("tenant_" + code + "_app").replace("-", "_");
-    try (Connection connection = tenantPool.getConnection();
-        Statement statement = connection.createStatement()) {
-      connection.setAutoCommit(true);
-      statement.execute("REVOKE CONNECT ON DATABASE " + quoteIdentifier(database)
-          + " FROM PUBLIC, " + quoteIdentifier(role) + ", \"sflow_system_admin\"");
-      statement.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-          + "WHERE datname=" + quoteLiteral(database) + " AND pid <> pg_backend_pid()");
-      statement.execute("SET ROLE " + quoteIdentifier(role));
-      statement.execute("DROP DATABASE IF EXISTS " + quoteIdentifier(database));
-      statement.execute("RESET ROLE");
-      statement.execute("DROP ROLE IF EXISTS " + quoteIdentifier(role));
-    } catch (java.sql.SQLException ex) {
-      throw new IllegalStateException("Cannot clean up tenant database " + database, ex);
-    }
+    infrastructure.dropDatabase(code, database);
   }
 
-  private static String quoteLiteral(String value) {
-    return "'" + value.replace("'", "''") + "'";
-  }
+
+
 
   @Scheduled(cron = "${SFLOW_TENANT_CLEANUP_CRON:0 15 3 * * *}")
   public void cleanupExpiredTenantDatabases() {
     if (!databasePerTenant) return;
-    for (Map<String, Object> tenant : jdbc.queryForList(
-        "select id,code,db_name from public.tenants where status='DELETED' "
-            + "and terminated_at is not null and terminated_at < now() - interval '90 days' "
-            + "and db_name is not null")) {
+    for (Map<String, Object> tenant : masterQuery.nativeRows(MasterQueryText.Q_3589)) {
       try {
         if (tenantClusterEnabled) {
           tenantClusterProvisioner.delete(Objects.toString(tenant.get("code")));
@@ -3643,9 +3178,7 @@ public class OrganizationService {
               Objects.toString(tenant.get("code")),
               Objects.toString(tenant.get("db_name")));
         }
-        jdbc.update("update public.tenants set db_host=null,db_port=null,db_name=null,db_user=null,"
-            + "db_password_encrypted=null,updated_at=now() where id=?",
-            tenant.get("id"));
+        masterQuery.nativeUpdate(MasterQueryText.Q_3355, tenant.get("id"));
         platformAudit(0, "TENANT_DATABASE_CLEANUP", ((Number) tenant.get("id")).longValue(),
             Map.of("database", Objects.toString(tenant.get("db_name"))));
       } catch (RuntimeException ex) {
@@ -3655,86 +3188,23 @@ public class OrganizationService {
   }
 
   private String jdbcHost() {
-    try {
-      return jdbc.execute((ConnectionCallback<String>) connection -> {
-        java.sql.DatabaseMetaData metadata = connection.getMetaData();
-        String url = metadata.getURL();
-        if (url != null && url.startsWith("jdbc:")) {
-          URI uri = URI.create(url.substring("jdbc:".length()));
-          if (uri.getHost() != null) return uri.getHost();
-        }
-        return defaultDbHost;
-      });
-    } catch (Exception ex) {
-      return defaultDbHost;
-    }
+    return infrastructure.jdbcHost(defaultDbHost);
   }
 
+
   private int jdbcPort() {
-    try {
-      return jdbc.execute((ConnectionCallback<Integer>) connection -> {
-        java.sql.DatabaseMetaData metadata = connection.getMetaData();
-        String url = metadata.getURL();
-        if (url != null && url.startsWith("jdbc:")) {
-          URI uri = URI.create(url.substring("jdbc:".length()));
-          if (uri.getPort() > 0) return uri.getPort();
-        }
-        return defaultDbPort;
-      });
-    } catch (Exception ex) {
-      return defaultDbPort;
-    }
+    return infrastructure.jdbcPort(defaultDbPort);
   }
+
 
   private void seedTenantCatalog(String code, String tenantName) {
     String previous = TenantContext.current();
     try {
       TenantContext.set(code);
-      JdbcTemplate tenantJdbc = tenantJdbc(code);
-      Long tenantAdmin = ensureSeedRole(tenantJdbc, "TENANT_ADMIN", "Quản trị doanh nghiệp", true);
-      Long manager = ensureSeedRole(tenantJdbc, "MANAGER", "Quản lý", false);
-      Long staff = ensureSeedRole(tenantJdbc, "STAFF", "Nhân viên", false);
-      replaceSeedPermissions(tenantJdbc, tenantAdmin, TENANT_ADMIN_PERMISSIONS);
-      replaceSeedPermissions(tenantJdbc, manager, MANAGER_PERMISSIONS);
-      replaceSeedPermissions(tenantJdbc, staff, STAFF_PERMISSIONS);
-      List<Long> roots = tenantJdbc.queryForList("select id from departments where parent_id is null order by id limit 1", Long.class);
-      if (roots.isEmpty()) {
-        Long levelId = tenantJdbc.queryForObject("select id from org_levels where level_order=1", Long.class);
-        tenantJdbc.update("insert into departments(name,code,level,level_id,sort_order) values(?,?,1,?,0)", tenantName, "ROOT", levelId);
-      }
+      bootstrap.seedCatalog(code, tenantName, TENANT_ADMIN_PERMISSIONS, MANAGER_PERMISSIONS,
+          STAFF_PERMISSIONS);
     } finally {
-      if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
-    }
-  }
-
-  private Long ensureSeedRole(JdbcTemplate tenantJdbc, String name, String description, boolean isSystem) {
-    List<Long> ids = tenantJdbc.queryForList("select id from roles where name=? order by id limit 1", Long.class, name);
-    if (ids.isEmpty()) {
-      return tenantJdbc.queryForObject(
-          "insert into roles(role_code,name,description,is_system) values(?,?,?,?) returning id",
-          Long.class, name, name, description, isSystem);
-    }
-    tenantJdbc.update("update roles set description=?,is_system=? where id=?", description, isSystem, ids.getFirst());
-    return ids.getFirst();
-  }
-
-  private JdbcTemplate tenantJdbc(String code) {
-    TenantDatasourceProvider provider = tenantDatasourceProvider.getIfAvailable();
-    if (databasePerTenant && provider != null) {
-      TenantDatasource datasource = provider.datasource(code);
-      if (datasource == null)
-        throw new IllegalStateException("Tenant datasource is not configured: " + code);
-      DriverManagerDataSource direct = new DriverManagerDataSource(
-          datasource.jdbcUrl(), datasource.dbUser(), datasource.dbPassword());
-      return new JdbcTemplate(direct);
-    }
-    return new JdbcTemplate(dataSource);
-  }
-
-  private void replaceSeedPermissions(JdbcTemplate tenantJdbc, Long roleId, List<String> permissionCodes) {
-    tenantJdbc.update("delete from role_permissions where role_id=?", roleId);
-    for (String code : permissionCodes) {
-      tenantJdbc.update("insert into role_permissions(role_id,permission_code) values(?,?)", roleId, code);
+      restoreTenantContext(previous);
     }
   }
 
@@ -3742,9 +3212,7 @@ public class OrganizationService {
     String previous = TenantContext.current();
     try {
       TenantContext.clear();
-      requiresNew.executeWithoutResult(status -> jdbc.update(
-          "update public.tenant_provisioning_steps set state=?,updated_at=now() where tenant_id=? and step_no=?",
-          state, tenantId, no));
+      requiresNew.executeWithoutResult(status -> masterQuery.nativeUpdate(MasterQueryText.Q_3452, state, tenantId, no));
     } finally {
       if (previous != null) TenantContext.set(previous);
     }
@@ -3771,8 +3239,8 @@ public class OrganizationService {
           "Chỉ có thể chạy lại tenant lỗi khởi tạo hoặc tenant ACTIVE bị mất cụm CSDL",
           HttpStatus.CONFLICT);
     pendingProvisionSteps(tenantId);
-    jdbc.update("update public.tenant_provisioning_steps set state='PENDING',duration_ms=null,updated_at=now() where tenant_id=?", tenantId);
-    jdbc.update("update public.tenants set status='PROVISIONING',provisioning_error=null,updated_at=now() where id=?", tenantId);
+    masterQuery.nativeUpdate(MasterQueryText.Q_3479, tenantId);
+    masterQuery.nativeUpdate(MasterQueryText.Q_3480, tenantId);
     evictRagRuntimeById(tenantId);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("id", tenantId);
@@ -3829,34 +3297,10 @@ public class OrganizationService {
     validatePackage(body, true);
     String code = string(body, "packageCode"), name = string(body, "packageName");
     if (Boolean.TRUE.equals(
-        jdbc.queryForObject(
-            "select exists(select 1 from public.service_packages where package_code=?)",
-            Boolean.class,
-            code))) throw duplicateField("packageCode", "Mã gói đã tồn tại");
+        masterQuery.nativeScalar(MasterQueryText.Q_3655, Boolean.class, code))) throw duplicateField("packageCode", "Mã gói đã tồn tại");
     String features = writeFeatures(body.get("features"));
     Long id =
-        jdbc.queryForObject(
-            "insert into"
-                + " public.service_packages(package_code,package_name,description,max_users,max_departments,storage_limit_gb,max_form_templates,max_tickets_per_month,max_ai_calls_per_month,max_knowledge_chunks,features_json,cpu_limit_cores,cpu_limit_millicores,ram_limit_mb,price,duration_months,is_active)"
-                + " values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) returning id",
-            Long.class,
-            code,
-            name,
-            body.get("description"),
-            numberInt(body, "maxUsers"),
-            numberInt(body, "maxDepartments"),
-            numberInt(body, "storageLimitGb"),
-            numberInt(body, "maxFormTemplates"),
-            numberInt(body, "maxTicketsPerMonth"),
-            numberInt(body, "maxAiCallsPerMonth"),
-            numberInt(body, "maxKnowledgeChunks"),
-            features,
-            numberInt(body, "cpuLimitCores"),
-            numberInt(body, "cpuLimitMillicores"),
-            numberInt(body, "ramLimitMb"),
-            new java.math.BigDecimal(body.get("price").toString()),
-            numberInt(body, "durationMonths"),
-            body.getOrDefault("isActive", true));
+        masterQuery.nativeScalar(MasterQueryText.Q_3658, Long.class, code, name, body.get("description"), numberInt(body, "maxUsers"), numberInt(body, "maxDepartments"), numberInt(body, "storageLimitGb"), numberInt(body, "maxFormTemplates"), numberInt(body, "maxTicketsPerMonth"), numberInt(body, "maxAiCallsPerMonth"), numberInt(body, "maxKnowledgeChunks"), features, numberInt(body, "cpuLimitCores"), numberInt(body, "cpuLimitMillicores"), numberInt(body, "ramLimitMb"), new java.math.BigDecimal(body.get("price").toString()), numberInt(body, "durationMonths"), body.getOrDefault("isActive", true));
     Map<String, Object> created = packageById(id);
     platformAudit(actor, "PACKAGE_CREATE", id, Map.of("packageCode", code));
     return created;
@@ -3871,11 +3315,7 @@ public class OrganizationService {
     validatePackage(values, false);
     String newCode = string(values, "packageCode");
     Boolean duplicate =
-        jdbc.queryForObject(
-            "select exists(select 1 from public.service_packages where package_code=? and id<>?)",
-            Boolean.class,
-            newCode,
-            id);
+        masterQuery.nativeScalar(MasterQueryText.Q_3673, Boolean.class, newCode, id);
     if (Boolean.TRUE.equals(duplicate))
       throw duplicateField("packageCode", "Mã gói đã tồn tại");
     int active = activeSubscriptionCount(id);
@@ -3886,28 +3326,7 @@ public class OrganizationService {
           "Giảm hạn mức sẽ khiến doanh nghiệp đang dùng gói vượt mức; cần xác nhận"
               + " acknowledgeOverLimit",
           HttpStatus.BAD_REQUEST);
-    jdbc.update(
-        "update public.service_packages set"
-            + " package_code=?,package_name=?,description=?,max_users=?,max_departments=?,storage_limit_gb=?,max_form_templates=?,max_tickets_per_month=?,max_ai_calls_per_month=?,max_knowledge_chunks=?,features_json=?,cpu_limit_cores=?,cpu_limit_millicores=?,ram_limit_mb=?,price=?,duration_months=?,is_active=?,updated_at=now()"
-            + " where id=?",
-        newCode,
-        string(values, "packageName"),
-        values.get("description"),
-        numberInt(values, "maxUsers"),
-        numberInt(values, "maxDepartments"),
-        numberInt(values, "storageLimitGb"),
-        numberInt(values, "maxFormTemplates"),
-        numberInt(values, "maxTicketsPerMonth"),
-        numberInt(values, "maxAiCallsPerMonth"),
-        numberInt(values, "maxKnowledgeChunks"),
-        writeFeatures(values.get("features")),
-        numberInt(values, "cpuLimitCores"),
-        numberInt(values, "cpuLimitMillicores"),
-        numberInt(values, "ramLimitMb"),
-        new java.math.BigDecimal(values.get("price").toString()),
-        numberInt(values, "durationMonths"),
-        values.getOrDefault("isActive", true),
-        id);
+    masterQuery.nativeUpdate(MasterQueryText.Q_3566, newCode, string(values, "packageName"), values.get("description"), numberInt(values, "maxUsers"), numberInt(values, "maxDepartments"), numberInt(values, "storageLimitGb"), numberInt(values, "maxFormTemplates"), numberInt(values, "maxTicketsPerMonth"), numberInt(values, "maxAiCallsPerMonth"), numberInt(values, "maxKnowledgeChunks"), writeFeatures(values.get("features")), numberInt(values, "cpuLimitCores"), numberInt(values, "cpuLimitMillicores"), numberInt(values, "ramLimitMb"), new java.math.BigDecimal(values.get("price").toString()), numberInt(values, "durationMonths"), values.getOrDefault("isActive", true), id);
     Map<String, Object> result = packageById(id);
     result.put("activeSubscriptionCount", active);
     // Cờ trợ lý / hạn mức của gói đổi → xoá đệm thông số chạy của các doanh nghiệp đang dùng (RBE-05).
@@ -3920,8 +3339,7 @@ public class OrganizationService {
   public Map<String, Object> setServicePackageStatus(long actor, long id, boolean active) {
     requireSystemAdmin(actor);
     packageById(id);
-    jdbc.update(
-        "update public.service_packages set is_active=?,updated_at=now() where id=?", active, id);
+    masterQuery.nativeUpdate(MasterQueryText.Q_3579, active, id);
     evictRagRuntimeForPackage(id);
     // Nhật ký nền tảng cho ngừng / mở bán gói (BE-10).
     platformAudit(actor, "PACKAGE_UPDATE", id, Map.of("active", active));
@@ -3933,34 +3351,18 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     packageById(id);
     Long refs =
-        jdbc.queryForObject(
-            "select (select count(*) from public.tenant_subscriptions where package_id=?)+(select"
-                + " count(*) from public.tenants where package_id=?)",
-            Long.class,
-            id,
-            id);
+        masterQuery.nativeScalar(MasterQueryText.Q_3731, Long.class, id, id);
     if (refs != null && refs > 0)
       throw error(
           "MSG-60",
           "Gói còn doanh nghiệp hoặc hợp đồng tham chiếu; hãy ngừng bán gói",
           HttpStatus.UNPROCESSABLE_ENTITY);
-    jdbc.update("delete from public.service_packages where id=?", id);
+    masterQuery.nativeUpdate(MasterQueryText.Q_3597, id);
   }
 
   private Map<String, Object> packageById(long id) {
     List<Map<String, Object>> rows =
-        jdbc.queryForList(
-            "select p.*, (select count(*) from public.tenant_subscriptions s where"
-                + " s.package_id=p.id and s.status in ('ACTIVE','PENDING')"
-                + " and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date))"
-                + " as \"activeSubscriptionCount\",(select count(*) from public.tenants t"
-                + " where t.status<>'DELETED' and coalesce((select s.package_id from"
-                + " public.tenant_subscriptions s where s.tenant_id=t.id"
-                + " and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date"
-                + " and (s.end_date is null or s.end_date>=current_date)"
-                + " order by s.start_date desc,s.id desc limit 1),t.package_id)=p.id) as \"tenantCount\" from"
-                + " public.service_packages p where p.id=?",
-            id);
+        masterQuery.nativeRows(MasterQueryText.Q_3904, id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy gói dịch vụ", HttpStatus.NOT_FOUND);
     return packageApiItem(rows.getFirst());
   }
@@ -4023,33 +3425,19 @@ public class OrganizationService {
 
   private int activeSubscriptionCount(long id) {
     Integer n =
-        jdbc.queryForObject(
-            "select count(*) from public.tenant_subscriptions where package_id=?"
-                + " and status in ('ACTIVE','PENDING') and start_date<=current_date"
-                + " and (end_date is null or end_date>=current_date)",
-            Integer.class,
-            id);
+        masterQuery.nativeScalar(MasterQueryText.Q_3805, Integer.class, id);
     return n == null ? 0 : n;
   }
 
   private boolean overLimitForAssignedTenants(long id, Map<String, Object> limits) {
     List<Map<String, Object>> tenants =
-        jdbc.queryForList(
-            "select t.code from public.tenants t where t.status<>'DELETED' and"
-                + " coalesce((select s.package_id from public.tenant_subscriptions s"
-                + " where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING')"
-                + " and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date)"
-                + " order by s.start_date desc,s.id desc limit 1),t.package_id)=?",
-            id);
+        masterQuery.nativeRows(MasterQueryText.Q_3978, id);
     for (Map<String, Object> tenant : tenants) {
       String previous = TenantContext.current();
       try {
         TenantContext.set(Objects.toString(tenant.get("code")));
-        Integer users =
-            jdbc.queryForObject(
-                "select count(*) from users where status <> 'ANONYMIZED'", Integer.class);
-        Integer departments =
-            jdbc.queryForObject("select count(*) from departments", Integer.class);
+        int users = (int) tenantQuery.count("select count(u) from User u where u.status <> 'ANONYMIZED'");
+        int departments = (int) tenantQuery.count("select count(d) from Department d");
         Integer maxUsers = numberInt(limits, "maxUsers");
         Integer maxDepartments = numberInt(limits, "maxDepartments");
         if ((maxUsers != null && users > maxUsers)
@@ -4149,7 +3537,7 @@ public class OrganizationService {
     return v == null ? null : Integer.valueOf(v.toString());
   }
 
-  public Map<String, Object> auditLogs(
+  public PageResult<Map<String, Object>> auditLogs(
       long actor, int page, int size, org.springframework.util.MultiValueMap<String, String> filters) {
     if (!hasPermission(actor, "AUDIT_VIEW"))
       throw error("MSG-30", "Thiếu quyền AUDIT_VIEW", HttpStatus.FORBIDDEN);
@@ -4166,44 +3554,56 @@ public class OrganizationService {
         to = filters.getFirst("to"),
         q = filters.getFirst("q");
     validateDateRange(from, to);
-    StringBuilder where =
-        new StringBuilder(
-            " where (?::bigint is null or l.actor_user_id=?::bigint)"
-                + " and (?::date is null or l.created_at::date>=?::date) and"
-                + " (?::date is null or l.created_at::date<=?::date)");
+    List<String> conditions = new ArrayList<>();
     List<Object> args = new ArrayList<>();
-    Collections.addAll(args, actorUserId, actorUserId, from, from, to, to);
-    if (!actions.isEmpty()) {
-      where
-          .append(" and l.action in (")
-          .append(String.join(",", Collections.nCopies(actions.size(), "?")))
-          .append(")");
-      args.addAll(actions);
+    if (actorUserId != null) {
+      conditions.add("l.actorUserId=?" + (args.size() + 1));
+      args.add(actorUserId);
     }
-    where.append(" and (?::text is null or l.entity_type=?)");
-    Collections.addAll(args, entityType, entityType);
+    if (from != null && !from.isBlank()) {
+      // SQL cũ: l.created_at::date >= ?::date — ép kiểu phía CSDL theo TimeZone phiên.
+      conditions.add("cast(l.createdAt as LocalDate)>=?" + (args.size() + 1));
+      args.add(java.time.LocalDate.parse(from));
+    }
+    if (to != null && !to.isBlank()) {
+      conditions.add("cast(l.createdAt as LocalDate)<=?" + (args.size() + 1));
+      args.add(java.time.LocalDate.parse(to));
+    }
+    if (!actions.isEmpty()) {
+      conditions.add("l.action in ?" + (args.size() + 1));
+      args.add(actions);
+    }
+    if (entityType != null && !entityType.isBlank()) {
+      conditions.add("l.entityType=?" + (args.size() + 1));
+      args.add(entityType);
+    }
     if (q != null && !q.isBlank()) {
       String like = "%" + q.trim() + "%";
-      where.append(
-          " and (lower(coalesce(u.full_name,'')) like lower(?) or"
-              + " lower(coalesce(l.entity_type,'')) like lower(?) or"
-              + " lower(coalesce(l.target_id,'')) like lower(?))");
-      Collections.addAll(args, like, like, like);
+      conditions.add(
+          "(l.actorUserId in (select u.id from User u where lower(u.fullName) like lower(?"
+              + (args.size() + 1)
+              + ")) or lower(coalesce(l.entityType,'')) like lower(?"
+              + (args.size() + 2)
+              + ") or lower(coalesce(l.targetId,'')) like lower(?"
+              + (args.size() + 3)
+              + "))");
+      args.add(like);
+      args.add(like);
+      args.add(like);
     }
+    String where = conditions.isEmpty() ? "" : " where " + String.join(" and ", conditions);
     // Kiểu FE `AuditLogRow`: actor {id, fullName}, targetType, targetLabel, detail chuỗi (BE-57).
     List<Map<String, Object>> rows = new ArrayList<>();
     List<Map<String, Object>> rawRows =
-        jdbc.queryForList(
-            "select l.id,l.actor_user_id as \"actorUserId\",u.full_name as \"actorName\",l.action,"
-                + "l.entity_type as \"entityType\",l.target_id as \"targetId\",l.detail,"
-                + "l.ip_address as \"ipAddress\",l.created_at as \"createdAt\","
-                + "tu.full_name as \"targetLabel\" from tenant_audit_logs l"
-                + " left join users u on u.id=l.actor_user_id"
-                + " left join users tu on tu.id=case when l.entity_type='USER' and"
-                + " l.target_id ~ '^[0-9]+$' then l.target_id::bigint end"
+        tenantQuery.rowsPaged(
+            "select l.id as id,l.actorUserId as actorUserId,l.action as action,"
+                + "l.entityType as entityType,l.targetId as targetId,l.detail as detail,"
+                + "l.ipAddress as ipAddress,l.createdAt as createdAt"
+                + " from TenantAuditLog l"
                 + where
-                + " order by l.created_at desc,l.id desc limit ? offset ?",
-            append(args.toArray(), size, page * size));
+                + " order by l.createdAt desc,l.id desc",
+            size, page * size, args.toArray());
+    enrichAuditActorNames(rawRows);
     for (Map<String, Object> raw : rawRows) {
       Map<String, Object> item = new LinkedHashMap<>();
       item.put("id", raw.get("id"));
@@ -4222,23 +3622,50 @@ public class OrganizationService {
       item.put("ipAddress", raw.get("ipAddress"));
       rows.add(item);
     }
-    Long total =
-        jdbc.queryForObject(
-            "select count(*) from tenant_audit_logs l left join users u on u.id=l.actor_user_id"
-                + where,
-            Long.class,
-            args.toArray());
-    return Map.of(
-        "data",
+    long total = tenantQuery.count("select count(l) from TenantAuditLog l" + where, args.toArray());
+    return PageResult.of(
         rows,
-        "meta",
         PageMeta.builder()
             .page(page)
             .size(size)
-            .totalElements(total == null ? 0 : total)
-            .totalPages((int) Math.ceil((total == null ? 0 : total) / (double) size))
+            .totalElements(total)
+            .totalPages((int) Math.ceil(total / (double) size))
             .sort("createdAt,desc")
             .build());
+  }
+
+  /** Thay hai LEFT JOIN users của SQL cũ bằng hai tra cứu HQL trên tập bản ghi đã phân trang. */
+  private void enrichAuditActorNames(List<Map<String, Object>> rows) {
+    Set<Long> actorIds = new HashSet<>(), targetIds = new HashSet<>();
+    for (Map<String, Object> row : rows) {
+      if (row.get("actorUserId") instanceof Number n) actorIds.add(n.longValue());
+      if ("USER".equals(row.get("entityType"))
+          && row.get("targetId") != null
+          && row.get("targetId").toString().matches("[0-9]+"))
+        targetIds.add(Long.valueOf(row.get("targetId").toString()));
+    }
+    Map<Long, Object> names = new HashMap<>();
+    if (!actorIds.isEmpty() || !targetIds.isEmpty()) {
+      Set<Long> all = new HashSet<>(actorIds);
+      all.addAll(targetIds);
+      for (Map<String, Object> row :
+          tenantQuery.rows(
+              "select u.id as id,u.fullName as fullName from User u where u.id in ?1",
+              new ArrayList<>(all)))
+        names.put(((Number) row.get("id")).longValue(), row.get("fullName"));
+    }
+    for (Map<String, Object> row : rows) {
+      if (row.get("actorUserId") instanceof Number n) {
+        Object actorName = names.get(n.longValue());
+        row.put("actorName", actorName == null ? "Hệ thống" : actorName);
+      }
+      if ("USER".equals(row.get("entityType"))
+          && row.get("targetId") != null
+          && row.get("targetId").toString().matches("[0-9]+"))
+        row.put(
+            "targetLabel",
+            names.get(Long.valueOf(row.get("targetId").toString())));
+    }
   }
 
   /** Đổi chi tiết JSONB thành chuỗi đọc được (`key=value; …`), rỗng trả `null` (BE-57). */
@@ -4321,17 +3748,11 @@ public class OrganizationService {
   }
 
   private boolean hasPermission(long actor, String code) {
-    Integer n =
-        jdbc.queryForObject(
-            "select count(*) from role_permissions rp where rp.permission_code=? and rp.role_id in ("
-                + "select role_id from user_roles where user_id=? union "
-                + "select pr.role_id from position_roles pr join users u on u.position_id=pr.position_id"
-                + " where u.id=?)",
-            Integer.class,
-            code,
-            actor,
-            actor);
-    return n != null && n > 0;
+    List<Long> roleIds = heldRoleIds(actor);
+    if (roleIds.isEmpty()) return false;
+    return tenantQuery.exists(
+        "select count(rp) from RolePermission rp where rp.id.permissionCode=?1 and rp.id.roleId in ?2",
+        code, roleIds);
   }
 
   public Map<String, Object> branding(long actor) {
@@ -4339,11 +3760,7 @@ public class OrganizationService {
     String tenant = com.doan.sflow.tenancy.TenantContext.current();
     if (tenant == null) throw error("MSG-16", "Thiếu ngữ cảnh tenant", HttpStatus.UNAUTHORIZED);
     try {
-      return masterJdbc.queryForMap(
-          "select code as \"tenantCode\",display_name as"
-              + " \"tenantName\",coalesce(branding_display_name,'') as \"displayName\",logo_url as"
-              + " \"logoUrl\",primary_color as \"primaryColor\" from public.tenants where code=?",
-          tenant);
+      return masterQuery.nativeRow(MasterQueryText.Q_4114, tenant);
     } catch (org.springframework.dao.EmptyResultDataAccessException ex) {
       throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     }
@@ -4360,12 +3777,7 @@ public class OrganizationService {
           "Màu phải theo #RRGGBB và tên hiển thị dài 3–200 ký tự",
           HttpStatus.BAD_REQUEST);
     String tenant = com.doan.sflow.tenancy.TenantContext.current();
-    masterJdbc.update(
-        "update public.tenants set branding_display_name=?,primary_color=?,updated_at=now() where"
-            + " code=?",
-        name,
-        color,
-        tenant);
+    masterQuery.nativeUpdate(MasterQueryText.Q_4017, name, color, tenant);
     Map<String, Object> result = branding(actor);
     result.put("contrastRatio", contrastWithWhite(color));
     auditEntity("BRANDING_CHANGE", "TENANT_SETTINGS", tenant, Map.of("displayName", name, "primaryColor", color));
@@ -4376,11 +3788,7 @@ public class OrganizationService {
   public Map<String, Object> resetBranding(long actor) {
     requireBranding(actor);
     String tenant = com.doan.sflow.tenancy.TenantContext.current();
-    masterJdbc.update(
-        "update public.tenants set"
-            + " branding_display_name=null,logo_url=null,primary_color=null,updated_at=now() where"
-            + " code=?",
-        tenant);
+    masterQuery.nativeUpdate(MasterQueryText.Q_4028, tenant);
     Map<String, Object> result = branding(actor);
     auditEntity("BRANDING_CHANGE", "TENANT_SETTINGS", tenant, Map.of("action", "RESET"));
     return result;
@@ -4419,10 +3827,7 @@ public class OrganizationService {
       } else throw error("MSG-84", "Chỉ nhận logo PNG, JPEG hoặc SVG", HttpStatus.BAD_REQUEST);
       String dataUrl = "data:" + type + ";base64," + Base64.getEncoder().encodeToString(bytes);
       String tenantCode = com.doan.sflow.tenancy.TenantContext.current();
-      masterJdbc.update(
-          "update public.tenants set logo_url=?,updated_at=now() where code=?",
-          dataUrl,
-          tenantCode);
+      masterQuery.nativeUpdate(MasterQueryText.Q_4067, dataUrl, tenantCode);
       Map<String, Object> result = branding(actor);
       auditEntity("BRANDING_CHANGE", "TENANT_SETTINGS", tenantCode, Map.of("action", "LOGO_UPLOAD"));
       return result;
@@ -4460,20 +3865,21 @@ public class OrganizationService {
           "MSG-81",
           "Không thể tự xoá tài khoản quản trị cuối cùng",
           HttpStatus.UNPROCESSABLE_ENTITY);
-    Integer manages =
-        jdbc.queryForObject(
-            "select count(*) from departments where manager_user_id=? or deputy_manager_user_id=?",
-            Integer.class,
-            id,
-            id);
-    if (manages != null && manages > 0)
+    if (departmentRepository.countByManagerUserIdOrDeputyManagerUserId(id, id) > 0)
       throw error(
           "MSG-83",
           "Hãy chuyển quyền quản lý đơn vị trước khi xoá người dùng",
           HttpStatus.UNPROCESSABLE_ENTITY);
     cancelUserDelegations(id);
-    jdbc.update(
-        "update users set status='INACTIVE',deleted_at=now(),updated_at=now() where id=?", id);
+    userRepository
+        .findById(id)
+        .ifPresent(
+            entity -> {
+              entity.setStatus("INACTIVE");
+              entity.setDeletedAt(java.time.OffsetDateTime.now());
+              entity.setUpdatedAt(java.time.OffsetDateTime.now());
+              userRepository.save(entity);
+            });
     audit(actor, "USER_DELETE", id, Map.of("username", target.get("username")));
   }
 
@@ -4487,26 +3893,30 @@ public class OrganizationService {
     if (reason == null || reason.trim().length() < 5 || reason.length() > 500)
       throw error("MSG-58", "reason phải dài 5–500 ký tự", HttpStatus.BAD_REQUEST);
     ensureNotLastSystemAdmin(id);
-    Integer manages =
-        jdbc.queryForObject(
-            "select count(*) from departments where manager_user_id=? or deputy_manager_user_id=?",
-            Integer.class,
-            id,
-            id);
-    if (manages != null && manages > 0)
+    if (departmentRepository.countByManagerUserIdOrDeputyManagerUserId(id, id) > 0)
       throw error(
           "MSG-83",
           "Hãy chuyển quyền quản lý đơn vị trước khi ẩn danh",
           HttpStatus.UNPROCESSABLE_ENTITY);
     cancelUserDelegations(id);
-    jdbc.update(
-        "update users set"
-            + " full_name=?,username=?,email=?,phone=null,gender=null,birth_date=null,avatar_url=null,status='INACTIVE',deleted_at=now(),failed_login_attempts=0,locked_until=null,updated_at=now()"
-            + " where id=?",
-        "Người dùng đã xoá #" + id,
-        "deleted-" + id,
-        "deleted-" + id + "@invalid",
-        id);
+    userRepository
+        .findById(id)
+        .ifPresent(
+            entity -> {
+              entity.setFullName("Người dùng đã xoá #" + id);
+              entity.setUsername("deleted-" + id);
+              entity.setEmail("deleted-" + id + "@invalid");
+              entity.setPhone(null);
+              entity.setGender(null);
+              entity.setBirthDate(null);
+              entity.setAvatarUrl(null);
+              entity.setStatus("INACTIVE");
+              entity.setDeletedAt(java.time.OffsetDateTime.now());
+              entity.setFailedLoginAttempts(0);
+              entity.setLockedUntil(null);
+              entity.setUpdatedAt(java.time.OffsetDateTime.now());
+              userRepository.save(entity);
+            });
     audit(actor, "USER_ANONYMIZE", id, Map.of("reason", reason.trim()));
     try {
       if (ragServiceInternalClient.anonymizePersonalData(id) == null) {
@@ -4520,11 +3930,10 @@ public class OrganizationService {
   }
 
   private void cancelUserDelegations(long userId) {
-    jdbc.update(
-        "update delegations set status='CANCELLED' where status='ACTIVE' "
-            + "and (delegator_id=? or delegate_id=?)",
-        userId,
-        userId);
+    tenantQuery.execute(
+        "update Delegation d set d.status='CANCELLED' where d.status='ACTIVE'"
+            + " and (d.delegatorId=?1 or d.delegateId=?2)",
+        userId, userId);
   }
 
   /**
@@ -4535,10 +3944,10 @@ public class OrganizationService {
     if (!hasPermission(actor, "USER_EDIT"))
       throw error("MSG-30", "Thiếu quyền USER_EDIT", HttpStatus.FORBIDDEN);
     Map<String, Object> profile = user(id);
-    List<Map<String, Object>> tickets = jdbc.queryForList(
-        "select t.ticket_code as \"ticketCode\",f.name as \"title\",t.submitted_at as \"submittedAt\""
-            + " from tickets t left join form_templates f on f.id=t.form_id"
-            + " where t.submitter_id=? order by t.submitted_at desc nulls last,t.id desc",
+    List<Map<String, Object>> tickets = tenantQuery.rows(
+        "select t.ticketCode as ticketCode,f.name as title,t.submittedAt as submittedAt"
+            + " from Ticket t left join FormTemplate f on f.id=t.formId"
+            + " where t.submitterId=?1 order by t.submittedAt desc nulls last,t.id desc",
         id);
     Map<String, Object> assistant = ragServiceInternalClient.fetchPersonalData(id);
     if (assistant == null)
@@ -4558,18 +3967,18 @@ public class OrganizationService {
     result.put("roles", rolesOfUser(id).stream()
         .map(r -> Objects.toString(r.get("roleName"), "")).toList());
     result.put("tickets", tickets);
-    Integer processed = jdbc.queryForObject(
-        "select count(*) from ticket_steps where assignee_user_id=? and action_at is not null",
-        Integer.class, id);
-    result.put("processedStepCount", processed == null ? 0 : processed);
-    result.put("delegations", jdbc.queryForList(
-        "select d.id,d.status,d.start_date as \"startDate\",d.end_date as \"endDate\","
-            + " target.full_name as \"delegateName\" from delegations d"
-            + " left join users target on target.id=d.delegate_id"
-            + " where d.delegator_id=? order by d.start_date desc,d.id desc", id));
-    result.put("notifications", jdbc.queryForList(
-        "select id,type,title,created_at as \"createdAt\" from notifications"
-            + " where user_id=? order by created_at desc limit 200", id));
+    long processed = tenantQuery.count(
+        "select count(ts) from TicketStep ts where ts.assigneeUserId=?1 and ts.actionAt is not null", id);
+    result.put("processedStepCount", processed);
+    result.put("delegations", tenantQuery.rows(
+        "select d.id as id,d.status as status,d.startDate as startDate,d.endDate as endDate,"
+            + " target.fullName as delegateName from Delegation d left join User target"
+            + " on target.id=d.delegateId where d.delegatorId=?1"
+            + " order by d.startDate desc,d.id desc", id));
+    result.put("notifications", tenantQuery.rowsPaged(
+        "select n.id as id,n.type as type,n.title as title,n.createdAt as createdAt"
+            + " from Notification n where n.userId=?1 order by n.createdAt desc",
+        200, 0, id));
     result.put("assistant", assistant);
     result.put("exportedAt", java.time.Instant.now().toString());
     audit(actor, "USER_EXPORT_DATA", id, Map.of("targetUserId", id));
@@ -4581,30 +3990,21 @@ public class OrganizationService {
   }
 
   private boolean hasSystemRole(long id) {
-    Integer n =
-        jdbc.queryForObject(
-            "select count(*) from (select ur.role_id from user_roles ur where ur.user_id=?"
-                + " union select pr.role_id from position_roles pr join users u on"
-                + " u.position_id=pr.position_id where u.id=?) held join roles r on r.id=held.role_id"
-                + " where r.is_system=true",
-            Integer.class,
-            id,
-            id);
-    return n != null && n > 0;
+    List<Long> held = heldRoleIds(id);
+    if (held.isEmpty()) return false;
+    return tenantQuery.exists("select count(r) from Role r where r.isSystem=true and r.id in ?1", held);
   }
 
   private void ensureNotLastSystemAdmin(long id) {
     if (!hasSystemRole(id)) return;
-    Integer n =
-        jdbc.queryForObject(
-            "select count(distinct u.id) from users u where u.status='ACTIVE' and u.id<>? and ("
-                + "exists(select 1 from user_roles ur join roles r on r.id=ur.role_id where"
-                + " ur.user_id=u.id and r.is_system=true) or exists(select 1 from position_roles pr"
-                + " join roles r on r.id=pr.role_id where pr.position_id=u.position_id and"
-                + " r.is_system=true))",
-            Integer.class,
+    long n =
+        tenantQuery.count(
+            "select count(distinct u) from User u where u.status='ACTIVE' and u.id<>?1"
+                + " and (u.id in (select ur.user.id from UserRole ur join ur.role r where r.isSystem=true)"
+                + " or u.position.id in (select pr.position.id from PositionRole pr join pr.role r"
+                + " where r.isSystem=true))",
             id);
-    if (n == null || n == 0)
+    if (n == 0)
       throw error(
           "MSG-81",
           "Không thể gỡ người dùng giữ vai trò hệ thống cuối cùng",
@@ -4614,16 +4014,22 @@ public class OrganizationService {
   private void audit(long actor, String action, long target, Object detail) {
     try {
       String json = new tools.jackson.databind.ObjectMapper().writeValueAsString(detail);
-      jdbc.update(
-          "insert into tenant_audit_logs(actor_user_id,action,entity_type,target_id,detail)"
-              + " values(?,?,'USER',?,?::jsonb)",
-          actor,
-          action,
-          Long.toString(target),
-          json);
+      auditLogRepository.save(auditLog(actor, action, "USER", Long.toString(target), json));
     } catch (Exception ex) {
       throw error("MSG-58", "Không thể ghi nhật ký kiểm toán", HttpStatus.INTERNAL_SERVER_ERROR);
     }
+  }
+
+  private TenantAuditLog auditLog(
+      long actor, String action, String entityType, String targetId, String detailJson) {
+    TenantAuditLog log = new TenantAuditLog();
+    log.setActorUserId(actor);
+    log.setAction(action);
+    log.setEntityType(entityType);
+    log.setTargetId(targetId);
+    log.setDetail(detailJson);
+    log.setCreatedAt(java.time.OffsetDateTime.now());
+    return log;
   }
 
   /**
@@ -4633,20 +4039,14 @@ public class OrganizationService {
   private void auditEntity(String action, String entityType, Object target, Object detail) {
     try {
       String json = objectMapper.writeValueAsString(detail == null ? Map.of() : detail);
-      jdbc.update(
-          "insert into tenant_audit_logs(actor_user_id,action,entity_type,target_id,detail)"
-              + " values(?,?,?,?,?::jsonb)",
-          currentActor(),
-          action,
-          entityType,
-          Objects.toString(target, null),
-          json);
+      auditLogRepository.save(
+          auditLog(currentActor(), action, entityType, Objects.toString(target, null), json));
     } catch (Exception ex) {
       log.warn("Không ghi được nhật ký tenant action={} entity={} target={}", action, entityType, target, ex);
     }
   }
 
-  public Map<String, Object> platformAdmins(
+  public PageResult<Map<String, Object>> platformAdmins(
       long actor, int page, int size, String status, String q) {
     requirePlatformAdmin(actor);
     if (page < 0 || size < 1 || size > 100)
@@ -4657,7 +4057,7 @@ public class OrganizationService {
             + " lower(?) or lower(coalesce(a.full_name,'')) like lower(?) or"
             + " lower(coalesce(a.email,'')) like lower(?))";
     List<Map<String, Object>> data =
-        jdbc.queryForList(
+        masterQuery.nativeRows(
             "select a.id,a.username,a.full_name as \"fullName\",a.email,a.status,a.last_login_at as"
                 + " \"lastLoginAt\",a.locked_until as \"lockedUntil\",a.created_at as \"createdAt\""
                 + " from public.system_admins a"
@@ -4672,7 +4072,7 @@ public class OrganizationService {
             size,
             page * size);
     Long total =
-        jdbc.queryForObject(
+        masterQuery.nativeScalar(
             "select count(*) from public.system_admins a" + where,
             Long.class,
             status,
@@ -4681,10 +4081,8 @@ public class OrganizationService {
             like,
             like,
             like);
-    return Map.of(
-        "data",
+    return PageResult.of(
         data,
-        "meta",
         PageMeta.builder()
             .page(page)
             .size(size)
@@ -4707,16 +4105,10 @@ public class OrganizationService {
       throw error("MSG-58", "Thông tin quản trị viên không hợp lệ", HttpStatus.BAD_REQUEST);
     boolean usernameExists =
         Boolean.TRUE.equals(
-            jdbc.queryForObject(
-                "select exists(select 1 from public.system_admins where lower(username)=lower(?))",
-                Boolean.class,
-                username));
+            masterQuery.nativeScalar(MasterQueryText.Q_4501, Boolean.class, username));
     boolean emailExists =
         Boolean.TRUE.equals(
-            jdbc.queryForObject(
-                "select exists(select 1 from public.system_admins where lower(email)=lower(?))",
-                Boolean.class,
-                email));
+            masterQuery.nativeScalar(MasterQueryText.Q_4504, Boolean.class, email));
     if (usernameExists || emailExists) {
       List<FieldErrorDetail> fields = new ArrayList<>();
       if (usernameExists)
@@ -4741,15 +4133,7 @@ public class OrganizationService {
         req.get("initialPassword") instanceof String s && !s.isBlank() ? s : randomPassword();
     validateInitialPassword(initial);
     Long id =
-        jdbc.queryForObject(
-            "insert into"
-                + " public.system_admins(username,password_hash,full_name,email,status,must_change_password)"
-                + " values(?,?,?,?,'ACTIVE',true) returning id",
-            Long.class,
-            username,
-            passwordEncoder.encode(initial),
-            name,
-            email);
+        masterQuery.nativeScalar(MasterQueryText.Q_4529, Long.class, username, passwordEncoder.encode(initial), name, email);
     platformAudit(
         actor, "ADMIN_CREATE", Objects.requireNonNull(id), Map.of("username", username));
     boolean mailSent = credentialMailOutbox.enqueuePlatformAdminCredentials(email, name, username, initial, false);
@@ -4771,17 +4155,14 @@ public class OrganizationService {
     Map<String, Object> target = platformAdmin(id);
     if ("INACTIVE".equals(status) && "ACTIVE".equals(target.get("status"))) {
       Integer remaining =
-          jdbc.queryForObject(
-              "select count(*) from public.system_admins where status='ACTIVE' and id<>?",
-              Integer.class,
-              id);
+          masterQuery.nativeScalar(MasterQueryText.Q_4551, Integer.class, id);
       if (remaining == null || remaining == 0)
         throw error(
             "MSG-71",
             "Không thể khoá tài khoản quản trị viên đang hoạt động cuối cùng",
             HttpStatus.UNPROCESSABLE_ENTITY);
     }
-    jdbc.update("update public.system_admins set status=? where id=?", status, id);
+    masterQuery.nativeUpdate(MasterQueryText.Q_4402, status, id);
     platformAudit(actor, "ADMIN_LOCK", id, Map.of("status", status));
     return platformAdmin(id);
   }
@@ -4790,8 +4171,7 @@ public class OrganizationService {
   public Map<String, Object> unlockPlatformAdmin(long actor, long id) {
     requirePlatformAdmin(actor);
     Map<String, Object> target = platformAdmin(id);
-    jdbc.update(
-        "update public.system_admins set failed_login_attempts=0,locked_until=null where id=?", id);
+    masterQuery.nativeUpdate(MasterQueryText.Q_4411, id);
     platformAudit(actor, "ADMIN_LOCK", id, Map.of("unlocked", true));
     return platformAdmin(id);
   }
@@ -4801,12 +4181,7 @@ public class OrganizationService {
     requirePlatformAdmin(actor);
     Map<String, Object> target = platformAdmin(id);
     String password = randomPassword();
-    jdbc.update(
-        "update public.system_admins set"
-            + " password_hash=?,failed_login_attempts=0,locked_until=null,must_change_password=true"
-            + " where id=?",
-        passwordEncoder.encode(password),
-        id);
+    masterQuery.nativeUpdate(MasterQueryText.Q_4421, passwordEncoder.encode(password), id);
     boolean mailSent = credentialMailOutbox.enqueuePlatformAdminCredentials(
         Objects.toString(target.get("email"), ""),
         Objects.toString(target.get("fullName"), ""),
@@ -4822,10 +4197,7 @@ public class OrganizationService {
 
   private void requirePlatformAdmin(long actor) {
     Integer n =
-        jdbc.queryForObject(
-            "select count(*) from public.system_admins where id=? and status='ACTIVE'",
-            Integer.class,
-            actor);
+        masterQuery.nativeScalar(MasterQueryText.Q_4599, Integer.class, actor);
     if (n == null || n == 0)
       throw error(
           "MSG-30",
@@ -4835,12 +4207,7 @@ public class OrganizationService {
 
   private Map<String, Object> platformAdmin(long id) {
     try {
-      return jdbc.queryForMap(
-          "select id,username,full_name as \"fullName\",email,status,must_change_password as"
-              + " \"mustChangePassword\",failed_login_attempts as"
-              + " \"failedLoginAttempts\",locked_until as \"lockedUntil\",last_login_at as"
-              + " \"lastLoginAt\",created_at as \"createdAt\" from public.system_admins where id=?",
-          id);
+      return masterQuery.nativeRow(MasterQueryText.Q_4579, id);
     } catch (org.springframework.dao.EmptyResultDataAccessException e) {
       throw error("MSG-32", "Không tìm thấy quản trị viên", HttpStatus.NOT_FOUND);
     }
@@ -4881,12 +4248,7 @@ public class OrganizationService {
       enriched.put("targetType", platformAuditTargetType(action));
       if (tenantId != null) enriched.put("tenantId", Long.toString(tenantId));
       String json = new tools.jackson.databind.ObjectMapper().writeValueAsString(enriched);
-      jdbc.update(
-          "insert into public.platform_audit_logs(actor_admin_id,action,detail)"
-              + " values(?,?,?::jsonb)",
-          actor,
-          action,
-          json);
+      masterQuery.nativeUpdate(MasterQueryText.Q_4488, actor, action, json);
     } catch (Exception ex) {
       throw error("MSG-58", "Không thể ghi nhật ký nền tảng", HttpStatus.INTERNAL_SERVER_ERROR);
     }
@@ -4902,38 +4264,26 @@ public class OrganizationService {
   }
 
   public List<Map<String, Object>> orgLevels() {
-    return jdbc.queryForList(
-        "select l.id,l.level_name as \"levelName\",l.level_order as"
-            + " \"levelOrder\",l.description,(select count(*) from departments d where"
-            + " d.level_id=l.id) as \"departmentCount\" from org_levels l order by l.level_order");
+    return tenantQuery.rows(
+        "select l.id as id,l.levelName as levelName,l.levelOrder as levelOrder,"
+            + "l.description as description,(select count(d) from Department d where"
+            + " d.orgLevel.id=l.id) as departmentCount from OrgLevel l order by l.levelOrder");
   }
 
   @Transactional
   public Map<String, Object> createOrgLevel(Map<String, Object> req) {
     String name = required(req, "levelName");
-    Integer count = jdbc.queryForObject("select count(*) from org_levels", Integer.class);
-    if (count != null && count >= 5)
+    if (orgLevelRepository.count() >= 5)
       throw error("MSG-72", "Không thể tạo quá 5 cấp tổ chức", HttpStatus.UNPROCESSABLE_ENTITY);
-    if (jdbc.queryForObject(
-        "select exists(select 1 from org_levels where lower(level_name)=lower(?))",
-        Boolean.class,
-        name)) throw error("MSG-61", "Tên cấp tổ chức đã tồn tại", HttpStatus.BAD_REQUEST);
-    Integer order =
-        jdbc.queryForObject("select coalesce(max(level_order),0)+1 from org_levels", Integer.class);
-    KeyHolder key = new GeneratedKeyHolder();
-    jdbc.update(
-        c -> {
-          var p =
-              c.prepareStatement(
-                  "insert into org_levels(level_name,level_order,description) values(?,?,?)",
-                  new String[] {"id"});
-          p.setString(1, name);
-          p.setInt(2, order == null ? 1 : order);
-          p.setString(3, (String) req.get("description"));
-          return p;
-        },
-        key);
-    Map<String, Object> created = orgLevel(Objects.requireNonNull(key.getKey()).longValue());
+    if (orgLevelRepository.existsByLevelNameIgnoreCase(name))
+      throw error("MSG-61", "Tên cấp tổ chức đã tồn tại", HttpStatus.BAD_REQUEST);
+    OrgLevel last = orgLevelRepository.findFirstByOrderByLevelOrderDesc();
+    int order = last == null ? 1 : last.getLevelOrder() + 1;
+    OrgLevel entity = new OrgLevel();
+    entity.setLevelName(name);
+    entity.setLevelOrder(order);
+    entity.setDescription((String) req.get("description"));
+    Map<String, Object> created = orgLevel(orgLevelRepository.save(entity).getId());
     auditEntity("ORG_CHANGE", "ORG_LEVEL", created.get("id"), Map.of("action", "CREATE", "name", name));
     return created;
   }
@@ -4942,16 +4292,17 @@ public class OrganizationService {
   public Map<String, Object> updateOrgLevel(long id, Map<String, Object> req) {
     Map<String, Object> old = orgLevel(id);
     String name = Objects.toString(req.getOrDefault("levelName", old.get("levelName")));
-    if (jdbc.queryForObject(
-        "select exists(select 1 from org_levels where lower(level_name)=lower(?) and id<>?)",
-        Boolean.class,
-        name,
-        id)) throw error("MSG-61", "Tên cấp tổ chức đã tồn tại", HttpStatus.BAD_REQUEST);
-    jdbc.update(
-        "update org_levels set level_name=?,description=? where id=?",
-        name,
-        req.getOrDefault("description", old.get("description")),
-        id);
+    if (orgLevelRepository.existsByLevelNameIgnoreCaseAndIdNot(name, id))
+      throw error("MSG-61", "Tên cấp tổ chức đã tồn tại", HttpStatus.BAD_REQUEST);
+    orgLevelRepository
+        .findById(id)
+        .ifPresent(
+            entity -> {
+              entity.setLevelName(name);
+              entity.setDescription(
+                  Objects.toString(req.getOrDefault("description", old.get("description")), null));
+              orgLevelRepository.save(entity);
+            });
     Map<String, Object> updated = orgLevel(id);
     auditEntity("ORG_CHANGE", "ORG_LEVEL", id, Map.of("action", "UPDATE", "name", name));
     return updated;
@@ -4960,7 +4311,7 @@ public class OrganizationService {
   @Transactional
   public List<Map<String, Object>> reorderOrgLevels(List<Long> ids) {
     List<Long> existing =
-        jdbc.query("select id from org_levels order by level_order", (rs, n) -> rs.getLong(1));
+        tenantQuery.scalars("select l.id from OrgLevel l order by l.levelOrder", Long.class);
     if (ids == null
         || ids.size() != existing.size()
         || new HashSet<>(ids).size() != ids.size()
@@ -4969,8 +4320,11 @@ public class OrganizationService {
           "MSG-58",
           "orderedIds phải chứa chính xác một lần tất cả cấp tổ chức",
           HttpStatus.BAD_REQUEST);
-    for (int i = 0; i < ids.size(); i++)
-      jdbc.update("update org_levels set level_order=? where id=?", i + 1, ids.get(i));
+    for (int i = 0; i < ids.size(); i++) {
+      OrgLevel level = orgLevelRepository.findById(ids.get(i)).orElseThrow();
+      level.setLevelOrder(i + 1);
+      orgLevelRepository.save(level);
+    }
     List<Map<String, Object>> result = orgLevels();
     auditEntity("ORG_CHANGE", "ORG_LEVEL", null, Map.of("action", "REORDER", "orderedIds", ids));
     return result;
@@ -4979,40 +4333,40 @@ public class OrganizationService {
   @Transactional
   public void deleteOrgLevel(long id) {
     orgLevel(id);
-    Integer used =
-        jdbc.queryForObject("select count(*) from departments where level_id=?", Integer.class, id);
-    if (used != null && used > 0)
+    long used = departmentRepository.countByOrgLevelId(id);
+    if (used > 0)
       throw error(
           "MSG-74",
           "Không thể xóa cấp tổ chức đang được đơn vị sử dụng",
           HttpStatus.UNPROCESSABLE_ENTITY);
-    jdbc.update("delete from org_levels where id=?", id);
+    orgLevelRepository.findById(id).ifPresent(orgLevelRepository::delete);
     auditEntity("ORG_CHANGE", "ORG_LEVEL", id, Map.of("action", "DELETE"));
   }
 
   public Map<String, Object> orgLevel(long id) {
-    return one(
-        "select id,level_name as \"levelName\",level_order as \"levelOrder\",description from"
-            + " org_levels where id=?",
-        id);
+    List<Map<String, Object>> rows = tenantQuery.rows(
+        "select l.id as id,l.levelName as levelName,l.levelOrder as levelOrder,"
+            + "l.description as description from OrgLevel l where l.id=?1", id);
+    if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND);
+    return rows.getFirst();
   }
 
   public List<Map<String, Object>> departmentTree() {
     requireOrgPermission("ORG_VIEW");
     List<Map<String, Object>> sourceRows =
-        jdbc.queryForList(
-            "select d.id,d.code as \"deptCode\",d.name as \"deptName\",d.description,d.level_id as"
-                + " \"levelId\",l.level_order as \"levelOrder\",l.level_name as \"levelName\","
-                + "d.parent_id as \"parentId\",p.name as \"parentName\","
-                + "d.manager_user_id as \"managerId\",m.full_name as \"managerName\","
-                + "d.deputy_manager_user_id as \"deputyManagerId\",dm.full_name as \"deputyManagerName\","
-                + "(select count(*) from users u where u.department_id=d.id"
-                + " and u.status='ACTIVE') as \"memberCount\",(select count(*) from departments c"
-                + " where c.parent_id=d.id) as \"childCount\",d.sort_order as \"sortOrder\" from"
-                + " departments d left join org_levels l on l.id=d.level_id"
-                + " left join departments p on p.id=d.parent_id"
-                + " left join users m on m.id=d.manager_user_id"
-                + " left join users dm on dm.id=d.deputy_manager_user_id"
+        tenantQuery.rows(
+            "select d.id as id,d.code as deptCode,d.name as deptName,d.description as description,"
+                + "d.orgLevel.id as levelId,l.levelOrder as levelOrder,l.levelName as levelName,"
+                + "d.parent.id as parentId,p.name as parentName,"
+                + "d.managerUserId as managerId,m.fullName as managerName,"
+                + "d.deputyManagerUserId as deputyManagerId,dm.fullName as deputyManagerName,"
+                + "(select count(u) from User u where u.department.id=d.id"
+                + " and u.status='ACTIVE') as memberCount,"
+                + "(select count(c) from Department c where c.parent.id=d.id) as childCount,"
+                + "d.sortOrder as sortOrder from Department d"
+                + " left join d.orgLevel l left join d.parent p"
+                + " left join User m on m.id=d.managerUserId"
+                + " left join User dm on dm.id=d.deputyManagerUserId"
                 + " order by d.name,d.id");
     List<Map<String, Object>> rows = new ArrayList<>();
     Map<Long, Map<String, Object>> byId = new LinkedHashMap<>();
@@ -5056,7 +4410,7 @@ public class OrganizationService {
     return person;
   }
 
-  public Map<String, Object> pagedDepartments(
+  public PageResult<Map<String, Object>> pagedDepartments(
       int page, int size, Long levelId, Long parentId, String q, String sort) {
     requireOrgPermission("ORG_VIEW");
     if (page < 0 || size < 1 || size > 100)
@@ -5066,60 +4420,47 @@ public class OrganizationService {
     String col = cols.get(parts[0]);
     if (col == null || parts.length != 2 || !Set.of("asc", "desc").contains(parts[1]))
       throw error("MSG-58", "Tham số sort không hợp lệ", HttpStatus.BAD_REQUEST);
-    String where =
-        " where (?::bigint is null or d.level_id=?) and (?::bigint is null or d.parent_id=?) and"
-            + " (?::text is null or lower(d.name) like lower(?) or lower(coalesce(d.code,'')) like"
-            + " lower(?))";
-    String like = q == null || q.isBlank() ? null : "%" + q.trim() + "%";
+    List<String> conditions = new ArrayList<>();
+    List<Object> args = new ArrayList<>();
+    if (levelId != null) {
+      conditions.add("d.orgLevel.id=?" + (args.size() + 1));
+      args.add(levelId);
+    }
+    if (parentId != null) {
+      conditions.add("d.parent.id=?" + (args.size() + 1));
+      args.add(parentId);
+    }
+    if (q != null && !q.isBlank()) {
+      String like = "%" + q.trim() + "%";
+      conditions.add("(lower(d.name) like lower(?" + (args.size() + 1) + ")"
+          + " or lower(coalesce(d.code,'')) like lower(?" + (args.size() + 2) + "))");
+      args.add(like);
+      args.add(like);
+    }
+    String where = conditions.isEmpty() ? "" : " where " + String.join(" and ", conditions);
     String base =
-        " from departments d left join org_levels l on l.id=d.level_id left join departments p on"
-            + " p.id=d.parent_id left join users m on m.id=d.manager_user_id left join users dm on"
-            + " dm.id=d.deputy_manager_user_id";
+        " from Department d left join d.orgLevel l left join d.parent p"
+            + " left join User m on m.id=d.managerUserId"
+            + " left join User dm on dm.id=d.deputyManagerUserId";
+    String select =
+        "select d.id as id,d.code as deptCode,d.name as deptName,d.description as description,"
+            + "d.orgLevel.id as levelId,l.levelName as levelName,d.parent.id as parentId,p.name as parentName,"
+            + "d.managerUserId as managerId,m.fullName as managerName,"
+            + "d.deputyManagerUserId as deputyManagerId,dm.fullName as deputyManagerName,"
+            + "(select count(u) from User u where u.department.id=d.id and u.status='ACTIVE') as memberCount,"
+            + "(select count(c) from Department c where c.parent.id=d.id) as childCount";
     List<Map<String, Object>> data =
-        jdbc.queryForList(
-            "select d.id,d.code as \"deptCode\",d.name as \"deptName\",d.description,d.level_id as"
-                + " \"levelId\",l.level_name as \"levelName\",d.parent_id as \"parentId\",p.name as"
-                + " \"parentName\",d.manager_user_id as \"managerId\",m.full_name as"
-                + " \"managerName\",d.deputy_manager_user_id as \"deputyManagerId\",dm.full_name as"
-                + " \"deputyManagerName\",(select count(*) from users u where u.department_id=d.id"
-                + " and u.status='ACTIVE') as \"memberCount\",(select count(*) from departments c"
-                + " where c.parent_id=d.id) as \"childCount\""
-                + base
-                + where
-                + " order by "
-                + col
-                + " "
-                + parts[1]
-                + ",d.id limit ? offset ?",
-            levelId,
-            levelId,
-            parentId,
-            parentId,
-            q,
-            like,
-            like,
-            size,
-            page * size);
-    Long total =
-        jdbc.queryForObject(
-            "select count(*)" + base + where,
-            Long.class,
-            levelId,
-            levelId,
-            parentId,
-            parentId,
-            q,
-            like,
-            like);
-    return Map.of(
-        "data",
+        tenantQuery.rowsPaged(
+            select + base + where + " order by " + col + " " + parts[1] + ",d.id",
+            size, page * size, args.toArray());
+    long total = tenantQuery.count("select count(d)" + base + where, args.toArray());
+    return PageResult.of(
         data,
-        "meta",
         PageMeta.builder()
             .page(page)
             .size(size)
-            .totalElements(total == null ? 0 : total)
-            .totalPages((int) Math.ceil((total == null ? 0 : total) / (double) size))
+            .totalElements(total)
+            .totalPages((int) Math.ceil(total / (double) size))
             .sort(parts[0] + "," + parts[1])
             .build());
   }
@@ -5134,12 +4475,7 @@ public class OrganizationService {
     String deptCode = (String) request.getOrDefault("deptCode", request.get("code"));
     if (deptCode != null && !deptCode.isBlank()) {
       lockDepartmentCode(deptCode.trim());
-      Boolean duplicate =
-          jdbc.queryForObject(
-              "select exists(select 1 from departments where lower(code)=lower(?))",
-              Boolean.class,
-              deptCode.trim());
-      if (Boolean.TRUE.equals(duplicate))
+      if (departmentRepository.existsByCodeIgnoreCase(deptCode.trim()))
         throw duplicateCode("deptCode", "Mã đơn vị đã tồn tại");
     }
     Long parent = number(request.get("parentId"));
@@ -5152,54 +4488,40 @@ public class OrganizationService {
             "MSG-52", "Cây phòng ban không được vượt quá 5 cấp", HttpStatus.UNPROCESSABLE_ENTITY);
     }
     int departmentLevel = level;
-    Long levelId =
-        jdbc.query(
-            "select id from org_levels where level_order=?",
-            rs -> rs.next() ? rs.getLong(1) : null,
-            departmentLevel);
-    if (levelId == null)
-      throw error("MSG-76", "Chưa cấu hình cấp tổ chức tương ứng", HttpStatus.UNPROCESSABLE_ENTITY);
-    if (request.get("levelId") instanceof Number requested && requested.longValue() != levelId)
+    OrgLevel levelEntity =
+        orgLevelRepository.findByLevelOrder(departmentLevel).orElseThrow(() ->
+            error("MSG-76", "Chưa cấu hình cấp tổ chức tương ứng", HttpStatus.UNPROCESSABLE_ENTITY));
+    if (request.get("levelId") instanceof Number requested && requested.longValue() != levelEntity.getId())
       throw error(
           "MSG-76",
           "Cấp của đơn vị phải liền sau cấp của đơn vị cha",
           HttpStatus.UNPROCESSABLE_ENTITY);
-    KeyHolder key = new GeneratedKeyHolder();
-    jdbc.update(
-        c -> {
-          var ps =
-              c.prepareStatement(
-                  "insert into"
-                      + " departments(name,parent_id,code,level,level_id,description,manager_user_id,deputy_manager_user_id,sort_order)"
-                      + " values(?,?,?,?,?,?,?,?,?)",
-                  new String[] {"id"});
-          ps.setString(1, name);
-          if (parent == null) ps.setNull(2, java.sql.Types.BIGINT);
-          else ps.setLong(2, parent);
-          ps.setString(3, (String) request.getOrDefault("deptCode", request.get("code")));
-          ps.setInt(4, departmentLevel);
-          ps.setLong(5, levelId);
-          ps.setString(6, (String) request.get("description"));
-          setLong(ps, 7, number(request.get("managerId")));
-          setLong(ps, 8, number(request.get("deputyManagerId")));
-          ps.setInt(9, number(request.getOrDefault("sortOrder", 0)).intValue());
-          return ps;
-        },
-        key);
-    Map<String, Object> created = department(Objects.requireNonNull(key.getKey()).longValue());
+    Department entity = new Department();
+    entity.setName(name);
+    entity.setParent(parent == null ? null : departmentRepository.findById(parent).orElseThrow());
+    entity.setCode((String) request.getOrDefault("deptCode", request.get("code")));
+    entity.setLevel(departmentLevel);
+    entity.setOrgLevel(levelEntity);
+    entity.setDescription((String) request.get("description"));
+    entity.setManagerUserId(number(request.get("managerId")));
+    entity.setDeputyManagerUserId(number(request.get("deputyManagerId")));
+    entity.setSortOrder(number(request.getOrDefault("sortOrder", 0)).intValue());
+    entity.setCreatedAt(java.time.OffsetDateTime.now());
+    Map<String, Object> created = department(departmentRepository.save(entity).getId());
     auditEntity("ORG_CHANGE", "DEPARTMENT", created.get("id"), Map.of("action", "CREATE", "name", name));
     return created;
   }
 
   public Map<String, Object> department(long id) {
     requireOrgPermission("ORG_VIEW");
-    return one(
-        "select d.id,d.code as \"deptCode\",d.name as \"deptName\",d.description,d.level,d.level_id"
-            + " as \"levelId\",l.level_name as \"levelName\",d.parent_id as"
-            + " \"parentId\",d.manager_user_id as \"managerId\",d.deputy_manager_user_id as"
-            + " \"deputyManagerId\",d.sort_order as \"sortOrder\" from departments d left join"
-            + " org_levels l on l.id=d.level_id where d.id=?",
-        id);
+    List<Map<String, Object>> rows = tenantQuery.rows(
+        "select d.id as id,d.code as deptCode,d.name as deptName,d.description as description,"
+            + "d.level as level,d.orgLevel.id as levelId,l.levelName as levelName,"
+            + "d.parent.id as parentId,d.managerUserId as managerId,"
+            + "d.deputyManagerUserId as deputyManagerId,d.sortOrder as sortOrder"
+            + " from Department d left join d.orgLevel l where d.id=?1", id);
+    if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND);
+    return rows.getFirst();
   }
 
   @Transactional
@@ -5225,29 +4547,23 @@ public class OrganizationService {
     if (level > 5)
       throw error(
           "MSG-76", "Cây đơn vị không được vượt quá 5 cấp", HttpStatus.UNPROCESSABLE_ENTITY);
-    Long levelId =
-        jdbc.query(
-            "select id from org_levels where level_order=?",
-            rs -> rs.next() ? rs.getLong(1) : null,
-            level);
-    if (levelId == null)
-      throw error("MSG-76", "Chưa cấu hình cấp tổ chức tương ứng", HttpStatus.UNPROCESSABLE_ENTITY);
+    OrgLevel levelEntity =
+        orgLevelRepository.findByLevelOrder(level).orElseThrow(() ->
+            error("MSG-76", "Chưa cấu hình cấp tổ chức tương ứng", HttpStatus.UNPROCESSABLE_ENTITY));
     Object code =
         request.getOrDefault("deptCode", request.getOrDefault("code", old.get("deptCode")));
-    jdbc.update(
-        "update departments set"
-            + " name=?,parent_id=?,code=?,level=?,level_id=?,description=?,manager_user_id=?,deputy_manager_user_id=?,sort_order=?"
-            + " where id=?",
-        name,
-        parent,
-        code,
-        level,
-        levelId,
-        request.getOrDefault("description", old.get("description")),
-        request.getOrDefault("managerId", old.get("managerId")),
-        request.getOrDefault("deputyManagerId", old.get("deputyManagerId")),
-        number(request.getOrDefault("sortOrder", old.get("sortOrder"))),
-        id);
+    Department entity = departmentRepository.findById(id).orElseThrow();
+    entity.setName(name);
+    entity.setParent(parent == null ? null : departmentRepository.findById(parent).orElseThrow());
+    entity.setCode(code == null ? null : code.toString());
+    entity.setLevel(level);
+    entity.setOrgLevel(levelEntity);
+    entity.setDescription(
+        Objects.toString(request.getOrDefault("description", old.get("description")), null));
+    entity.setManagerUserId(number(request.getOrDefault("managerId", old.get("managerId"))));
+    entity.setDeputyManagerUserId(number(request.getOrDefault("deputyManagerId", old.get("deputyManagerId"))));
+    entity.setSortOrder(number(request.getOrDefault("sortOrder", old.get("sortOrder"))).intValue());
+    departmentRepository.save(entity);
     Map<String, Object> updated = department(id);
     auditEntity("ORG_CHANGE", "DEPARTMENT", id, Map.of("action", "UPDATE", "name", name));
     return updated;
@@ -5263,31 +4579,36 @@ public class OrganizationService {
           "Không thể chuyển đơn vị xuống bên dưới chính nó",
           HttpStatus.UNPROCESSABLE_ENTITY);
     int level = parent == null ? 1 : ((Number) department(parent).get("level")).intValue() + 1;
-    Integer branchDepth =
-        jdbc.queryForObject(
-            "with recursive tree as (select id,level from departments where id=? union all select"
-                + " d.id,d.level from departments d join tree t on d.parent_id=t.id) select"
-                + " max(level)-min(level) from tree",
-            Integer.class,
-            id);
-    if (level + (branchDepth == null ? 0 : branchDepth) > 5)
+    List<Department> subtree = subtree(id);
+    int minLevel = subtree.stream().mapToInt(Department::getLevel).min().orElse(level);
+    int maxLevel = subtree.stream().mapToInt(Department::getLevel).max().orElse(level);
+    int branchDepth = maxLevel - minLevel;
+    if (level + branchDepth > 5)
       throw error("MSG-76", "Nhánh đơn vị vượt quá 5 cấp", HttpStatus.UNPROCESSABLE_ENTITY);
-    Long levelId =
-        jdbc.query(
-            "select id from org_levels where level_order=?",
-            rs -> rs.next() ? rs.getLong(1) : null,
-            level);
-    if (levelId == null)
-      throw error("MSG-76", "Chưa cấu hình cấp tổ chức tương ứng", HttpStatus.UNPROCESSABLE_ENTITY);
-    jdbc.update("update departments set parent_id=? where id=?", parent, id);
-    jdbc.update(
-        "with recursive tree as (select id,0 as depth from departments where id=? union all select"
-            + " d.id,t.depth+1 from departments d join tree t on d.parent_id=t.id) update"
-            + " departments d set level=?+tree.depth,level_id=l.id from tree join org_levels l on"
-            + " l.level_order=?+tree.depth where d.id=tree.id",
-        id,
-        level,
-        level);
+    orgLevelRepository.findByLevelOrder(level).orElseThrow(() ->
+        error("MSG-76", "Chưa cấu hình cấp tổ chức tương ứng", HttpStatus.UNPROCESSABLE_ENTITY));
+    // Chụp cây CŨ trước khi đổi parent của root: SQL cũ tính depth theo cây trước move.
+    Map<Long, Long> oldParentByDepartment = new HashMap<>();
+    for (Department all : departmentRepository.findAll())
+      oldParentByDepartment.put(all.getId(), all.getParent() == null ? null : all.getParent().getId());
+    Department entity = departmentRepository.findById(id).orElseThrow();
+    entity.setParent(parent == null ? null : departmentRepository.findById(parent).orElseThrow());
+    departmentRepository.save(entity);
+    for (Department node : subtree) {
+      // SQL cũ dùng depth trong cây (root = 0) và join org_levels: thiếu cấp thì bỏ qua node đó.
+      int depth = 0;
+      Long cursor = node.getId();
+      while (cursor != null && !cursor.equals(id) && depth < 100) {
+        cursor = oldParentByDepartment.get(cursor);
+        depth++;
+      }
+      int targetLevel = level + depth;
+      OrgLevel nodeLevel = orgLevelRepository.findByLevelOrder(targetLevel).orElse(null);
+      if (nodeLevel == null) continue;
+      node.setLevel(targetLevel);
+      node.setOrgLevel(nodeLevel);
+      departmentRepository.save(node);
+    }
     Map<String, Object> moved = department(id);
     auditEntity("ORG_CHANGE", "DEPARTMENT", id, Map.of("action", "MOVE", "parentId", parent));
     return moved;
@@ -5297,60 +4618,74 @@ public class OrganizationService {
   public void deleteDepartment(long id) {
     requireOrgPermission("ORG_EDIT");
     department(id);
-    Integer count =
-        jdbc.queryForObject(
-            "select (select count(*) from departments where parent_id=?)+(select count(*) from"
-                + " users where department_id=? and status='ACTIVE')",
-            Integer.class,
-            id,
-            id);
-    if (count != null && count > 0)
+    long count = departmentRepository.countByParentId(id)
+        + tenantQuery.count("select count(u) from User u where u.department.id=?1 and u.status='ACTIVE'", id);
+    if (count > 0)
       throw error(
           "MSG-77",
           "Không thể xóa đơn vị đang có nhân viên hoặc đơn vị con",
           HttpStatus.UNPROCESSABLE_ENTITY);
-    jdbc.update("update users set department_id=null where department_id=? and status<>'ACTIVE'", id);
-    jdbc.update("delete from departments where id=?", id);
+    tenantQuery.execute(
+        "update User u set u.department=null where u.department.id=?1 and u.status<>'ACTIVE'", id);
+    departmentRepository.findById(id).ifPresent(departmentRepository::delete);
     auditEntity("ORG_CHANGE", "DEPARTMENT", id, Map.of("action", "DELETE"));
   }
 
   private boolean isDescendant(long candidate, long ancestor) {
-    Integer n =
-        jdbc.queryForObject(
-            "with recursive tree as (select id,parent_id from departments where id=? union all"
-                + " select d.id,d.parent_id from departments d join tree t on d.parent_id=t.id)"
-                + " select count(*) from tree where id=?",
-            Integer.class,
-            ancestor,
-            candidate);
-    return n != null && n > 0;
+    return subtree(ancestor).stream().anyMatch(d -> d.getId() == candidate);
+  }
+
+  /** Cây con tính từ một đơn vị — thay recursive CTE bằng một lần đọc danh sách đơn vị. */
+  private List<Department> subtree(long rootId) {
+    List<Department> all = departmentRepository.findAll();
+    Map<Long, List<Department>> children = new HashMap<>();
+    for (Department department : all) {
+      Long parentId = department.getParent() == null ? null : department.getParent().getId();
+      children.computeIfAbsent(parentId == null ? -1L : parentId, key -> new ArrayList<>())
+          .add(department);
+    }
+    List<Department> result = new ArrayList<>();
+    Deque<Long> queue = new ArrayDeque<>();
+    queue.add(rootId);
+    while (!queue.isEmpty()) {
+      Long current = queue.removeFirst();
+      for (Department child : children.getOrDefault(current, List.of())) {
+        result.add(child);
+        queue.addLast(child.getId());
+      }
+    }
+    Department root = all.stream().filter(d -> d.getId() == rootId).findFirst().orElse(null);
+    if (root != null) result.add(0, root);
+    return result;
   }
 
   public List<Map<String, Object>> members(long id) {
     requireOrgPermission("ORG_VIEW");
     department(id);
-    return jdbc.queryForList(
-        "select id,username,full_name,email,status from users where department_id=? order by"
-            + " full_name,id",
+    return tenantQuery.rows(
+        "select u.id as id,u.username as username,u.fullName as full_name,u.email as email,"
+            + "u.status as status from User u where u.department.id=?1 order by u.fullName,u.id",
         id);
   }
 
   public List<Map<String, Object>> positions() {
-    return jdbc.queryForList("select id,name,description from positions order by name,id");
+    return tenantQuery.rows(
+        "select p.id as id,p.name as name,p.description as description from Position p order by p.name,p.id");
   }
 
-  public Map<String, Object> pagedPositionContract(int page, int size, Long departmentId) {
+  public PageResult<Map<String, Object>> pagedPositionContract(int page, int size, Long departmentId) {
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
-    List<Long> ids = jdbc.query(
-        "select p.id from positions p where (?::bigint is null or p.department_id=? or p.department_id is null) order by p.rank_level,p.name,p.id limit ? offset ?",
-        (rs, row) -> rs.getLong(1), departmentId, departmentId, size, page * size);
-    Long total = jdbc.queryForObject(
-        "select count(*) from positions p where (?::bigint is null or p.department_id=? or p.department_id is null)",
-        Long.class, departmentId, departmentId);
+    String filter = departmentId == null ? "" : " where p.department.id=?1 or p.department is null";
+    String order = " order by p.rankLevel,p.name,p.id";
+    List<Long> ids = departmentId == null
+        ? tenantQuery.scalarsPaged("select p.id from Position p" + order, Long.class, size, page * size)
+        : tenantQuery.scalarsPaged("select p.id from Position p" + filter + order, Long.class, size, page * size, departmentId);
+    long count = departmentId == null
+        ? tenantQuery.count("select count(p) from Position p")
+        : tenantQuery.count("select count(p) from Position p" + filter, departmentId);
     List<Map<String, Object>> data = ids.stream().map(this::positionContract).toList();
-    long count = total == null ? 0 : total;
-    return Map.of("data", data, "meta", PageMeta.builder().page(page).size(size)
+    return PageResult.of(data, PageMeta.builder().page(page).size(size)
         .totalElements(count).totalPages((int) Math.ceil(count / (double) size))
         .sort("rankLevel,asc").build());
   }
@@ -5358,8 +4693,12 @@ public class OrganizationService {
   public Map<String, Object> positionContract(long id) { return positionContract(id, true); }
 
   private Map<String, Object> positionContract(long id, boolean required) {
-    List<Map<String, Object>> rows = jdbc.queryForList(
-        "select p.id,p.position_code as \"positionCode\",p.name as \"positionName\",p.rank_level as \"rankLevel\",p.department_id as \"departmentId\",d.name as \"departmentName\",p.description,(select count(*) from users u where u.position_id=p.id and u.status='ACTIVE') as \"holderCount\" from positions p left join departments d on d.id=p.department_id where p.id=?", id);
+    List<Map<String, Object>> rows = tenantQuery.rows(
+        "select p.id as id,p.positionCode as positionCode,p.name as positionName,"
+            + "p.rankLevel as rankLevel,p.department.id as departmentId,d.name as departmentName,"
+            + "p.description as description,"
+            + "(select count(u) from User u where u.position.id=p.id and u.status='ACTIVE') as holderCount"
+            + " from Position p left join p.department d where p.id=?1", id);
     if (rows.isEmpty()) {
       if (required) throw error("MSG-32", "Không tìm thấy chức danh", HttpStatus.NOT_FOUND);
       return Map.of();
@@ -5368,8 +4707,9 @@ public class OrganizationService {
     Object deptId = row.remove("departmentId"), deptName = row.remove("departmentName");
     row.put("department", deptId == null ? null : Map.of("id", deptId, "deptName", deptName));
     Long positionId = ((Number) row.get("id")).longValue();
-    row.put("defaultRoles", jdbc.queryForList(
-        "select r.id,r.name as \"roleName\" from position_roles pr join roles r on r.id=pr.role_id where pr.position_id=? order by r.name,r.id", positionId));
+    row.put("defaultRoles", tenantQuery.rows(
+        "select r.id as id,r.name as roleName from PositionRole pr join pr.role r"
+            + " where pr.position.id=?1 order by r.name,r.id", positionId));
     return row;
   }
 
@@ -5379,24 +4719,17 @@ public class OrganizationService {
     String name = required(req, "positionName");
     int rank = Math.toIntExact(number(req.get("rankLevel")) == null ? 99L : number(req.get("rankLevel")));
     if (rank < 1 || rank > 99) throw error("MSG-58", "rankLevel phải từ 1 đến 99", HttpStatus.BAD_REQUEST);
-    if (codeExists("positions", "position_code", code, null))
+    if (positionRepository.existsByPositionCodeIgnoreCase(code))
       throw duplicateCode("positionCode", "Mã chức danh đã được dùng: " + code);
-    KeyHolder k = new GeneratedKeyHolder();
-    jdbc.update(
-        c -> {
-          var p =
-              c.prepareStatement(
-                  "insert into positions(position_code,name,rank_level,department_id,description) values(?,?,?,?,?)",
-                  new String[] {"id"});
-          p.setString(1, code);
-          p.setString(2, name);
-          p.setInt(3, rank);
-          p.setObject(4, number(req.get("departmentId")));
-          p.setString(5, (String) req.get("description"));
-          return p;
-        },
-        k);
-    long id = Objects.requireNonNull(k.getKey()).longValue();
+    Position entity = new Position();
+    entity.setPositionCode(code);
+    entity.setName(name);
+    entity.setRankLevel(rank);
+    entity.setDescription((String) req.get("description"));
+    entity.setCreatedAt(java.time.OffsetDateTime.now());
+    Long departmentId = number(req.get("departmentId"));
+    if (departmentId != null) entity.setDepartment(departmentRepository.getReferenceById(departmentId));
+    long id = positionRepository.save(entity).getId();
     replacePositionRoles(id, req.get("defaultRoleIds"));
     Map<String, Object> result = positionContract(id);
     result.put("rankWarning", null);
@@ -5405,7 +4738,8 @@ public class OrganizationService {
   }
 
   public Map<String, Object> position(long id) {
-    return one("select id,name,description from positions where id=?", id);
+    return oneRow(
+        "select p.id as id,p.name as name,p.description as description from Position p where p.id=?1", id);
   }
 
   @Transactional
@@ -5415,13 +4749,12 @@ public class OrganizationService {
     if (rank < 1 || rank > 99) throw error("MSG-58", "rankLevel phải từ 1 đến 99", HttpStatus.BAD_REQUEST);
     Object department = req.containsKey("departmentId") ? number(req.get("departmentId")) :
         old.get("department") == null ? null : ((Map<?, ?>) old.get("department")).get("id");
-    jdbc.update(
-        "update positions set name=?,rank_level=?,department_id=?,description=? where id=?",
-        Objects.toString(req.getOrDefault("positionName", old.get("positionName"))),
-        rank,
-        department,
-        req.getOrDefault("description", old.get("description")),
-        id);
+    Position entity = positionRepository.findById(id).orElseThrow();
+    entity.setName(Objects.toString(req.getOrDefault("positionName", old.get("positionName"))));
+    entity.setRankLevel(rank);
+    entity.setDepartment(department == null ? null : departmentRepository.getReferenceById(((Number) department).longValue()));
+    entity.setDescription((String) req.getOrDefault("description", old.get("description")));
+    positionRepository.save(entity);
     if (req.containsKey("defaultRoleIds")) replacePositionRoles(id, req.get("defaultRoleIds"));
     Map<String, Object> result = positionContract(id);
     result.put("rankWarning", null);
@@ -5430,70 +4763,102 @@ public class OrganizationService {
   }
 
   private void replacePositionRoles(long positionId, Object raw) {
-    jdbc.update("delete from position_roles where position_id=?", positionId);
+    tenantQuery.execute("delete from PositionRole pr where pr.position.id=?1", positionId);
     if (!(raw instanceof Collection<?> values)) return;
     for (Object value : values) {
       Long roleId = number(value);
       if (roleId == null) throw error("MSG-58", "defaultRoleIds phải chứa id số", HttpStatus.BAD_REQUEST);
       role(roleId);
-      jdbc.update("insert into position_roles(position_id,role_id) values(?,?) on conflict do nothing", positionId, roleId);
+      if (tenantQuery.isPostgres()) {
+        tenantQuery.nativeUpdate(
+            "insert into position_roles(position_id,role_id) values(?1,?2) on conflict do nothing",
+            positionId,
+            roleId);
+      } else {
+        if (tenantQuery.exists(
+            "select count(pr) from PositionRole pr where pr.id.positionId=?1 and pr.id.roleId=?2",
+            positionId,
+            roleId)) continue;
+        PositionRole link = new PositionRole();
+        link.setId(new PositionRole.PositionRoleId(positionId, roleId));
+        link.setPosition(positionRepository.getReferenceById(positionId));
+        link.setRole(roleRepository.getReferenceById(roleId));
+        tenantQuery.save(link);
+      }
     }
     // Vai trò mặc định của chức danh đổi → quyền kế thừa của mọi người giữ chức danh đổi.
-    for (Long holder : jdbc.queryForList("select id from users where position_id=?", Long.class, positionId))
+    for (Long holder : tenantQuery.scalars("select u.id from User u where u.position.id=?1", Long.class, positionId))
       authServiceInternalClient.evictPermissionCache(holder);
   }
 
   @Transactional
   public void deletePosition(long id) {
     position(id);
-    Integer count =
-        jdbc.queryForObject(
-            "select count(*) from users where position_id=? and status='ACTIVE'", Integer.class, id);
-    if (count != null && count > 0)
+    long count = tenantQuery.count("select count(u) from User u where u.position.id=?1 and u.status='ACTIVE'", id);
+    if (count > 0)
       throw error("MSG-34", "Chức danh đang có người giữ", HttpStatus.CONFLICT);
-    jdbc.update("update users set position_id=null where position_id=? and status<>'ACTIVE'", id);
-    jdbc.update("delete from position_roles where position_id=?", id);
-    jdbc.update("delete from positions where id=?", id);
+    tenantQuery.execute("update User u set u.position=null where u.position.id=?1 and u.status<>'ACTIVE'", id);
+    tenantQuery.execute("delete from PositionRole pr where pr.position.id=?1", id);
+    positionRepository.deleteById(id);
     auditEntity("ORG_CHANGE", "POSITION", id, Map.of("action", "DELETE"));
   }
 
   public List<Map<String, Object>> roles() {
-    return jdbc.queryForList(
-        "select r.id,r.name,r.description,r.is_system,coalesce(array_agg(rp.permission_code)"
-            + " filter(where rp.permission_code is not null),'{}') permissions from roles r left"
-            + " join role_permissions rp on rp.role_id=r.id group by r.id order by r.name");
+    List<Map<String, Object>> result = new ArrayList<>();
+    for (Map<String, Object> row : tenantQuery.rows(
+        "select r.id as id,r.name as name,r.description as description,r.isSystem as is_system from Role r order by r.name")) {
+      Map<String, Object> copy = new LinkedHashMap<>(row);
+      copy.put("permissions", permissionCodesOf(((Number) row.get("id")).longValue()));
+      result.add(copy);
+    }
+    return result;
   }
 
-  public Map<String, Object> pagedRoleContract(int page, int size, String sort) {
+  public PageResult<Map<String, Object>> pagedRoleContract(int page, int size, String sort) {
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
-    String order = "roleName".equals(sort) ? "r.name" : "r.created_at";
-    List<Long> ids = jdbc.query("select r.id from roles r order by " + order + ",r.id limit ? offset ?",
-        (rs, row) -> rs.getLong(1), size, page * size);
-    Long total = jdbc.queryForObject("select count(*) from roles", Long.class);
+    String order = "roleName".equals(sort) ? "r.name" : "r.createdAt";
+    List<Long> ids = tenantQuery.scalarsPaged("select r.id from Role r order by " + order + ",r.id", Long.class, size, page * size);
+    long count = tenantQuery.count("select count(r) from Role r");
     List<Map<String, Object>> data = ids.stream().map(this::roleContract).toList();
-    long count = total == null ? 0 : total;
-    return Map.of("data", data, "meta", PageMeta.builder().page(page).size(size)
+    return PageResult.of(data, PageMeta.builder().page(page).size(size)
         .totalElements(count).totalPages((int) Math.ceil(count / (double) size))
         .sort(("roleName".equals(sort) ? "roleName" : "createdAt") + ",asc").build());
   }
 
   public Map<String, Object> roleContract(long id) {
-    List<Map<String, Object>> rows = jdbc.queryForList(
-        "select r.id,r.role_code as \"roleCode\",r.name as \"roleName\",r.description,r.is_system as \"isSystem\",r.created_at as \"createdAt\",(select count(*) from role_permissions rp where rp.role_id=r.id) as \"permissionCount\",(select count(distinct h.user_id) from (select ur.user_id from user_roles ur join users u on u.id=ur.user_id and u.status='ACTIVE' where ur.role_id=r.id union select u.id from users u join position_roles pr on pr.position_id=u.position_id where pr.role_id=r.id and u.status='ACTIVE') h) as \"holderCount\",coalesce((select string_agg(rp.permission_code, ',' order by rp.permission_code) from role_permissions rp where rp.role_id=r.id),'') as \"permissionList\" from roles r where r.id=?", id);
+    List<Map<String, Object>> rows = tenantQuery.rows(
+        "select r.id as id,r.roleCode as roleCode,r.name as roleName,r.description as description,"
+            + "r.isSystem as isSystem,r.createdAt as createdAt from Role r where r.id=?1", id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy vai trò", HttpStatus.NOT_FOUND);
     Map<String, Object> result = new LinkedHashMap<>(rows.getFirst());
-    String permissions = Objects.toString(result.remove("permissionList"), "");
-    result.put("permissionCodes", permissions.isBlank() ? List.of() : List.of(permissions.split(",")));
+    result.put("permissionCount", tenantQuery.count("select count(rp) from RolePermission rp where rp.id.roleId=?1", id));
+    Set<Long> holders = new LinkedHashSet<>(tenantQuery.scalars(
+        "select ur.id.userId from UserRole ur where ur.role.id=?1 and ur.user.status='ACTIVE'", Long.class, id));
+    holders.addAll(tenantQuery.scalars(
+        "select u.id from User u, PositionRole pr where pr.role.id=?1 and pr.position.id=u.position.id and u.status='ACTIVE'",
+        Long.class, id));
+    result.put("holderCount", (long) holders.size());
+    String permissions = String.join(",", permissionCodesOf(id));
+    result.put("permissionList", permissions);
+    String codes = Objects.toString(result.remove("permissionList"), "");
+    result.put("permissionCodes", codes.isBlank() ? List.of() : List.of(codes.split(",")));
     return result;
   }
 
   public Map<String, Object> role(long id) {
-    return one(
-        "select r.id,r.name,r.description,r.is_system,coalesce(array_agg(rp.permission_code)"
-            + " filter(where rp.permission_code is not null),'{}') permissions from roles r left"
-            + " join role_permissions rp on rp.role_id=r.id where r.id=? group by r.id",
+    Map<String, Object> row = oneRow(
+        "select r.id as id,r.name as name,r.description as description,r.isSystem as is_system from Role r where r.id=?1",
         id);
+    row.put("permissions", permissionCodesOf(id));
+    return row;
+  }
+
+  /** Mã quyền của một vai trò, theo thứ tự ổn định để giữ đúng `string_agg(... order by ...)` trước đây. */
+  private List<String> permissionCodesOf(long roleId) {
+    return tenantQuery.scalars(
+        "select rp.id.permissionCode from RolePermission rp where rp.id.roleId=?1 order by rp.id.permissionCode",
+        String.class, roleId);
   }
 
   public List<String> permissionCodes() {
@@ -5532,22 +4897,15 @@ public class OrganizationService {
   public Map<String, Object> createRole(Map<String, Object> req) {
     String name = required(req, req.containsKey("roleName") ? "roleName" : "name");
     String code = required(req, "roleCode");
-    if (codeExists("roles", "role_code", code, null))
+    if (roleRepository.existsByRoleCodeIgnoreCase(code))
       throw duplicateCode("roleCode", "Mã vai trò đã được dùng: " + code);
-    KeyHolder k = new GeneratedKeyHolder();
-    jdbc.update(
-        c -> {
-          var p =
-              c.prepareStatement(
-                  "insert into roles(role_code,name,description) values(?,?,?)",
-                  new String[] {"id"});
-          p.setString(1, code);
-          p.setString(2, name);
-          p.setString(3, (String) req.get("description"));
-          return p;
-        },
-        k);
-    long id = Objects.requireNonNull(k.getKey()).longValue();
+    Role entity = new Role();
+    entity.setRoleCode(code);
+    entity.setName(name);
+    entity.setDescription((String) req.get("description"));
+    entity.setIsSystem(false);
+    entity.setCreatedAt(java.time.OffsetDateTime.now());
+    long id = roleRepository.save(entity).getId();
     replacePermissions(id, req.containsKey("permissionCodes") ? req.get("permissionCodes") : req.get("permissions"));
     Map<String, Object> created = role(id);
     auditEntity("ROLE_CHANGE", "ROLE", id, Map.of("action", "CREATE", "code", code));
@@ -5557,11 +4915,10 @@ public class OrganizationService {
   @Transactional
   public Map<String, Object> updateRole(long id, Map<String, Object> req) {
     Map<String, Object> old = role(id);
-    jdbc.update(
-        "update roles set name=?,description=? where id=?",
-        Objects.toString(req.getOrDefault("roleName", req.getOrDefault("name", old.get("name")))),
-        req.getOrDefault("description", old.get("description")),
-        id);
+    Role entity = roleRepository.findById(id).orElseThrow();
+    entity.setName(Objects.toString(req.getOrDefault("roleName", req.getOrDefault("name", old.get("name")))));
+    entity.setDescription((String) req.getOrDefault("description", old.get("description")));
+    roleRepository.save(entity);
     if (req.containsKey("permissionCodes") || req.containsKey("permissions"))
       replacePermissions(id, req.containsKey("permissionCodes") ? req.get("permissionCodes") : req.get("permissions"));
     Map<String, Object> updated = role(id);
@@ -5574,22 +4931,18 @@ public class OrganizationService {
     Map<String, Object> r = role(id);
     if (Boolean.TRUE.equals(r.get("is_system")))
       throw error("MSG-34", "Không thể xóa vai trò hệ thống", HttpStatus.CONFLICT);
-    Integer holders =
-        jdbc.queryForObject(
-            "select (select count(*) from user_roles ur join users u on u.id=ur.user_id"
-                + " where ur.role_id=? and u.status='ACTIVE')"
-                + "+(select count(*) from position_roles pr join users u on u.position_id=pr.position_id"
-                + " where pr.role_id=? and u.status='ACTIVE')",
-            Integer.class,
-            id,
-            id);
-    if (holders != null && holders > 0)
+    Set<Long> holders = new LinkedHashSet<>(tenantQuery.scalars(
+        "select ur.id.userId from UserRole ur where ur.role.id=?1 and ur.user.status='ACTIVE'", Long.class, id));
+    holders.addAll(tenantQuery.scalars(
+        "select u.id from User u, PositionRole pr where pr.role.id=?1 and pr.position.id=u.position.id and u.status='ACTIVE'",
+        Long.class, id));
+    if (!holders.isEmpty())
       throw error("MSG-34", "Vai trò đang được gán cho nhân viên", HttpStatus.CONFLICT);
-    jdbc.update(
-        "delete from user_roles where role_id=? and user_id in (select id from users where status<>'ACTIVE')",
-        id);
-    jdbc.update("delete from position_roles where role_id=?", id);
-    jdbc.update("delete from roles where id=?", id);
+    for (UserRole link : tenantQuery.scalars(
+        "select ur from UserRole ur join ur.user u where ur.role.id=?1 and u.status<>'ACTIVE'", UserRole.class, id))
+      tenantQuery.delete(link);
+    tenantQuery.execute("delete from PositionRole pr where pr.role.id=?1", id);
+    roleRepository.deleteById(id);
     auditEntity("ROLE_CHANGE", "ROLE", id, Map.of("action", "DELETE"));
   }
 
@@ -5598,7 +4951,7 @@ public class OrganizationService {
    * lồng đúng kiểu `UserRow` của giao diện, không phải mã phẳng. Bộ lọc đơn vị gồm cả đơn vị con; bỏ trống `status`
    * nghĩa là chỉ lấy người đang hoạt động.
    */
-  public Map<String, Object> pagedUsers(
+  public PageResult<Map<String, Object>> pagedUsers(
       int page,
       int size,
       List<String> statuses,
@@ -5618,81 +4971,72 @@ public class OrganizationService {
       throw error("MSG-58", "Trường sắp xếp không hợp lệ", HttpStatus.BAD_REQUEST);
     List<String> statusList = normalizeUserStatuses(statuses);
 
-    String statusArray = sqlArray(statusList);
-    String departmentArray = sqlArray(departmentIds);
-    String positionArray = sqlArray(positionIds);
-    String roleArray = sqlArray(roleIds);
-    String like = q == null || q.isBlank() ? null : "%" + q.trim() + "%";
-    String cte =
-        "with recursive dept_tree as (select id from departments where id = any(?::bigint[]) union"
-            + " select child.id from departments child join dept_tree parent on child.parent_id = parent.id)";
-    String fromWhere =
-        " from users u left join departments d on d.id = u.department_id"
-            + " left join positions p on p.id = u.position_id"
-            + " where u.status = any(?::text[])"
-            + " and (?::bigint[] is null or u.department_id in (select id from dept_tree))"
-            + " and (?::bigint[] is null or u.position_id = any(?::bigint[]))"
-            + " and (?::bigint[] is null or u.id in (select ur.user_id from user_roles ur where"
-            + " ur.role_id = any(?::bigint[]) union select holder.id from users holder join position_roles pr"
-            + " on pr.position_id = holder.position_id where pr.role_id = any(?::bigint[])))"
-            + " and (?::text is null or lower(u.username) like lower(?)"
-            + " or lower(u.full_name) like lower(?) or lower(coalesce(u.email,'')) like lower(?))";
     List<Object> args = new ArrayList<>();
-    args.add(departmentArray);
-    args.add(statusArray);
-    args.add(departmentArray);
-    args.add(positionArray);
-    args.add(positionArray);
-    args.add(roleArray);
-    args.add(roleArray);
-    args.add(roleArray);
-    args.add(like);
-    args.add(like);
-    args.add(like);
-    args.add(like);
-    List<Map<String, Object>> rows =
-        jdbc.queryForList(
-            cte
-                + " select u.id,u.username,u.full_name as \"fullName\",u.email,u.avatar_url as"
-                + " \"avatarUrl\",u.status,u.locked_until as \"lockedUntil\",u.last_login_at as"
-                + " \"lastLoginAt\",u.created_at as \"createdAt\",u.department_id as \"departmentId\","
-                + "u.position_id as \"positionId\",d.name as \"deptName\",(d.manager_user_id = u.id) as"
-                + " \"isManager\",p.name as \"positionName\",p.rank_level as \"positionRankLevel\""
-                + fromWhere
-                + " order by "
-                + col
-                + " "
-                + direction
-                + ",u.id "
-                + direction
-                + " limit ? offset ?",
-            appendArgs(args, size, page * size));
-    Long total =
-        jdbc.queryForObject(
-            cte + " select count(*)" + fromWhere, Long.class, args.toArray());
+    StringBuilder where = new StringBuilder(" where u.status in ").append(inClause(statusList, args));
+    if (departmentIds != null && !departmentIds.isEmpty()) {
+      Set<Long> scope = new LinkedHashSet<>();
+      for (Long departmentId : departmentIds)
+        if (departmentId != null)
+          subtree(departmentId).forEach(department -> scope.add(department.getId()));
+      if (!scope.isEmpty())
+        where.append(" and u.department.id in ").append(inClause(new ArrayList<>(scope), args));
+    }
+    if (positionIds != null && !positionIds.isEmpty())
+      where.append(" and u.position.id in ").append(inClause(positionIds, args));
+    if (roleIds != null && !roleIds.isEmpty()) {
+      String directRoles = inClause(roleIds, args);
+      String inheritedRoles = inClause(roleIds, args);
+      where.append(" and (u.id in (select ur.id.userId from UserRole ur where ur.role.id in ")
+          .append(directRoles)
+          .append(") or u.id in (select x.id from User x, PositionRole pr where pr.role.id in ")
+          .append(inheritedRoles)
+          .append(" and pr.position.id=x.position.id))");
+    }
+    if (q != null && !q.isBlank()) {
+      // SQL cũ để DB tự lower(?) — giữ nguyên cách xử lý ký tự không-ASCII theo collation CSDL.
+      String pattern = "%" + q.trim() + "%";
+      where.append(" and (lower(u.username) like lower(")
+          .append(bindArg(args, pattern))
+          .append(") or lower(u.fullName) like lower(")
+          .append(bindArg(args, pattern))
+          .append(") or lower(coalesce(u.email,'')) like lower(")
+          .append(bindArg(args, pattern))
+          .append("))");
+    }
+    String hql =
+        "select u.id as id,u.username as username,u.fullName as fullName,u.email as email,"
+            + "u.avatarUrl as avatarUrl,u.status as status,u.lockedUntil as lockedUntil,"
+            + "u.lastLoginAt as lastLoginAt,u.createdAt as createdAt,"
+            + "u.department.id as departmentId,u.position.id as positionId,"
+            + "d.name as deptName,case when d.managerUserId=u.id then true else false end as isManager,"
+            + "p.name as positionName,p.rankLevel as positionRankLevel"
+            + " from User u left join u.department d left join u.position p"
+            + where
+            + " order by " + col + " " + direction + ",u.id " + direction;
+    List<Map<String, Object>> rows = tenantQuery.rowsPaged(hql, size, page * size, args.toArray());
+    long total = tenantQuery.count("select count(u) from User u" + where, args.toArray());
 
-    Map<Long, List<Map<String, Object>>> rolesByUser = new HashMap<>();
+    Map<Long, Map<Long, String>> roleNames = new HashMap<>();
     List<Long> ids =
         rows.stream().map(row -> ((Number) row.get("id")).longValue()).toList();
     if (!ids.isEmpty()) {
-      String idArray = sqlArray(ids);
-      jdbc.query(
-          "select x.user_id as \"userId\",x.role_id as \"roleId\",x.role_name as \"roleName\" from (select"
-              + " ur.user_id,r.id as role_id,r.name as role_name from user_roles ur join roles r on r.id = ur.role_id"
-              + " where ur.user_id = any(?::bigint[]) union select u.id,r.id,r.name from users u join"
-              + " position_roles pr on pr.position_id = u.position_id join roles r on r.id = pr.role_id where"
-              + " u.id = any(?::bigint[])) x order by x.role_name,x.role_id",
-          (RowCallbackHandler)
-              rs ->
-                  rolesByUser
-                      .computeIfAbsent(rs.getLong("userId"), key -> new ArrayList<>())
-                      .add(
-                          Map.of(
-                              "id", rs.getLong("roleId"),
-                              "roleName", rs.getString("roleName"))),
-          idArray,
-          idArray);
+      List<Object> roleArgs = new ArrayList<>();
+      String idIn = inClause(ids, roleArgs);
+      for (Map<String, Object> row : tenantQuery.rows(
+          "select ur.id.userId as userId,r.id as roleId,r.name as roleName from UserRole ur"
+              + " join ur.role r where ur.id.userId in " + idIn, roleArgs.toArray()))
+        addRoleName(roleNames, row);
+      for (Map<String, Object> row : tenantQuery.rows(
+          "select u.id as userId,r.id as roleId,r.name as roleName from User u, PositionRole pr, Role r"
+              + " where r.id=pr.role.id and pr.position.id=u.position.id and u.id in " + idIn, roleArgs.toArray()))
+        addRoleName(roleNames, row);
     }
+    Map<Long, List<Map<String, Object>>> rolesByUser = new HashMap<>();
+    roleNames.forEach((userId, byRole) -> rolesByUser.put(userId, byRole.entrySet().stream()
+        .sorted(Comparator.comparing((Map.Entry<Long, String> entry) -> entry.getValue())
+            .thenComparing(Map.Entry::getKey))
+        .map(entry -> Map.<String, Object>of("id", entry.getKey(), "roleName", entry.getValue()))
+        .toList()));
 
     List<Map<String, Object>> data = new ArrayList<>(rows.size());
     for (Map<String, Object> row : rows) {
@@ -5737,30 +5081,39 @@ public class OrganizationService {
       item.put("createdAt", row.get("createdAt"));
       data.add(item);
     }
-    return Map.of(
-        "data",
+    return PageResult.of(
         data,
-        "meta",
         PageMeta.builder()
             .page(page)
             .size(size)
-            .totalElements(total == null ? 0 : total)
-            .totalPages((int) Math.ceil((total == null ? 0 : total) / (double) size))
+            .totalElements(total)
+            .totalPages((int) Math.ceil(total / (double) size))
             .sort(field + "," + direction)
             .build());
   }
 
-  /** Nối thêm tham số vào bản sao danh sách tham số truy vấn. */
-  private static Object[] appendArgs(List<Object> args, Object... extra) {
-    List<Object> all = new ArrayList<>(args);
-    all.addAll(Arrays.asList(extra));
-    return all.toArray();
+  /** Sinh danh sách tham số `?1,...,?n` cho mệnh đề `in (...)` và đưa giá trị vào `args`. */
+  private static String inClause(Collection<?> values, List<Object> args) {
+    StringBuilder placeholders = new StringBuilder("(");
+    for (Object value : values) {
+      if (placeholders.length() > 1) placeholders.append(',');
+      placeholders.append(bindArg(args, value));
+    }
+    return placeholders.append(')').toString();
   }
 
-  /** Dựng literal mảng PostgreSQL cho tham số `?::bigint[]` hoặc `?::text[]`; `null` khi danh sách rỗng. */
-  private static String sqlArray(Collection<?> values) {
-    if (values == null || values.isEmpty()) return null;
-    return "{" + String.join(",", values.stream().map(String::valueOf).toList()) + "}";
+  /** Đăng ký một tham số vị trí và trả về placeholder tương ứng. */
+  private static String bindArg(List<Object> args, Object value) {
+    args.add(value);
+    return "?" + args.size();
+  }
+
+  /** Gom vai trò trực tiếp và kế thừa theo từng người dùng, bỏ trùng theo id vai trò. */
+  private static void addRoleName(Map<Long, Map<Long, String>> target, Map<String, Object> row) {
+    long userId = ((Number) row.get("userId")).longValue();
+    long roleId = ((Number) row.get("roleId")).longValue();
+    target.computeIfAbsent(userId, key -> new HashMap<>())
+        .putIfAbsent(roleId, Objects.toString(row.get("roleName"), ""));
   }
 
   /** Tên hiển thị của một khối lồng (đơn vị, chức danh) trong tệp xuất; rỗng khi chưa gán. */
@@ -5793,17 +5146,16 @@ public class OrganizationService {
     List<Long> position = idList(filters.get("positionId"));
     List<Long> role = idList(filters.get("roleId"));
     String sort = filters.getOrDefault("sort", "createdAt,desc");
-    Map<String, Object> first =
+    PageResult<Map<String, Object>> first =
         pagedUsers(0, 100, statuses, department, position, role, q, sort);
-    int pages = ((PageMeta) first.get("meta")).getTotalPages();
+    int pages = first.getMeta().getTotalPages();
     List<Map<String, Object>> result =
-        new ArrayList<>((List<Map<String, Object>>) first.get("data"));
+        new ArrayList<>(first.getData());
     if (pages > 200)
       throw error("MSG-58", "Xuất dữ liệu tối đa 20.000 nhân viên mỗi lần", HttpStatus.BAD_REQUEST);
     for (int p = 1; p < pages; p++)
       result.addAll(
-          (List<Map<String, Object>>)
-              pagedUsers(p, 100, statuses, department, position, role, q, sort).get("data"));
+          pagedUsers(p, 100, statuses, department, position, role, q, sort).getData());
     audit(actor, "USER_EXPORT_DATA", actor, Map.of("rowCount", result.size(), "filters", filters));
     return result;
   }
@@ -5841,22 +5193,19 @@ public class OrganizationService {
 
   /** Hồ sơ đầy đủ một nhân viên theo hợp đồng EP-05-24: khối lồng `department`, `position`, `roles`, quyền hiệu lực, đơn vị đang làm trưởng và thống kê đơn từ. */
   public Map<String, Object> user(long id) {
-    List<Map<String, Object>> rows =
-        jdbc.queryForList(
-            "select u.id,u.username,u.full_name as \"fullName\",u.email,u.phone,u.gender,"
-                + "u.birth_date as \"dob\",u.avatar_url as \"avatarUrl\",u.language,"
-                + "u.department_id as \"departmentId\",u.position_id as \"positionId\",u.status,"
-                + "u.must_change_password as \"mustChangePassword\",u.locked_until as \"lockedUntil\","
-                + "u.last_login_at as \"lastLoginAt\",u.created_at as \"createdAt\","
-                + "u.updated_at as \"updatedAt\",d.name as \"deptName\","
-                + "p.name as \"positionName\",p.rank_level as \"positionRankLevel\""
-                + " from users u left join departments d on d.id = u.department_id"
-                + " left join positions p on p.id = u.position_id where u.id=?",
-            id);
+    List<Map<String, Object>> rows = tenantQuery.rows(
+        "select u.id as id,u.username as username,u.fullName as fullName,u.email as email,"
+            + "u.phone as phone,u.gender as gender,u.birthDate as dob,u.avatarUrl as avatarUrl,"
+            + "u.language as language,u.department.id as departmentId,u.position.id as positionId,"
+            + "u.status as status,u.mustChangePassword as mustChangePassword,"
+            + "u.lockedUntil as lockedUntil,u.lastLoginAt as lastLoginAt,u.createdAt as createdAt,"
+            + "u.updatedAt as updatedAt,d.name as deptName,p.name as positionName,"
+            + "p.rankLevel as positionRankLevel"
+            + " from User u left join u.department d left join u.position p where u.id=?1", id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy người dùng", HttpStatus.NOT_FOUND);
     Map<String, Object> row = rows.getFirst();
     Map<String, Object> result = new LinkedHashMap<>(row);
-    // Hợp đồng EP-05-24: `dob` là chuỗi `yyyy-MM-dd` (java.sql.Date của JDBC tuần tự hoá thành ISO timestamp).
+    // Hợp đồng EP-05-24: `dob` là chuỗi `yyyy-MM-dd` (JPA trả LocalDate, vẫn cắt cùng định dạng).
     Object dobValue = row.get("dob");
     result.put(
         "dob",
@@ -5889,57 +5238,49 @@ public class OrganizationService {
 
   /** Vai trò đang giữ: gán trực tiếp qua `user_roles` và kế thừa qua chức danh (`position_roles`). */
   private List<Map<String, Object>> rolesOfUser(long userId) {
-    return jdbc.queryForList(
-        "select r.id,r.name as \"roleName\" from (select ur.role_id from user_roles ur where ur.user_id=?"
-            + " union select pr.role_id from position_roles pr join users u on u.position_id = pr.position_id"
-            + " where u.id=?) ids join roles r on r.id = ids.role_id order by r.id",
-        userId,
-        userId);
+    String inheritedRoles =
+        "select pr.id.roleId from PositionRole pr where pr.position.id ="
+            + " (select u.position.id from User u where u.id=?2)";
+    return tenantQuery.rows(
+        "select r.id as id,r.name as roleName from Role r"
+            + " where r.id in (select ur.id.roleId from UserRole ur where ur.id.userId=?1)"
+            + " or r.id in (" + inheritedRoles + ") order by r.id",
+        userId, userId);
   }
 
   /** Quyền hiệu lực: hợp các tập quyền của mọi vai trò đang giữ, bỏ trùng. */
   private List<String> effectivePermissionsOf(long userId) {
-    return jdbc.queryForList(
-        "select distinct rp.permission_code from role_permissions rp where rp.role_id in ("
-            + "select role_id from user_roles where user_id=? union "
-            + "select pr.role_id from position_roles pr join users u on u.position_id = pr.position_id where u.id=?)"
-            + " order by rp.permission_code",
-        String.class,
-        userId,
-        userId);
+    String inheritedRoles =
+        "select pr.id.roleId from PositionRole pr where pr.position.id ="
+            + " (select u.position.id from User u where u.id=?2)";
+    return tenantQuery.scalars(
+        "select distinct rp.id.permissionCode from RolePermission rp"
+            + " where rp.id.roleId in (select ur.id.roleId from UserRole ur where ur.id.userId=?1)"
+            + " or rp.id.roleId in (" + inheritedRoles + ")"
+            + " order by rp.id.permissionCode",
+        String.class, userId, userId);
   }
 
   /** Các đơn vị người này đang làm trưởng, kèm số nhân viên đang hoạt động trực thuộc. */
   private List<Map<String, Object>> managedDepartmentsOf(long userId) {
-    return jdbc.queryForList(
-        "select d.id,d.name as \"deptName\","
-            + "(select count(*) from users m where m.department_id = d.id"
-            + " and m.status not in ('INACTIVE','ANONYMIZED')) as \"memberCount\""
-            + " from departments d where d.manager_user_id = ? order by d.id",
-        userId);
+    return tenantQuery.rows(
+        "select d.id as id,d.name as deptName,"
+            + "(select count(m) from User m where m.department.id=d.id"
+            + " and m.status not in ('INACTIVE','ANONYMIZED')) as memberCount"
+            + " from Department d where d.managerUserId=?1 order by d.id", userId);
   }
 
   /** Thống kê đơn từ của một người: đã gửi, đã xử lý, đang giữ chưa xong. */
   private Map<String, Object> ticketStatsOf(long userId) {
-    Integer submitted =
-        jdbc.queryForObject(
-            "select count(*) from tickets where submitter_id=? and status <> 'DRAFT'", Integer.class, userId);
-    Integer processed =
-        jdbc.queryForObject(
-            "select count(*) from ticket_steps where assignee_user_id=?"
-                + " and status in ('DONE','COMPLETED','FORWARDED','SKIPPED')",
-            Integer.class,
-            userId);
-    Integer pending =
-        jdbc.queryForObject(
-            "select count(*) from ticket_steps where assignee_user_id=?"
-                + " and status in ('PENDING','IN_PROGRESS')",
-            Integer.class,
-            userId);
-    return Map.of(
-        "submitted", submitted == null ? 0 : submitted,
-        "processed", processed == null ? 0 : processed,
-        "pending", pending == null ? 0 : pending);
+    int submitted = (int) tenantQuery.count(
+        "select count(t) from Ticket t where t.submitterId=?1 and t.status<>'DRAFT'", userId);
+    int processed = (int) tenantQuery.count(
+        "select count(s) from TicketStep s where s.assigneeUserId=?1"
+            + " and s.status in ('DONE','COMPLETED','FORWARDED','SKIPPED')", userId);
+    int pending = (int) tenantQuery.count(
+        "select count(s) from TicketStep s where s.assigneeUserId=?1"
+            + " and s.status in ('PENDING','IN_PROGRESS')", userId);
+    return Map.of("submitted", submitted, "processed", processed, "pending", pending);
   }
 
   /** Tạo tài khoản nhân viên (EP-05-25): kiểm trùng MSG-61, sinh mật khẩu tạm và xếp MAIL-07 vào hàng đợi; trả `{id, username, mailSent}`. */
@@ -5951,38 +5292,36 @@ public class OrganizationService {
       throw error("MSG-58", "Tên đăng nhập 3–50 ký tự: chữ, số, chấm, gạch dưới, gạch ngang", HttpStatus.BAD_REQUEST);
     if (email.isBlank() || !email.matches("(?i)^[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]{1,255}\\.[A-Z]{2,}$"))
       throw error("MSG-58", "Thư điện tử không hợp lệ", HttpStatus.BAD_REQUEST);
-    if (existingUsers("lower(username)=lower(?)", username) > 0)
+    if (tenantQuery.exists(
+        "select count(u) from User u where lower(u.username)=lower(?1) and u.status<>'ANONYMIZED'", username))
       throw error("MSG-61", "Tên đăng nhập đã được dùng: " + username, HttpStatus.BAD_REQUEST);
-    if (existingUsers("lower(email)=lower(?)", email) > 0)
+    if (tenantQuery.exists(
+        "select count(u) from User u where lower(u.email)=lower(?1) and u.status<>'ANONYMIZED'", email))
       throw error("MSG-61", "Thư điện tử đã được dùng: " + email, HttpStatus.BAD_REQUEST);
     String initial = UUID.randomUUID().toString() + "!A1";
-    KeyHolder k = new GeneratedKeyHolder();
-    jdbc.update(
-        c -> {
-          var p =
-              c.prepareStatement(
-                  "insert into"
-                      + " users(username,password_hash,full_name,email,phone,gender,birth_date,language,"
-                      + "department_id,position_id,manager_id,status,must_change_password)"
-                      + " values(?,?,?,?,?,?,?,?,?,?,?,'ACTIVE',?)",
-                  new String[] {"id"});
-          p.setString(1, username);
-          p.setString(2, passwordEncoder.encode(initial));
-          p.setString(3, fullName);
-          p.setString(4, email);
-          p.setString(5, (String) req.get("phone"));
-          p.setString(6, (String) req.get("gender"));
-          Object dob = req.get("dob");
-          p.setDate(7, dob == null || dob.toString().isBlank() ? null : java.sql.Date.valueOf(dob.toString()));
-          p.setString(8, Objects.toString(req.getOrDefault("language", "vi"), "vi"));
-          setLong(p, 9, number(req.get("departmentId")));
-          setLong(p, 10, number(req.get("positionId")));
-          setLong(p, 11, number(req.get("managerId")));
-          p.setBoolean(12, Boolean.TRUE.equals(req.getOrDefault("mustChangePassword", true)));
-          return p;
-        },
-        k);
-    long id = Objects.requireNonNull(k.getKey()).longValue();
+    User entity = new User();
+    entity.setUsername(username);
+    entity.setPasswordHash(passwordEncoder.encode(initial));
+    entity.setFullName(fullName);
+    entity.setEmail(email);
+    entity.setPhone((String) req.get("phone"));
+    entity.setGender((String) req.get("gender"));
+    Object dob = req.get("dob");
+    entity.setBirthDate(dob == null || dob.toString().isBlank() ? null : LocalDate.parse(dob.toString()));
+    entity.setLanguage(Objects.toString(req.getOrDefault("language", "vi"), "vi"));
+    Long departmentId = number(req.get("departmentId"));
+    Long positionId = number(req.get("positionId"));
+    Long managerId = number(req.get("managerId"));
+    if (departmentId != null) entity.setDepartment(departmentRepository.getReferenceById(departmentId));
+    if (positionId != null) entity.setPosition(positionRepository.getReferenceById(positionId));
+    if (managerId != null) entity.setManager(userRepository.getReferenceById(managerId));
+    entity.setStatus("ACTIVE");
+    entity.setMustChangePassword(Boolean.TRUE.equals(req.getOrDefault("mustChangePassword", true)));
+    entity.setPrivacyNoticeAck(false);
+    entity.setFailedLoginAttempts(0);
+    entity.setCreatedAt(java.time.OffsetDateTime.now());
+    entity.setUpdatedAt(entity.getCreatedAt());
+    long id = userRepository.save(entity).getId();
     boolean mailSent = enqueueAccountMail(id, username, fullName, email, initial);
     try {
       audit(currentActor(), "USER_CREATE", id, Map.of("username", username, "fullName", fullName, "mailSent", mailSent));
@@ -5990,15 +5329,6 @@ public class OrganizationService {
       // Nhật ký không được chặn việc tạo tài khoản
     }
     return Map.of("id", id, "username", username, "mailSent", mailSent);
-  }
-
-  private int existingUsers(String condition, Object value) {
-    Integer n =
-        jdbc.queryForObject(
-            "select count(*) from users where " + condition + " and status<>'ANONYMIZED'",
-            Integer.class,
-            value);
-    return n == null ? 0 : n;
   }
 
   /**
@@ -6013,8 +5343,7 @@ public class OrganizationService {
     String tenantName;
     try {
       tenantName =
-          masterJdbc.queryForObject(
-              "select display_name from public.tenants where code=?", String.class, tenantCode);
+          masterQuery.nativeScalar(MasterQueryText.Q_5755, String.class, tenantCode);
     } catch (Exception ex) {
       tenantName = tenantCode;
     }
@@ -6044,22 +5373,24 @@ public class OrganizationService {
     Object dob = req.containsKey("dob") ? req.get("dob") : req.get("birthDate");
     if (dob == null) dob = old.get("dob");
     Object oldPositionId = old.get("positionId");
-    jdbc.update(
-        "update users set"
-            + " full_name=?,email=?,phone=?,gender=?,birth_date=?::date,department_id=?,position_id=?,manager_id=?,"
-            + "language=?,must_change_password=?,updated_at=now()"
-            + " where id=?",
-        req.getOrDefault("fullName", old.get("fullName")),
-        req.getOrDefault("email", old.get("email")),
-        req.getOrDefault("phone", old.get("phone")),
-        req.getOrDefault("gender", old.get("gender")),
-        dob == null || dob.toString().isBlank() ? null : dob.toString(),
-        req.getOrDefault("departmentId", old.get("departmentId")),
-        req.getOrDefault("positionId", old.get("positionId")),
-        req.getOrDefault("managerId", old.get("managerId")),
-        req.getOrDefault("language", old.get("language")),
-        req.containsKey("mustChangePassword") ? req.get("mustChangePassword") : old.get("mustChangePassword"),
-        id);
+    User entity = userRepository.findById(id).orElseThrow();
+    entity.setFullName(Objects.toString(req.getOrDefault("fullName", old.get("fullName")), null));
+    entity.setEmail(stringOrNull(req.getOrDefault("email", old.get("email"))));
+    entity.setPhone(stringOrNull(req.getOrDefault("phone", old.get("phone"))));
+    entity.setGender(stringOrNull(req.getOrDefault("gender", old.get("gender"))));
+    entity.setBirthDate(dob == null || dob.toString().isBlank() ? null : LocalDate.parse(dob.toString()));
+    Long departmentId = number(req.getOrDefault("departmentId", old.get("departmentId")));
+    Long positionId = number(req.getOrDefault("positionId", old.get("positionId")));
+    Long managerId = number(req.getOrDefault("managerId", old.get("managerId")));
+    entity.setDepartment(departmentId == null ? null : departmentRepository.getReferenceById(departmentId));
+    entity.setPosition(positionId == null ? null : positionRepository.getReferenceById(positionId));
+    entity.setManager(managerId == null ? null : userRepository.getReferenceById(managerId));
+    entity.setLanguage(Objects.toString(req.getOrDefault("language", old.get("language")), null));
+    entity.setMustChangePassword(
+        Boolean.TRUE.equals(req.containsKey("mustChangePassword")
+            ? req.get("mustChangePassword") : old.get("mustChangePassword")));
+    entity.setUpdatedAt(java.time.OffsetDateTime.now());
+    userRepository.save(entity);
     // Đổi chức danh làm thay đổi quyền kế thừa → buộc làm mới bộ đệm quyền.
     Object newPositionId = req.containsKey("positionId") ? req.get("positionId") : oldPositionId;
     if (!java.util.Objects.equals(Objects.toString(newPositionId, null), Objects.toString(oldPositionId, null)))
@@ -6067,25 +5398,33 @@ public class OrganizationService {
     return user(id);
   }
 
+  private static String stringOrNull(Object value) {
+    return value == null ? null : value.toString();
+  }
+
   @Transactional
   public Map<String, Object> changeUserStatus(long id, String status) {
     user(id);
     if (!Set.of("ACTIVE", "LOCKED", "ANONYMIZED").contains(status))
       throw error("MSG-58", "Trạng thái không hợp lệ", HttpStatus.BAD_REQUEST);
+    User entity = userRepository.findById(id).orElseThrow();
     if ("ANONYMIZED".equals(status)) {
       cancelUserDelegations(id);
-      jdbc.update(
-          "update users set username=?,full_name='Người dùng đã ẩn"
-              + " danh',email=null,phone=null,gender=null,birth_date=null,avatar_url=null,status='ANONYMIZED',updated_at=now()"
-              + " where id=?",
-          "anon-" + id,
-          id);
-    } else
-      jdbc.update(
-          "update users set status=?,failed_login_attempts=0,locked_until=null,updated_at=now()"
-              + " where id=?",
-          status,
-          id);
+      entity.setUsername("anon-" + id);
+      entity.setFullName("Người dùng đã ẩn danh");
+      entity.setEmail(null);
+      entity.setPhone(null);
+      entity.setGender(null);
+      entity.setBirthDate(null);
+      entity.setAvatarUrl(null);
+      entity.setStatus("ANONYMIZED");
+    } else {
+      entity.setStatus(status);
+      entity.setFailedLoginAttempts(0);
+      entity.setLockedUntil(null);
+    }
+    entity.setUpdatedAt(java.time.OffsetDateTime.now());
+    userRepository.save(entity);
     // Khoá/mở/ẩn danh đổi tập quyền hiệu lực → buộc làm mới bộ đệm quyền.
     authServiceInternalClient.evictPermissionCache(id);
     return user(id);
@@ -6106,13 +5445,13 @@ public class OrganizationService {
     } else {
       initial = UUID.randomUUID() + "!A1";
     }
-    jdbc.update(
-        "update users set"
-            + " password_hash=?,must_change_password=?,failed_login_attempts=0,locked_until=null,updated_at=now()"
-            + " where id=?",
-        passwordEncoder.encode(initial),
-        mustChange,
-        id);
+    User entity = userRepository.findById(id).orElseThrow();
+    entity.setPasswordHash(passwordEncoder.encode(initial));
+    entity.setMustChangePassword(mustChange);
+    entity.setFailedLoginAttempts(0);
+    entity.setLockedUntil(null);
+    entity.setUpdatedAt(java.time.OffsetDateTime.now());
+    userRepository.save(entity);
     boolean mailSent =
         enqueueAccountMail(
             id,
@@ -6150,15 +5489,12 @@ public class OrganizationService {
       long userId = ((Number) user).longValue();
       user(userId);
       if ("REPLACE".equals(mode))
-        jdbc.update("delete from user_roles where user_id=?", userId);
+        tenantQuery.execute("delete from UserRole ur where ur.id.userId=?1", userId);
       for (Object role : roleIds) {
         if (!(role instanceof Number)) continue;
         long roleId = ((Number) role).longValue();
         role(roleId);
-        jdbc.update(
-            "insert into user_roles(user_id,role_id) values(?,?) on conflict do nothing",
-            userId,
-            roleId);
+        grantRoleIfAbsent(userId, roleId);
       }
       touched.add(userId);
       updated++;
@@ -6170,9 +5506,10 @@ public class OrganizationService {
 
   public List<Map<String, Object>> anonymizedUsers() {
     requireOrgPermission("USER_VIEW");
-    return jdbc.queryForList(
-        "select id,username,full_name as \"fullName\",status,updated_at as \"updatedAt\" from users"
-            + " where status='ANONYMIZED' order by updated_at desc,id desc");
+    return tenantQuery.rows(
+        "select u.id as id,u.username as username,u.fullName as fullName,u.status as status,"
+            + "u.updatedAt as updatedAt from User u where u.status='ANONYMIZED'"
+            + " order by u.updatedAt desc,u.id desc");
   }
 
   @Transactional
@@ -6180,10 +5517,7 @@ public class OrganizationService {
     requireOrgPermission("ROLE_EDIT");
     user(userId);
     role(roleId);
-    jdbc.update(
-        "insert into user_roles(user_id,role_id) values(?,?) on conflict do nothing",
-        userId,
-        roleId);
+    grantRoleIfAbsent(userId, roleId);
     evictUsersAfterCommit(List.of(userId));
     auditEntity("ROLE_CHANGE", "USER", userId, Map.of("action", "GRANT", "roleId", roleId));
     return Map.of("userId", userId, "roleId", roleId);
@@ -6193,9 +5527,26 @@ public class OrganizationService {
   public void removeRole(long userId, long roleId) {
     requireOrgPermission("ROLE_EDIT");
     user(userId);
-    jdbc.update("delete from user_roles where user_id=? and role_id=?", userId, roleId);
+    tenantQuery.execute("delete from UserRole ur where ur.id.userId=?1 and ur.id.roleId=?2", userId, roleId);
     evictUsersAfterCommit(List.of(userId));
     auditEntity("ROLE_CHANGE", "USER", userId, Map.of("action", "REVOKE", "roleId", roleId));
+  }
+
+  /** Tương đương `insert ... on conflict do nothing` của bảng `user_roles`. */
+  private void grantRoleIfAbsent(long userId, long roleId) {
+    if (tenantQuery.isPostgres()) {
+      tenantQuery.nativeUpdate(
+          "insert into user_roles(user_id,role_id) values(?1,?2) on conflict do nothing", userId, roleId);
+      return;
+    }
+    if (tenantQuery.exists(
+        "select count(ur) from UserRole ur where ur.id.userId=?1 and ur.id.roleId=?2", userId, roleId))
+      return;
+    UserRole link = new UserRole();
+    link.setId(new UserRole.UserRoleId(userId, roleId));
+    link.setUser(userRepository.getReferenceById(userId));
+    link.setRole(roleRepository.getReferenceById(roleId));
+    tenantQuery.save(link);
   }
 
   private void replacePermissions(long roleId, Object raw) {
@@ -6211,9 +5562,13 @@ public class OrganizationService {
         values.add(value);
       }
     }
-    jdbc.update("delete from role_permissions where role_id=?", roleId);
-    for (String value : values)
-      jdbc.update("insert into role_permissions(role_id,permission_code) values(?,?)", roleId, value);
+    tenantQuery.execute("delete from RolePermission rp where rp.id.roleId=?1", roleId);
+    for (String value : values) {
+      RolePermission link = new RolePermission();
+      link.setId(new RolePermission.RolePermissionId(roleId, value));
+      link.setRole(roleRepository.getReferenceById(roleId));
+      tenantQuery.save(link);
+    }
     auditEntity("PERMISSION_CHANGE", "ROLE", roleId, Map.of("permissionCodes", values));
     evictRoleHoldersAfterCommit(roleId);
   }
@@ -6221,14 +5576,10 @@ public class OrganizationService {
   /** Xoá bộ đệm quyền của mọi người giữ vai trò — trực tiếp hoặc qua chức danh — sau khi giao dịch đã ghi. */
   private void evictRoleHoldersAfterCommit(long roleId) {
     Set<Long> holders = new LinkedHashSet<>();
-    holders.addAll(
-        jdbc.queryForList("select user_id from user_roles where role_id=?", Long.class, roleId));
-    holders.addAll(
-        jdbc.queryForList(
-            "select u.id from users u join position_roles pr on pr.position_id=u.position_id"
-                + " where pr.role_id=?",
-            Long.class,
-            roleId));
+    holders.addAll(tenantQuery.scalars("select ur.id.userId from UserRole ur where ur.role.id=?1", Long.class, roleId));
+    holders.addAll(tenantQuery.scalars(
+        "select u.id from User u, PositionRole pr where pr.role.id=?1 and pr.position.id=u.position.id",
+        Long.class, roleId));
     evictUsersAfterCommit(holders);
   }
 
@@ -6249,8 +5600,8 @@ public class OrganizationService {
     else evict.run();
   }
 
-  private Map<String, Object> one(String sql, Object id) {
-    List<Map<String, Object>> rows = jdbc.queryForList(sql, id);
+  private Map<String, Object> oneRow(String hql, Object id) {
+    List<Map<String, Object>> rows = tenantQuery.rows(hql, id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND);
     return rows.getFirst();
   }
@@ -6266,21 +5617,18 @@ public class OrganizationService {
     return n == null ? null : ((Number) n).longValue();
   }
 
-  private void setLong(java.sql.PreparedStatement p, int index, Long value)
-      throws java.sql.SQLException {
-    if (value == null) p.setNull(index, java.sql.Types.BIGINT);
-    else p.setLong(index, value);
+  private double safeDivideByGb(Number bytes) {
+    return bytes == null ? 0.0 : bytes.doubleValue() / 1073741824.0;
   }
 
   private void lockDepartmentCode(String code) {
     // Serialize the check-and-insert for one code across app replicas in this tenant database.
-    jdbc.query(
-        "select pg_advisory_xact_lock(hashtext('sflow.department-code'), hashtext(lower(?)))",
-        (org.springframework.jdbc.core.ResultSetExtractor<Void>) rs -> {
-          if (rs.next()) return null;
-          return null;
-        },
-        code);
+    // Native SQL là bắt buộc ở đây: PostgreSQL advisory lock không có biểu diễn HQL/JPQL;
+    // trên H2 (môi trường test) bỏ qua vì hàm không tồn tại và không cần khoá ngoài transaction test.
+    if (!tenantQuery.isPostgres()) return;
+    tenantQuery.nativeScalar(
+        "select pg_advisory_xact_lock(hashtext('sflow.department-code'), hashtext(lower(?1)))",
+        Object.class, code);
   }
 
   private BusinessException error(String c, String m, HttpStatus s) {
@@ -6298,14 +5646,6 @@ public class OrganizationService {
         List.of(FieldErrorDetail.builder().key(key).message(message).build()));
   }
 
-  private boolean codeExists(String table, String column, String code, Long excludeId) {
-    Integer n = jdbc.queryForObject(
-        "select count(*) from " + table + " where lower(" + column + ")=lower(?)"
-            + (excludeId == null ? "" : " and id<>?"),
-        Integer.class, excludeId == null ? new Object[] {code} : new Object[] {code, excludeId});
-    return n != null && n > 0;
-  }
-
   /**
    * Xoá đệm thông số chạy `rag:runtime:<mã>` của rag-service — đổi trạng thái hoặc gói của doanh
    * nghiệp phải có hiệu lực ngay, không chờ đệm 5 phút hết hạn (RBE-05).
@@ -6321,7 +5661,7 @@ public class OrganizationService {
 
   private void evictRagRuntimeById(long tenantId) {
     try {
-      evictRagRuntime(jdbc.queryForObject("select code from public.tenants where id=?", String.class, tenantId));
+      evictRagRuntime(masterQuery.nativeScalar(MasterQueryText.Q_6073, String.class, tenantId));
     } catch (RuntimeException ignored) {
       // Tenant vừa bị xoá hoặc chưa có — không có đệm để xoá.
     }
@@ -6330,7 +5670,7 @@ public class OrganizationService {
   /** Xoá đệm thông số chạy của mọi doanh nghiệp đang dùng gói (RBE-05). */
   private void evictRagRuntimeForPackage(long packageId) {
     for (String code :
-        jdbc.queryForList("select code from public.tenants where package_id=?", String.class, packageId))
+        masterQuery.nativeScalars(MasterQueryText.Q_5898, String.class, packageId))
       evictRagRuntime(code);
   }
 

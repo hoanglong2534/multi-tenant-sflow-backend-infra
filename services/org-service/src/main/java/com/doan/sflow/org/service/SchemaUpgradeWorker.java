@@ -1,5 +1,6 @@
 package com.doan.sflow.org.service;
 
+import com.doan.sflow.master.repository.SchemaUpgradeRepository;
 import com.doan.sflow.tenancy.TenantContext;
 import com.doan.sflow.tenancy.TenantSchemaMigrationRunner;
 import java.util.List;
@@ -10,7 +11,6 @@ import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
@@ -20,28 +20,25 @@ import org.springframework.stereotype.Service;
 public class SchemaUpgradeWorker {
   private static final Pattern FAILED_SCRIPT = Pattern.compile("(V\\d+__[A-Za-z0-9_.-]+\\.sql)");
 
-  private final JdbcTemplate jdbc;
+  private final SchemaUpgradeRepository upgrades;
   private final ObjectProvider<TenantSchemaMigrationRunner> migrationRunner;
 
   @Value("${sflow.tenancy.database-per-tenant:false}")
   private boolean databasePerTenant;
 
-  public SchemaUpgradeWorker(JdbcTemplate jdbc,
+  public SchemaUpgradeWorker(
+      SchemaUpgradeRepository upgrades,
       ObjectProvider<TenantSchemaMigrationRunner> migrationRunner) {
-    this.jdbc = jdbc;
+    this.upgrades = upgrades;
     this.migrationRunner = migrationRunner;
   }
 
   @Async("schemaUpgradeExecutor")
   public void run(String runCode, long actorId) {
-    List<Map<String, Object>> rows = jdbc.queryForList(
-        "select u.id,u.tenant_id,t.code,t.status,u.from_version from public.tenant_schema_upgrades u "
-            + "join public.tenants t on t.id=u.tenant_id where u.run_code=?::uuid order by u.id", runCode);
+    List<Map<String, Object>> rows = upgrades.findRuns(runCode);
     for (Map<String, Object> row : rows) runTenant(runCode, row);
     try {
-      jdbc.update("insert into public.platform_audit_logs(actor_admin_id,action,detail) "
-              + "values(?, 'SCHEMA_UPGRADE', jsonb_build_object('runCode',?,'tenantCount',?))",
-          actorId, runCode, rows.size());
+      upgrades.writeAudit(actorId, runCode, rows.size());
     } catch (RuntimeException ex) {
       log.error("Could not write schema-upgrade audit record; runCode={}", runCode, ex);
     }
@@ -64,7 +61,7 @@ public class SchemaUpgradeWorker {
       runner.migrateTenant(code);
       String actual = currentSchemaVersion(code);
       if (actual == null) throw new IllegalStateException("Migration không ghi nhận phiên bản schema sau khi chạy");
-      jdbc.update("update public.tenants set schema_version=?,updated_at=now() where id=?", actual, tenantId);
+      upgrades.updateTenantSchemaVersion(actual, tenantId);
       finish(id, "SUCCESS", actual, null, null, started);
     } catch (Exception ex) {
       String message = Objects.toString(ex.getMessage(), ex.getClass().getSimpleName());
@@ -82,15 +79,7 @@ public class SchemaUpgradeWorker {
       String previous = TenantContext.current();
       try {
         TenantContext.set(tenantCode);
-        Boolean exists = jdbc.queryForObject(
-            "select exists(select 1 from information_schema.tables where table_schema='public' and table_name='flyway_schema_history')",
-            Boolean.class);
-        if (Boolean.TRUE.equals(exists)) {
-          List<String> versions = jdbc.queryForList(
-              "select version from public.flyway_schema_history where success=true and version is not null order by installed_rank desc limit 1",
-              String.class);
-          if (!versions.isEmpty()) return versions.getFirst();
-        }
+        if (upgrades.flywayTableExists("public")) return upgrades.latestFlywayVersion("public");
       } catch (Exception ex) {
         log.warn("Could not read tenant schema version for {}: {}", tenantCode, ex.getMessage());
       } finally {
@@ -98,21 +87,12 @@ public class SchemaUpgradeWorker {
       }
     }
     String schema = "tenant_" + tenantCode;
-    Boolean exists = jdbc.queryForObject(
-        "select exists(select 1 from information_schema.tables where table_schema=? "
-            + "and table_name='flyway_schema_history')", Boolean.class, schema);
-    if (!Boolean.TRUE.equals(exists)) return null;
-    List<String> versions = jdbc.queryForList("select version from \"" + schema.replace("\"", "\"\"")
-        + "\".flyway_schema_history where success=true and version is not null "
-        + "order by installed_rank desc limit 1", String.class);
-    return versions.isEmpty() ? null : versions.getFirst();
+    return upgrades.flywayTableExists(schema) ? upgrades.latestFlywayVersion(schema) : null;
   }
 
   private void finish(long rowId, String status, String toVersion, String failedScript,
       String errorMessage, long startedNanos) {
     long durationMs = Math.max(0, (System.nanoTime() - startedNanos) / 1_000_000);
-    jdbc.update("update public.tenant_schema_upgrades set status=?,to_version=?,failed_script=?,"
-            + "error_message=?,finished_at=now(),duration_ms=?,updated_at=now() where id=?",
-        status, toVersion, failedScript, errorMessage, durationMs, rowId);
+    upgrades.finish(rowId, status, toVersion, failedScript, errorMessage, durationMs);
   }
 }

@@ -7,23 +7,19 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import com.doan.sflow.exception.BusinessException;
+import com.doan.sflow.master.repository.MailOutboxRepository;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import jakarta.mail.internet.MimeMessage;
-import javax.sql.DataSource;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Propagation;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StreamUtils;
 
 /** Durable, encrypted outbox for tenant credentials; SMTP credentials stay in Kubernetes Secret. */
@@ -31,22 +27,18 @@ import org.springframework.util.StreamUtils;
 @Component
 public class CredentialMailOutbox {
   private static final SecureRandom RANDOM = new SecureRandom();
-  /**
-   * Chỉ chạm bảng `public.mail_outbox` và `public.tenant_provisioning_steps` ở MASTER DB. Phải đi qua bể gốc
-   * (`tenantPool`) chứ không qua JdbcTemplate định tuyến theo tenant — khi có TenantContext, kết nối định tuyến
-   * trỏ sang CSDL doanh nghiệp nơi hai bảng này không tồn tại.
-   */
-  private final JdbcTemplate masterJdbc;
+  /** Chỉ chạm bảng `mail_outbox` và `tenant_provisioning_steps` ở MASTER DB qua repository. */
+  private final MailOutboxRepository mailOutbox;
   private final JavaMailSender mailSender;
   private final String from;
   private final byte[] aesKey;
   private final boolean enabled;
 
-  public CredentialMailOutbox(@Qualifier("tenantPool") DataSource masterDataSource, JavaMailSender mailSender,
+  public CredentialMailOutbox(MailOutboxRepository mailOutbox, JavaMailSender mailSender,
       @Value("${sflow.mail.from:lienhe@sflow.io.vn}") String from,
       @Value("${sflow.mail.app-aes-key-base64:}") String keyBase64,
       @Value("${sflow.mail.enabled:false}") boolean enabled) {
-    this.masterJdbc = new JdbcTemplate(masterDataSource);
+    this.mailOutbox = mailOutbox;
     this.mailSender = mailSender;
     this.from = from;
     this.enabled = enabled;
@@ -56,7 +48,6 @@ public class CredentialMailOutbox {
       throw new IllegalStateException("SFLOW_APP_AES_KEY_BASE64 must decode to exactly 32 bytes");
   }
 
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void enqueueTenantCredentials(long tenantId, String recipient, String fullName, String tenantName,
       String tenantCode, String username, String password) {
     String loginUrl = "https://sflow.io.vn/t/" + tenantCode + "/login";
@@ -80,8 +71,7 @@ public class CredentialMailOutbox {
     } catch (Exception ex) {
       throw new IllegalStateException("Cannot load tenant credential email template", ex);
     }
-    masterJdbc.update("insert into public.mail_outbox(tenant_id,recipient_email,subject,encrypted_body) values(?,?,?,?)",
-        tenantId, recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
+    mailOutbox.enqueue(tenantId, recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
         encrypt(body + "\n--SFLOW-HTML--\n" + html));
   }
 
@@ -92,7 +82,6 @@ public class CredentialMailOutbox {
    * @return `false` khi dịch vụ thư chưa bật (`sflow.mail.enabled=false`) — tài khoản vẫn hợp lệ, giao diện hiện dải
    *     báo "gửi thư lỗi" và cho gửi lại sau.
    */
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean enqueueUserCredentials(String recipient, String fullName, String tenantName,
       String tenantCode, String username, String password) {
     if (!enabled || aesKey == null) return false;
@@ -116,8 +105,7 @@ public class CredentialMailOutbox {
     } catch (Exception ex) {
       throw new IllegalStateException("Cannot load tenant credential email template", ex);
     }
-    masterJdbc.update("insert into public.mail_outbox(tenant_id,recipient_email,subject,encrypted_body) values(null,?,?,?)",
-        recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
+    mailOutbox.enqueue(null, recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
         encrypt(body + "\n--SFLOW-HTML--\n" + html));
     return true;
   }
@@ -143,8 +131,7 @@ public class CredentialMailOutbox {
         + "Mật khẩu tạm thời: <b>" + html(password) + "</b></p>"
         + "<p>Vui lòng đổi mật khẩu ngay sau lần đăng nhập đầu tiên.</p>"
         + "<p>Trân trọng,<br>SFLOW — lienhe@sflow.io.vn</p>";
-    masterJdbc.update("insert into public.mail_outbox(tenant_id,recipient_email,subject,encrypted_body) values(null,?,?,?)",
-        recipient,
+    mailOutbox.enqueue(null, recipient,
         (reset ? "Mật khẩu mới cho tài khoản quản trị SFLOW — " : "Tài khoản quản trị SFLOW — ")
             + username,
         encrypt(body + "\n--SFLOW-HTML--\n" + html));
@@ -169,9 +156,7 @@ public class CredentialMailOutbox {
         + "<p>Số tiền: <b>" + html(amount) + "</b><br>Hạn thanh toán: <b>" + html(dueDate) + "</b></p>"
         + "<p><a href=\"" + html(paymentUrl) + "\">Thanh toán trực tuyến</a></p>"
         + "<p>Trân trọng,<br>SFLOW — lienhe@sflow.io.vn</p>";
-    masterJdbc.update("insert into public.mail_outbox(tenant_id,recipient_email,subject,encrypted_body) values(null,?,?,?)",
-        recipient,
-        "Hoá đơn " + invoiceNo + " — SFLOW",
+    mailOutbox.enqueue(null, recipient, "Hoá đơn " + invoiceNo + " — SFLOW",
         encrypt(body + "\n--SFLOW-HTML--\n" + html));
     return true;
   }
@@ -179,15 +164,8 @@ public class CredentialMailOutbox {
   @Scheduled(fixedDelayString = "${SFLOW_MAIL_POLL_DELAY_MS:15000}")
   public void deliverPendingMessages() {
     if (!enabled) return;
-    masterJdbc.update("update public.mail_outbox set status='PENDING',available_at=now() "
-        + "where status='SENDING' and available_at <= now()");
-    List<Map<String, Object>> claimed = masterJdbc.queryForList(
-        "update public.mail_outbox set status='SENDING',attempts=attempts+1,"
-            + "available_at=now()+interval '10 minutes' "
-            + "where id=(select id from public.mail_outbox where status='PENDING' "
-            + "and available_at<=now() "
-            + "order by id for update skip locked limit 1) "
-            + "returning id,tenant_id,recipient_email,subject,encrypted_body,attempts");
+    mailOutbox.resetStuck();
+    List<Map<String, Object>> claimed = mailOutbox.claimNext();
     if (claimed.isEmpty()) return;
     deliver(claimed.getFirst());
   }
@@ -195,37 +173,28 @@ public class CredentialMailOutbox {
   /** Sends one selected pending or failed message synchronously for an authorized admin request. */
   public Map<String, Object> sendNow(long id) {
     if (!enabled) throw new BusinessException("MSG-52", "Gửi thư hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
-    List<Map<String, Object>> claimed = masterJdbc.queryForList(
-        "update public.mail_outbox set status='SENDING',attempts=case when status='FAILED' "
-            + "then 1 else attempts+1 end,available_at=now()+interval '10 minutes' "
-            + "where id=? and status in ('PENDING','FAILED') "
-            + "returning id,tenant_id,recipient_email,subject,encrypted_body,attempts", id);
+    List<Map<String, Object>> claimed = mailOutbox.claim(id);
     if (claimed.isEmpty()) {
-      List<String> states = masterJdbc.queryForList("select status from public.mail_outbox where id=?", String.class, id);
+      List<String> states = mailOutbox.status(id);
       if (states.isEmpty()) throw new BusinessException("MSG-32", "Không tìm thấy thư trong hàng đợi", HttpStatus.NOT_FOUND);
       if ("SENT".equals(states.getFirst())) return Map.of("id", id, "status", "SENT");
       throw new BusinessException("MSG-58", "Thư đang được gửi hoặc chưa thể gửi lại", HttpStatus.CONFLICT);
     }
     markProvisioningMail(claimed.getFirst(), "RUNNING");
     deliver(claimed.getFirst());
-    String status = masterJdbc.queryForObject("select status from public.mail_outbox where id=?", String.class, id);
+    String status = mailOutbox.status(id).getFirst();
     return Map.of("id", id, "status", status);
   }
 
   /** Claims and sends the oldest due message immediately, without waiting for the scheduler. */
   public Map<String, Object> sendNextNow() {
     if (!enabled) throw new BusinessException("MSG-52", "Gửi thư hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
-    List<Map<String, Object>> claimed = masterJdbc.queryForList(
-        "update public.mail_outbox set status='SENDING',attempts=attempts+1,"
-            + "available_at=now()+interval '10 minutes' "
-            + "where id=(select id from public.mail_outbox where status='PENDING' "
-            + "and available_at<=now() order by id for update skip locked limit 1) "
-            + "returning id,tenant_id,recipient_email,subject,encrypted_body,attempts");
+    List<Map<String, Object>> claimed = mailOutbox.claimNext();
     if (claimed.isEmpty()) return Map.of("status", "EMPTY", "message", "Không có thư đến hạn gửi");
     Map<String, Object> row = claimed.getFirst();
     deliver(row);
     long id = ((Number) row.get("id")).longValue();
-    String status = masterJdbc.queryForObject("select status from public.mail_outbox where id=?", String.class, id);
+    String status = mailOutbox.status(id).getFirst();
     return Map.of("id", id, "status", status);
   }
 
@@ -243,15 +212,14 @@ public class CredentialMailOutbox {
       else helper.setText(content.substring(0, htmlSeparator),
           content.substring(htmlSeparator + "\n--SFLOW-HTML--\n".length()));
       mailSender.send(message);
-      masterJdbc.update("update public.mail_outbox set status='SENT',sent_at=now(),last_error=null where id=?", id);
+      mailOutbox.markSent(id);
       completeProvisioningMail(row, "DONE");
     } catch (Exception ex) {
       int attempts = ((Number) row.get("attempts")).intValue();
       int delaySeconds = Math.min(3600, attempts * 60);
       String error = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
       if (error.length() > 1000) error = error.substring(0, 1000);
-      masterJdbc.update("update public.mail_outbox set status=?,available_at=now()+(? * interval '1 second'),"
-              + "last_error=? where id=?", attempts >= 8 ? "FAILED" : "PENDING", delaySeconds, error, id);
+      mailOutbox.markFailed(id, attempts >= 8 ? "FAILED" : "PENDING", delaySeconds, error);
       if (attempts >= 8) completeProvisioningMail(row, "FAILED");
       log.error("Tenant credential mail delivery failed; outboxId={} attempt={}", id, attempts, ex);
     }
@@ -259,18 +227,12 @@ public class CredentialMailOutbox {
 
   private void completeProvisioningMail(Map<String, Object> row, String state) {
     Object tenantId = row.get("tenant_id");
-    if (tenantId instanceof Number id) {
-      masterJdbc.update("update public.tenant_provisioning_steps set state=?,updated_at=now() "
-          + "where tenant_id=? and step_no=6", state, id.longValue());
-    }
+    if (tenantId instanceof Number id) mailOutbox.updateProvisioningStep(id.longValue(), state);
   }
 
   private void markProvisioningMail(Map<String, Object> row, String state) {
     Object tenantId = row.get("tenant_id");
-    if (tenantId instanceof Number id) {
-      masterJdbc.update("update public.tenant_provisioning_steps set state=?,updated_at=now() "
-          + "where tenant_id=? and step_no=6", state, id.longValue());
-    }
+    if (tenantId instanceof Number id) mailOutbox.updateProvisioningStep(id.longValue(), state);
   }
 
   private String html(String value) {

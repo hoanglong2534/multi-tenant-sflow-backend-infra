@@ -3,7 +3,7 @@ package com.doan.sflow.org.api;
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.org.service.OrganizationService;
 import com.doan.sflow.response.ApiResponse;
-import com.doan.sflow.response.PageMeta;
+import com.doan.sflow.response.PageResult;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -43,7 +43,7 @@ public class UserContractController {
     String[] parts = sort.split(",", -1);
     if (parts.length != 2 || !(parts[1].equals("asc") || parts[1].equals("desc")))
       throw new BusinessException("MSG-58", "Tham số sort không hợp lệ", HttpStatus.BAD_REQUEST);
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         service.pagedUsers(
             page,
             size,
@@ -53,26 +53,6 @@ public class UserContractController {
             roleId,
             q,
             parts[0] + "," + parts[1]);
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
-
-  public record UserSummary(
-      long id,
-      String username,
-      String fullName,
-      String email,
-      String avatarUrl,
-      Department department,
-      Position position,
-      List<RoleSummary> roles,
-      String status,
-      String lockedUntil,
-      String lastLoginAt) {}
-
-  public record Department(long id, String deptName, boolean isManager) {}
-
-  public record Position(long id, String positionName, int rankLevel) {}
-
-  public record RoleSummary(long id, String roleName) {}
 }

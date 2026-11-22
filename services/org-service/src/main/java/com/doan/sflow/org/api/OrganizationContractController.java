@@ -2,7 +2,7 @@ package com.doan.sflow.org.api;
 
 import com.doan.sflow.org.service.OrganizationService;
 import com.doan.sflow.response.ApiResponse;
-import com.doan.sflow.response.PageMeta;
+import com.doan.sflow.response.PageResult;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -38,25 +38,7 @@ public class OrganizationContractController {
       @RequestParam(required = false) Long parentId,
       @RequestParam(required = false) String q,
       @RequestParam(defaultValue = "deptName,asc") String sort) {
-    Map<String, Object> result = service.pagedDepartments(page, size, levelId, parentId, q, sort);
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    PageResult<Map<String, Object>> result = service.pagedDepartments(page, size, levelId, parentId, q, sort);
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
-
-  public record DepartmentSummary(
-      long id,
-      String deptCode,
-      String deptName,
-      OrgLevelSummary level,
-      DepartmentRef parent,
-      UserRef manager,
-      UserRef deputyManager,
-      long memberCount,
-      long childCount) {}
-
-  public record OrgLevelSummary(long id, String levelName) {}
-
-  public record DepartmentRef(long id, String deptName) {}
-
-  public record UserRef(long id, String fullName) {}
 }

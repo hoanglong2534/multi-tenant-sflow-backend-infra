@@ -5,6 +5,7 @@ import com.doan.sflow.org.service.OrganizationService;
 import com.doan.sflow.org.service.CredentialMailOutbox;
 import com.doan.sflow.response.ApiResponse;
 import com.doan.sflow.response.PageMeta;
+import com.doan.sflow.response.PageResult;
 import jakarta.servlet.http.HttpServletRequest;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -182,14 +183,13 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_02_01(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         organizationService.auditLogs(
             currentUser(),
             parseInt(queryParameters, "page", 0),
             parseInt(queryParameters, "size", 20),
             queryParameters);
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/api/audit-logs/export")
@@ -321,10 +321,8 @@ public class AdditionalOrgContractController {
             filters));
   }
 
-  @SuppressWarnings("unchecked")
-  private ApiResponse<List<Map<String, Object>>> pageResponse(Map<String, Object> page) {
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) page.get("data"), (PageMeta) page.get("meta"));
+  private ApiResponse<List<Map<String, Object>>> pageResponse(PageResult<Map<String, Object>> page) {
+    return ApiResponse.ok(page.getData(), page.getMeta());
   }
 
   @GetMapping("/api/admin/tenants/code-availability")
@@ -478,9 +476,9 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_03_20(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    Map<String, Object> result = organizationService.tenantSubscriptions(currentPlatformAdmin(),
+    PageResult<Map<String, Object>> result = organizationService.tenantSubscriptions(currentPlatformAdmin(),
         Long.parseLong(id), parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 100));
-    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @PostMapping("/api/admin/tenants/{id}/subscriptions")
@@ -683,10 +681,10 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_03_36(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    Map<String, Object> result = organizationService.schemaUpgradeResults(currentPlatformAdmin(),
+    PageResult<Map<String, Object>> result = organizationService.schemaUpgradeResults(currentPlatformAdmin(),
         parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 100),
         queryParameters.toSingleValueMap());
-    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/api/admin/tenants/{id}/backups")
@@ -697,10 +695,10 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_03_37(
       @PathVariable("id") String id, @RequestParam MultiValueMap<String, String> queryParameters) {
-    Map<String, Object> result = organizationService.backups(
+    PageResult<Map<String, Object>> result = organizationService.backups(
         currentPlatformAdmin(), Long.parseLong(id), parseInt(queryParameters, "page", 0),
         parseInt(queryParameters, "size", 20));
-    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @PostMapping("/api/admin/tenants/{id}/backups")
@@ -800,10 +798,10 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_03_42(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    Map<String, Object> result = organizationService.platformAuditLogs(
+    PageResult<Map<String, Object>> result = organizationService.platformAuditLogs(
         currentPlatformAdmin(), parseInt(queryParameters, "page", 0),
         parseInt(queryParameters, "size", 20), queryParameters);
-    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/api/admin/audit-logs/export")
@@ -830,15 +828,14 @@ public class AdditionalOrgContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_03_44(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         organizationService.platformAdmins(
             currentPlatformAdmin(),
             parseInt(queryParameters, "page", 0),
             parseInt(queryParameters, "size", 20),
             queryParameters.getFirst("status"),
             queryParameters.getFirst("q"));
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @PostMapping("/api/admin/system-admins")
@@ -1179,11 +1176,11 @@ public class AdditionalOrgContractController {
   public ApiResponse<List<Map<String, Object>>> ep_05_12(
       @RequestParam MultiValueMap<String, String> queryParameters) {
     organizationService.requirePermission(currentUser(), "POSITION_VIEW");
-    Map<String, Object> result = organizationService.pagedPositionContract(
+    PageResult<Map<String, Object>> result = organizationService.pagedPositionContract(
         parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 20),
         queryParameters.getFirst("departmentId") == null ? null :
             Long.parseLong(queryParameters.getFirst("departmentId")));
-    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @PostMapping("/api/positions")
@@ -1231,10 +1228,10 @@ public class AdditionalOrgContractController {
   public ApiResponse<List<Map<String, Object>>> ep_05_16(
       @RequestParam MultiValueMap<String, String> queryParameters) {
     organizationService.requirePermission(currentUser(), "ROLE_VIEW");
-    Map<String, Object> result = organizationService.pagedRoleContract(
+    PageResult<Map<String, Object>> result = organizationService.pagedRoleContract(
         parseInt(queryParameters, "page", 0), parseInt(queryParameters, "size", 20),
         queryParameters.getFirst("sort"));
-    return ApiResponse.ok((List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/api/roles/{id}")

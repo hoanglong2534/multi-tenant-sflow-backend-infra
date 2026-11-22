@@ -1,5 +1,6 @@
 package com.doan.sflow.config;
 
+import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import java.util.HashMap;
 import java.util.Map;
@@ -11,6 +12,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
+import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -40,6 +42,13 @@ public class MasterJpaConfiguration {
     factory.setJpaVendorAdapter(adapter);
     factory.setJpaPropertyMap(props);
     return factory;
+  }
+
+  /** EntityManager chia sẻ, tham gia transaction master hiện tại thay vì mở kết nối riêng. */
+  @Bean
+  public EntityManager masterEntityManager(
+      @Qualifier("masterEntityManagerFactory") EntityManagerFactory entityManagerFactory) {
+    return SharedEntityManagerCreator.createSharedEntityManager(entityManagerFactory);
   }
 
   @Bean

@@ -255,7 +255,4 @@ public class TenantClusterProvisioner {
     }
     throw new IllegalStateException("Tenant PostgreSQL cluster did not become ready: " + namespace);
   }
-
-  public record TenantClusterConnection(
-      String namespace, String host, int port, String database, String username, String password) {}
 }

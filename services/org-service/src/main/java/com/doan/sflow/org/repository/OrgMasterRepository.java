@@ -1,0 +1,106 @@
+package com.doan.sflow.org.repository;
+
+import com.doan.sflow.master.repository.MasterQueryRepository;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import org.springframework.stereotype.Repository;
+
+/** Truy vấn master có kiểu rõ ràng cho OrganizationService, không để JDBC lọt ra service. */
+@Repository
+public class OrgMasterRepository {
+
+  private final MasterQueryRepository query;
+
+  public OrgMasterRepository(MasterQueryRepository query) {
+    this.query = query;
+  }
+
+  public LocalDate latestSubscriptionEnd(long tenantId) {
+    return query.scalar(
+        "select max(s.endDate) from TenantSubscription s where s.tenantId=?1",
+        LocalDate.class,
+        tenantId);
+  }
+
+  /** Thông số kết nối CSDL riêng của tenant dùng bởi bộ định tuyến datasource. */
+  public Map<String, Object> datasource(String code) {
+    return query.nativeRow(
+        "select db_host,db_port,db_name,db_user,db_password_encrypted"
+            + " from public.tenants where code=?1",
+        code);
+  }
+
+  public String systemAdminFullName(long adminId) {
+    return query.scalar(
+        "select a.fullName from SystemAdmin a where a.id=?1", String.class, adminId);
+  }
+
+  public byte[] backupFile(long backupId) {
+    return query.scalar(
+        "select b.fileContent from TenantBackup b where b.id=?1 and b.status='SUCCESS'",
+        byte[].class,
+        backupId);
+  }
+
+  public String invoiceNumber(long invoiceId) {
+    return query.scalar(
+        "select i.invoiceNumber from Invoice i where i.id=?1", String.class, invoiceId);
+  }
+
+  public Map<String, Object> publicInvoice(String number) {
+    List<Map<String, Object>> rows =
+        query.rows(
+            "select i.id as id,i.invoiceNumber as invoiceNo,i.amount as amount,"
+                + "i.currency as currency,i.status as status,i.dueDate as dueDate,"
+                + "i.paidAt as paidAt,t.code as tenantCode from Invoice i"
+                + " join Tenant t on t.id=i.tenantId where i.invoiceNumber=?1",
+            number);
+    return rows.isEmpty() ? null : rows.getFirst();
+  }
+
+  /** Hóa đơn ở dạng phẳng cho trang thanh toán công khai, kèm trạng thái quá hạn xử lý. */
+  public Map<String, Object> publicInvoiceApi(String number) {
+    List<Map<String, Object>> rows =
+        query.rows(
+            "select i.id as id,i.invoiceNumber as invoiceNo,t.displayName as tenantName,"
+                + "p.packageName as packageName,p.durationMonths as durationMonths,"
+                + "s.startDate as startDate,s.endDate as endDate,i.createdAt as createdAt,"
+                + "i.dueDate as dueDate,i.amount as amount,i.status as status,"
+                + "i.paidAt as paidAt from Invoice i join Tenant t on t.id=i.tenantId"
+                + " left join TenantSubscription s on s.id=i.subscriptionId"
+                + " left join ServicePackage p on p.id=s.packageId"
+                + " where i.invoiceNumber=?1",
+            number);
+    if (rows.isEmpty()) return null;
+    Map<String, Object> row = rows.getFirst();
+    long invoiceId = ((Number) row.get("id")).longValue();
+    OffsetDateTime lastAttempt =
+        query.scalar(
+            "select max(p.createdAt) from PaymentTransaction p where p.invoiceId=?1",
+            OffsetDateTime.class,
+            invoiceId);
+    boolean timedOut =
+        lastAttempt == null || lastAttempt.toInstant().isBefore(OffsetDateTime.now().minusSeconds(900).toInstant());
+    String status = String.valueOf(row.get("status"));
+    boolean payable =
+        "PENDING".equals(status)
+            || "FAILED".equals(status)
+            || ("PROCESSING".equals(status) && timedOut);
+    Map<String, Object> result = new java.util.LinkedHashMap<>();
+    result.put("invoiceNo", row.get("invoiceNo"));
+    result.put("tenantName", row.get("tenantName"));
+    result.put("packageName", row.get("packageName") == null ? "" : row.get("packageName"));
+    result.put("durationMonths", row.get("durationMonths") == null ? 0 : row.get("durationMonths"));
+    result.put("periodStart", row.get("startDate"));
+    result.put("periodEnd", row.get("endDate"));
+    result.put("issueDate", row.get("createdAt"));
+    result.put("dueDate", row.get("dueDate"));
+    result.put("amount", row.get("amount"));
+    result.put("status", status);
+    result.put("payable", payable);
+    result.put("paidAt", row.get("paidAt"));
+    return result;
+  }
+}

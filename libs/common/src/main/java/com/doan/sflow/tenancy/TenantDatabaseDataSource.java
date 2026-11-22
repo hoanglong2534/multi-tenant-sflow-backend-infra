@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
+import lombok.Getter;
 import org.springframework.jdbc.datasource.AbstractDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,11 +40,25 @@ public final class TenantDatabaseDataSource extends AbstractDataSource implement
   private final Map<String, PooledTenant> pools = new ConcurrentHashMap<>();
   private final Map<String, Long> lastAccess = new ConcurrentHashMap<>();
 
-  private record PooledTenant(HikariDataSource pool, String jdbcUrl, String user, String password) {
+  @Getter
+  private static final class PooledTenant {
+    private final HikariDataSource pool;
+    private final String jdbcUrl;
+    private final String user;
+    private final String password;
+
+    private PooledTenant(
+        HikariDataSource pool, String jdbcUrl, String user, String password) {
+      this.pool = pool;
+      this.jdbcUrl = jdbcUrl;
+      this.user = user;
+      this.password = password;
+    }
+
     boolean matches(TenantDatasource ds) {
-      return jdbcUrl.equals(ds.jdbcUrl())
-          && user.equals(ds.dbUser())
-          && password.equals(ds.dbPassword());
+      return jdbcUrl.equals(ds.getJdbcUrl())
+          && user.equals(ds.getDbUser())
+          && password.equals(ds.getDbPassword());
     }
   }
 
@@ -82,7 +97,7 @@ public final class TenantDatabaseDataSource extends AbstractDataSource implement
       return null;
     }
     PooledTenant cached = pools.get(tenantCode);
-    if (cached != null && cached.matches(datasource)) return cached.pool();
+    if (cached != null && cached.matches(datasource)) return cached.getPool();
     return createPool(tenantCode, datasource);
   }
 
@@ -97,7 +112,7 @@ public final class TenantDatabaseDataSource extends AbstractDataSource implement
       if (tenantCode.equals(activeTenant)) continue;
       long last = lastAccess.getOrDefault(tenantCode, 0L);
       if (last > cutoff) continue;
-      var mx = entry.getValue().pool().getHikariPoolMXBean();
+      var mx = entry.getValue().getPool().getHikariPoolMXBean();
       if (mx == null || mx.getActiveConnections() > 0 || mx.getIdleConnections() > 0) continue;
       closePool(tenantCode);
     }
@@ -106,14 +121,14 @@ public final class TenantDatabaseDataSource extends AbstractDataSource implement
   private synchronized DataSource createPool(String tenantCode, TenantDatasource datasource) {
     // Kiểm lại trong khoá: luồng khác có thể vừa dựng xong cùng một bể.
     PooledTenant cached = pools.get(tenantCode);
-    if (cached != null && cached.matches(datasource)) return cached.pool();
+    if (cached != null && cached.matches(datasource)) return cached.getPool();
     if (cached != null) {
-      close(cached.pool(), tenantCode);
+      close(cached.getPool(), tenantCode);
     }
     HikariConfig config = new HikariConfig();
-    config.setJdbcUrl(datasource.jdbcUrl());
-    config.setUsername(datasource.dbUser());
-    config.setPassword(datasource.dbPassword());
+    config.setJdbcUrl(datasource.getJdbcUrl());
+    config.setUsername(datasource.getDbUser());
+    config.setPassword(datasource.getDbPassword());
     config.setPoolName("tenant-" + tenantCode);
     config.setMaximumPoolSize(MAX_POOL_SIZE);
     config.setMinimumIdle(0);
@@ -122,14 +137,14 @@ public final class TenantDatabaseDataSource extends AbstractDataSource implement
     config.setConnectionTimeout(10_000);
     config.setValidationTimeout(5_000);
     HikariDataSource pool = new HikariDataSource(config);
-    pools.put(tenantCode, new PooledTenant(pool, datasource.jdbcUrl(), datasource.dbUser(), datasource.dbPassword()));
+    pools.put(tenantCode, new PooledTenant(pool, datasource.getJdbcUrl(), datasource.getDbUser(), datasource.getDbPassword()));
     return pool;
   }
 
   private synchronized void closePool(String tenantCode) {
     PooledTenant cached = pools.remove(tenantCode);
     lastAccess.remove(tenantCode);
-    if (cached != null) close(cached.pool(), tenantCode);
+    if (cached != null) close(cached.getPool(), tenantCode);
   }
 
   private void close(HikariDataSource pool, String tenantCode) {
@@ -144,7 +159,7 @@ public final class TenantDatabaseDataSource extends AbstractDataSource implement
   public synchronized void close() {
     for (Map.Entry<String, PooledTenant> entry : new ArrayList<>(pools.entrySet())) {
       if (pools.remove(entry.getKey(), entry.getValue()))
-        close(entry.getValue().pool(), entry.getKey());
+        close(entry.getValue().getPool(), entry.getKey());
     }
     lastAccess.clear();
   }
@@ -155,7 +170,18 @@ public final class TenantDatabaseDataSource extends AbstractDataSource implement
   }
 
   /** Một bể đang mở: mã doanh nghiệp và số kết nối nhàn rỗi/đang dùng. */
-  public record PoolStats(String tenantCode, int idle, int active) {}
+  @Getter
+  public static final class PoolStats {
+    private final String tenantCode;
+    private final int idle;
+    private final int active;
+
+    public PoolStats(String tenantCode, int idle, int active) {
+      this.tenantCode = tenantCode;
+      this.idle = idle;
+      this.active = active;
+    }
+  }
 
   /** Thống kê bể hiện có, mã doanh nghiệp tăng dần — dùng cho `/actuator/health`. */
   public List<PoolStats> poolStats() {
@@ -163,10 +189,10 @@ public final class TenantDatabaseDataSource extends AbstractDataSource implement
         .sorted(Map.Entry.comparingByKey())
         .map(e -> new PoolStats(
             e.getKey(),
-            e.getValue().pool().getHikariPoolMXBean() == null
-                ? 0 : e.getValue().pool().getHikariPoolMXBean().getIdleConnections(),
-            e.getValue().pool().getHikariPoolMXBean() == null
-                ? 0 : e.getValue().pool().getHikariPoolMXBean().getActiveConnections()))
+            e.getValue().getPool().getHikariPoolMXBean() == null
+                ? 0 : e.getValue().getPool().getHikariPoolMXBean().getIdleConnections(),
+            e.getValue().getPool().getHikariPoolMXBean() == null
+                ? 0 : e.getValue().getPool().getHikariPoolMXBean().getActiveConnections()))
         .toList();
   }
 }

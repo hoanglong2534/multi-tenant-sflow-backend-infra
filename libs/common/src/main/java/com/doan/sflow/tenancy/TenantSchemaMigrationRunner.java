@@ -48,7 +48,7 @@ public class TenantSchemaMigrationRunner implements ApplicationRunner {
     // Credentials can rotate when provisioning is retried. Do not retain a
     // datasource built with a previous password.
     return new org.springframework.jdbc.datasource.DriverManagerDataSource(
-        datasource.jdbcUrl(), datasource.dbUser(), datasource.dbPassword());
+        datasource.getJdbcUrl(), datasource.getDbUser(), datasource.getDbPassword());
   }
 
   @Override

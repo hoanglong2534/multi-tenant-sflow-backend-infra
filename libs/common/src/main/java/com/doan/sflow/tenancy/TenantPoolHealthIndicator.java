@@ -36,9 +36,9 @@ public class TenantPoolHealthIndicator implements HealthIndicator {
     List<Map<String, Object>> pools = new ArrayList<>();
     for (TenantDatabaseDataSource.PoolStats stats : router.poolStats()) {
       pools.add(Map.of(
-          "tenant", stats.tenantCode(),
-          "idle", stats.idle(),
-          "active", stats.active()));
+          "tenant", stats.getTenantCode(),
+          "idle", stats.getIdle(),
+          "active", stats.getActive()));
     }
     details.put("mode", "database-per-tenant");
     details.put("openPools", pools.size());

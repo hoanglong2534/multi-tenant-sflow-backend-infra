@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+
+import com.doan.sflow.org.repository.OrgInfrastructureRepository;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
@@ -22,15 +24,15 @@ class TenantClusterProvisionerTest {
     when(dataSource.getConnection()).thenReturn(connection);
     when(connection.createStatement()).thenReturn(statement);
     when(statement.executeQuery(
-        "select name from pg_available_extensions where name in ('vector', 'unaccent')"))
+        com.doan.sflow.org.repository.OrgQueryText.Q_CLUSTER_AVAILABLE_EXTENSIONS))
         .thenReturn(extensions);
     when(extensions.next()).thenReturn(true, true, false);
     when(extensions.getString("name")).thenReturn("vector", "unaccent");
 
-    assertDoesNotThrow(() -> TenantClusterProvisioner.ensureTenantExtensions(dataSource));
+    assertDoesNotThrow(() -> OrgInfrastructureRepository.ensureTenantExtensions(dataSource));
 
-    verify(statement).execute("CREATE EXTENSION IF NOT EXISTS vector");
-    verify(statement).execute("CREATE EXTENSION IF NOT EXISTS unaccent");
+    verify(statement).execute(com.doan.sflow.org.repository.OrgQueryText.Q_CLUSTER_CREATE_EXTENSION_VECTOR);
+    verify(statement).execute(com.doan.sflow.org.repository.OrgQueryText.Q_CLUSTER_CREATE_EXTENSION_UNACCENT);
   }
 
   @Test
@@ -42,13 +44,13 @@ class TenantClusterProvisionerTest {
     when(dataSource.getConnection()).thenReturn(connection);
     when(connection.createStatement()).thenReturn(statement);
     when(statement.executeQuery(
-        "select name from pg_available_extensions where name in ('vector', 'unaccent')"))
+        com.doan.sflow.org.repository.OrgQueryText.Q_CLUSTER_AVAILABLE_EXTENSIONS))
         .thenReturn(extensions);
     when(extensions.next()).thenReturn(true, false);
     when(extensions.getString("name")).thenReturn("unaccent");
 
     assertThrows(
         IllegalStateException.class,
-        () -> TenantClusterProvisioner.ensureTenantExtensions(dataSource));
+        () -> OrgInfrastructureRepository.ensureTenantExtensions(dataSource));
   }
 }

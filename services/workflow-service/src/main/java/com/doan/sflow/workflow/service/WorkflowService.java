@@ -1,49 +1,63 @@
 package com.doan.sflow.workflow.service;
 
+import com.doan.sflow.domain.entity.Department;
+import com.doan.sflow.domain.entity.Role;
+import com.doan.sflow.domain.entity.TenantAuditLog;
+import com.doan.sflow.domain.entity.User;
+import com.doan.sflow.domain.entity.Workflow;
+import com.doan.sflow.domain.entity.WorkflowStep;
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.response.FieldErrorDetail;
 import com.doan.sflow.response.PageMeta;
-import java.sql.Statement;
+import com.doan.sflow.response.PageResult;
+import com.doan.sflow.workflow.repository.CandidateKind;
+import com.doan.sflow.workflow.repository.WorkflowJpaSupport;
+import com.doan.sflow.workflow.repository.WorkflowListFilter;
+import com.doan.sflow.workflow.repository.WorkflowRepository;
+import com.doan.sflow.workflow.repository.WorkflowStepRepository;
+import java.time.OffsetDateTime;
 import java.util.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 public class WorkflowService {
   private static final Logger log = LoggerFactory.getLogger(WorkflowService.class);
-  private final JdbcTemplate jdbc;
+
+  /** Các khoá sort được phép từ hợp đồng frontend; repository tự ánh xạ sang cột HQL. */
+  private static final Set<String> SORT_KEYS =
+      Set.of("id", "name", "workflowCode", "workflowName", "createdAt");
+
+  private final WorkflowJpaSupport jpa;
+  private final WorkflowRepository workflowRepository;
+  private final WorkflowStepRepository stepRepository;
   private final List<AssignmentStrategy> assignmentStrategies;
-  private final tools.jackson.databind.ObjectMapper mapper;
+  private final ObjectMapper mapper;
 
   public WorkflowService(
-      JdbcTemplate jdbc,
+      WorkflowJpaSupport jpa,
+      WorkflowRepository workflowRepository,
+      WorkflowStepRepository stepRepository,
       List<AssignmentStrategy> assignmentStrategies,
-      tools.jackson.databind.ObjectMapper mapper) {
-    this.jdbc = jdbc;
+      ObjectMapper mapper) {
+    this.jpa = jpa;
+    this.workflowRepository = workflowRepository;
+    this.stepRepository = stepRepository;
     this.assignmentStrategies = assignmentStrategies;
     this.mapper = mapper;
   }
 
-  public Map<String, Object> list(int page, int size, String q, String status, String sort) {
+  public PageResult<Map<String, Object>> list(
+      int page, int size, String q, String status, String sort) {
     requireWorkflowView();
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String[] s = sort == null ? new String[] {"createdAt", "desc"} : sort.split(",", -1);
-    Map<String, String> cols =
-        Map.of(
-            "id", "w.id",
-            "name", "w.name",
-            "workflowCode", "w.workflow_code",
-            "workflowName", "w.name",
-            "createdAt", "w.created_at");
-    String col = cols.get(s[0]);
-    if (col == null || s.length != 2 || !Set.of("asc", "desc").contains(s[1]))
+    if (!SORT_KEYS.contains(s[0]) || s.length != 2 || !Set.of("asc", "desc").contains(s[1]))
       throw error("MSG-58", "Trường sort không hợp lệ", HttpStatus.BAD_REQUEST);
     String like = q == null ? null : "%" + q.trim() + "%";
     Set<String> statuses =
@@ -52,105 +66,65 @@ public class WorkflowService {
             : new LinkedHashSet<>(Arrays.asList(status.split(",")));
     if (!Set.of("DRAFT", "PUBLISHED", "ARCHIVED").containsAll(statuses))
       throw error("MSG-58", "Trạng thái quy trình không hợp lệ", HttpStatus.BAD_REQUEST);
-    String statusClause = String.join(",", statuses.stream().map(sv -> "'" + sv + "'").toList());
-    String where =
-        " where w.status in (" + statusClause + ") and"
-            + " (?::text is null or lower(w.name) like lower(?) or lower(w.workflow_code) like lower(?))";
-    List<Map<String, Object>> data =
-        jdbc.queryForList(
-            "select w.id,w.workflow_code as \"workflowCode\",w.name as \"workflowName\",w.description,w.status,"
-                + "(select count(distinct ft.form_code) from form_templates ft where ft.workflow_id=w.id) as \"formCount\","
-                + "u.id as \"createdById\",u.full_name as \"createdByName\",w.created_at as \"createdAt\","
-                + "(select ft.id from form_templates ft where ft.workflow_id=w.id"
-                + " order by case when ft.status='PUBLISHED' then 0 else 1 end, ft.version desc, ft.id desc limit 1) as \"formId\","
-                + "(select count(*) from workflow_steps s where s.workflow_id=w.id)"
-                + " as \"stepCount\" from workflows w left join users u on u.id=w.created_by"
-                + where
-                + " order by "
-                + col
-                + " "
-                + s[1]
-                + " limit ? offset ?",
-            q,
-            like,
-            like,
-            size,
-            page * size);
-    for (Map<String, Object> row : data) {
-      Object creatorId = row.remove("createdById");
-      Object creatorName = row.remove("createdByName");
-      if (creatorId == null) row.put("createdBy", null);
-      else row.put("createdBy", Map.of("id", creatorId, "name", creatorName));
-    }
-    Long total =
-        jdbc.queryForObject(
-            "select count(*) from workflows w" + where, Long.class, q, like, like);
-    return Map.of(
-        "data",
+    WorkflowListFilter filter =
+        new WorkflowListFilter(statuses, q, like, page, size, s[0], s[1]);
+
+    List<Map<String, Object>> data = jpa.findWorkflowPage(filter);
+    data.forEach(this::normalizeWorkflowRow);
+
+    long totalElements = jpa.countWorkflows(filter);
+    return PageResult.of(
         data,
-        "meta",
         PageMeta.builder()
             .page(page)
             .size(size)
-            .totalElements(total == null ? 0 : total)
-            .totalPages((int) Math.ceil((total == null ? 0 : total) / (double) size))
+            .totalElements(totalElements)
+            .totalPages((int) Math.ceil(totalElements / (double) size))
             .sort(s[0] + "," + s[1])
             .build());
   }
 
   public Map<String, Object> detail(long id) {
     requireWorkflowView();
-    Map<String, Object> w =
-        one(
-            "select w.id,w.workflow_code as \"workflowCode\",w.name as \"workflowName\",w.description,w.status,"
-                + "(select ft.id from form_templates ft where ft.workflow_id=w.id"
-                + " order by case when ft.status='PUBLISHED' then 0 else 1 end, ft.version desc, ft.id desc limit 1) as \"formId\","
-                + "(select count(distinct ft.form_code) from form_templates ft where ft.workflow_id=w.id) as \"formCount\","
-                + "(select count(*) from tickets t join form_templates ft on ft.id=t.form_id"
-                + " where ft.workflow_id=w.id and t.status='PENDING') as \"runningTicketCount\","
-                + "case when u.id is null then null else jsonb_build_object('id',u.id,'name',u.full_name) end as \"createdBy\","
-                + "w.created_at as \"createdAt\" from workflows w left join users u on u.id=w.created_by where w.id=?",
-            id);
-    Object creator = decodeJson(w.get("createdBy"));
-    w.put("createdBy", creator);
-    w.put("steps", stepRows(id));
-    return w;
+    Map<String, Object> workflow = jpa.findWorkflowRow(id);
+    if (workflow == null)
+      throw error("MSG-32", "Không tìm thấy quy trình hoặc bước", HttpStatus.NOT_FOUND);
+    normalizeWorkflowRow(workflow);
+    workflow.put("steps", stepRows(id));
+    return workflow;
   }
 
   private List<Map<String, Object>> stepRows(long workflowId) {
-    List<Map<String, Object>> rows =
-        jdbc.queryForList(
-            "select s.id,s.step_order as \"stepOrder\",s.step_code as \"stepCode\",s.name as \"stepName\","
-                + "case when s.step_type='INFO' then 'TASK' else s.step_type end as \"stepType\","
-                + "coalesce(s.approver_type,case when s.assignment_type='USER' then 'SPECIFIC_USER' when s.assignment_type='ROLE' then 'SPECIFIC_ROLE' when s.assignment_type='DEPARTMENT_HEAD' then 'DEPARTMENT_MANAGER' else 'DEPARTMENT_POOL' end) as \"approverType\","
-                + "s.approver_rank_level as \"approverRankLevel\","
-                + "case when au.id is null then null else jsonb_build_object('id',au.id,'name',au.full_name) end as \"approverUser\","
-                + "case when ar.id is null then null else jsonb_build_object('id',ar.id,'name',ar.name) end as \"approverRole\","
-                + "case when d.id is null then null else jsonb_build_object('id',d.id,'name',d.name) end as \"handlingDepartment\","
-                + "s.assignment_strategy as \"assignmentRuleType\","
-                + "case when fu.id is null then null else jsonb_build_object('id',fu.id,'name',fu.full_name) end as \"fallbackUser\","
-                + "s.sla_hours as \"slaHours\",s.conditions,s.can_delegate as \"canDelegate\" "
-                + "from workflow_steps s left join users au on au.id=s.approver_user_id "
-                + "left join roles ar on ar.id=s.approver_role_id left join departments d on d.id=s.handling_department_id "
-                + "left join users fu on fu.id=s.fallback_user_id where s.workflow_id=? order by s.step_order,s.id",
-            workflowId);
+    List<Map<String, Object>> rows = jpa.findStepRows(workflowId);
     for (Map<String, Object> row : rows) {
-      row.put("approverUser", decodeJson(row.get("approverUser")));
-      row.put("approverRole", decodeJson(row.get("approverRole")));
-      row.put("handlingDepartment", decodeJson(row.get("handlingDepartment")));
-      row.put("fallbackUser", decodeJson(row.get("fallbackUser")));
+      row.put("approverUser", person(row.remove("approverUserId"), row.remove("approverUserName")));
+      row.put("approverRole", person(row.remove("approverRoleId"), row.remove("approverRoleName")));
+      row.put(
+          "handlingDepartment",
+          person(row.remove("handlingDepartmentId"), row.remove("handlingDepartmentName")));
+      row.put("fallbackUser", person(row.remove("fallbackUserId"), row.remove("fallbackUserName")));
       row.put("conditions", decodeJson(row.get("conditions")));
     }
     return rows;
   }
 
+  private Map<String, Object> person(Object id, Object name) {
+    if (!(id instanceof Number number)) return null;
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("id", number.longValue());
+    result.put("name", Objects.toString(name, ""));
+    return result;
+  }
+
+  private void normalizeWorkflowRow(Map<String, Object> row) {
+    Object creatorId = row.remove("createdById");
+    Object creatorName = row.remove("createdByName");
+    row.put("createdBy", person(creatorId, creatorName));
+  }
+
   public List<Map<String, Object>> forms(long id) {
     detail(id);
-    return jdbc.queryForList(
-        "select f.id as \"formId\",f.form_code as \"formCode\",f.name as"
-            + " \"formName\",f.status,f.version from form_templates f"
-            + " where f.workflow_id=? order by f.id",
-        id);
+    return jpa.findWorkflowForms(id);
   }
 
   /**
@@ -249,7 +223,6 @@ public class WorkflowService {
       node.put("stepOrder", step.get("stepOrder"));
       node.put("assignmentType", step.get("assignmentType"));
       node.put("assignmentValue", decodeJson(step.get("assignmentValue")));
-      node.put("conditions", decodeJson(step.get("conditions")));
       nodes.add(node);
       if (previous != null)
         edges.add(Map.of("source", previous.get("id"), "target", node.get("id"), "type", "NEXT"));
@@ -291,32 +264,25 @@ public class WorkflowService {
     String code = required(req, "workflowCode");
     if (!code.matches("[A-Z0-9_-]{2,30}"))
       throw error("MSG-58", "workflowCode không hợp lệ", HttpStatus.BAD_REQUEST);
-    Boolean codeExists =
-        jdbc.queryForObject(
-            "select exists(select 1 from workflows where workflow_code=?)", Boolean.class, code);
-    if (Boolean.TRUE.equals(codeExists))
+    if (workflowRepository.existsByWorkflowCode(code))
       throw new BusinessException(
           "MSG-61",
           "Mã quy trình đã tồn tại",
           HttpStatus.CONFLICT,
           List.of(FieldErrorDetail.builder().key("workflowCode").message("Mã quy trình đã tồn tại").build()));
-    Long formId = number(req.get("formId"));
-    KeyHolder k = new GeneratedKeyHolder();
-    jdbc.update(
-        c -> {
-          var p =
-              c.prepareStatement(
-                  "insert into workflows(workflow_code,name,description,form_id,status) values(?,?,?,?,'DRAFT')",
-                  new String[] {"id"});
-          p.setString(1, code);
-          p.setString(2, name);
-          p.setString(
-              3, req.get("description") == null ? null : String.valueOf(req.get("description")));
-          p.setObject(4, formId);
-          return p;
-        },
-        k);
-    return detail(Objects.requireNonNull(k.getKey()).longValue());
+    OffsetDateTime now = OffsetDateTime.now();
+    Workflow workflow =
+        workflowRepository.save(
+            Workflow.builder()
+                .workflowCode(code)
+                .name(name)
+                .description(req.get("description") == null ? null : String.valueOf(req.get("description")))
+                .formId(number(req.get("formId")))
+                .status("DRAFT")
+                .createdAt(now)
+                .updatedAt(now)
+                .build());
+    return detail(workflow.getId());
   }
 
   @Transactional
@@ -326,12 +292,13 @@ public class WorkflowService {
       throw error("MSG-34", "Hãy ngừng kích hoạt quy trình trước khi sửa", HttpStatus.CONFLICT);
     if (req == null) throw error("MSG-58", "Thiếu nội dung yêu cầu", HttpStatus.BAD_REQUEST);
     Long formId = number(req.containsKey("formId") ? req.get("formId") : w.get("formId"));
-    jdbc.update(
-        "update workflows set name=?,description=?,form_id=?,updated_at=now() where id=?",
-        Objects.toString(req.getOrDefault("workflowName", req.getOrDefault("name", w.get("workflowName")))),
-        req.getOrDefault("description", w.get("description")),
-        formId,
-        id);
+    Workflow workflow = workflowRepository.findById(id).orElseThrow();
+    workflow.setName(Objects.toString(req.getOrDefault("workflowName", req.getOrDefault("name", w.get("workflowName")))));
+    Object description = req.getOrDefault("description", w.get("description"));
+    workflow.setDescription(description == null ? null : String.valueOf(description));
+    workflow.setFormId(formId);
+    workflow.setUpdatedAt(OffsetDateTime.now());
+    workflowRepository.save(workflow);
     return detail(id);
   }
 
@@ -341,24 +308,17 @@ public class WorkflowService {
     String status = Objects.toString(w.get("status"), "");
     if (!"DRAFT".equals(status) && !"ARCHIVED".equals(status))
       throw error("MSG-34", "Chỉ có thể xoá quy trình nháp hoặc đã lưu trữ", HttpStatus.CONFLICT);
-    List<Map<String, Object>> forms =
-        jdbc.queryForList(
-            "select id,form_code as \"formCode\" from form_templates where workflow_id=?", id);
+    List<Map<String, Object>> forms = jpa.findFormsUsingWorkflow(id);
     if (!forms.isEmpty())
       throw new BusinessException(
           "MSG-89",
           "Quy trình đang được mẫu đơn sử dụng",
           HttpStatus.UNPROCESSABLE_ENTITY,
           List.of(FieldErrorDetail.builder().key("forms").message(forms.toString()).build()));
-    Integer n =
-        jdbc.queryForObject(
-            "select count(*) from tickets t join form_templates ft on ft.id=t.form_id"
-                + " where ft.workflow_id=? and t.status='PENDING'",
-            Integer.class,
-            id);
-    if (n != null && n > 0)
+    long running = jpa.countRunningTickets(id);
+    if (running > 0)
       throw error("MSG-34", "Quy trình có đơn đang chạy", HttpStatus.CONFLICT);
-    jdbc.update("delete from workflows where id=?", id);
+    workflowRepository.deleteById(id);
     audit("WORKFLOW_CHANGE", id, Map.of("action", "DELETE", "status", status));
   }
 
@@ -389,7 +349,9 @@ public class WorkflowService {
             fields);
       }
     }
-    jdbc.update("update workflows set status=? where id=?", active ? "PUBLISHED" : "ARCHIVED", id);
+    Workflow workflow = workflowRepository.findById(id).orElseThrow();
+    workflow.setStatus(active ? "PUBLISHED" : "ARCHIVED");
+    workflowRepository.save(workflow);
     Map<String, Object> result = detail(id);
     audit(
         "WORKFLOW_CHANGE",
@@ -430,17 +392,9 @@ public class WorkflowService {
 
   public List<Map<String, Object>> conditionFields(long workflowId) {
     detail(workflowId);
-    List<Long> formIds =
-        jdbc.query(
-            "select id from form_templates where workflow_id=? order by"
-                + " case when status='PUBLISHED' then 0 else 1 end, version desc, id desc limit 1",
-            (rs, i) -> rs.getLong(1),
-            workflowId);
-    if (formIds.isEmpty()) return List.of();
-    List<Map<String, Object>> fields = jdbc.queryForList(
-        "select field_key as \"fieldKey\",label as \"fieldLabel\",field_type as \"fieldType\",options from"
-            + " form_fields where form_id=? order by sort_order,id",
-        formIds.getFirst());
+    Long formId = jpa.findLatestFormId(workflowId);
+    if (formId == null) return List.of();
+    List<Map<String, Object>> fields = jpa.findConditionFields(formId);
     for (Map<String, Object> field : fields) {
       Object options = decodeJson(field.get("options"));
       field.put("options", options instanceof List<?> ? options : List.of());
@@ -461,11 +415,9 @@ public class WorkflowService {
     String type = raw == null ? null : raw.toString();
     if (type != null && !Set.of("ROUND_ROBIN", "LOAD_BALANCING", "QUEUE", "MANUAL").contains(type))
       throw error("MSG-58", "assignmentRuleType không hợp lệ", HttpStatus.BAD_REQUEST);
-    jdbc.update(
-        "update workflow_steps set assignment_strategy=? where workflow_id=? and id=?",
-        type,
-        workflowId,
-        stepId);
+    WorkflowStep step = stepRepository.findByWorkflowIdAndId(workflowId, stepId).orElseThrow();
+    step.setAssignmentStrategy(type);
+    stepRepository.save(step);
     return step(workflowId, stepId);
   }
 
@@ -474,47 +426,47 @@ public class WorkflowService {
     editable(workflowId);
     step(workflowId, stepId);
     boolean enabled = !Boolean.FALSE.equals(req.get("canDelegate"));
-    jdbc.update(
-        "update workflow_steps set can_delegate=? where workflow_id=? and id=?",
-        enabled,
-        workflowId,
-        stepId);
+    WorkflowStep step = stepRepository.findByWorkflowIdAndId(workflowId, stepId).orElseThrow();
+    step.setCanDelegate(enabled);
+    stepRepository.save(step);
     return step(workflowId, stepId);
   }
 
   public List<Map<String, Object>> candidatesPreview(long workflowId, Map<String, Object> req) {
     detail(workflowId);
     String approver = Objects.toString(req.get("approverType"), "");
-    Object userId = req.get("approverUserId");
-    Object roleId = req.get("approverRoleId");
-    Object departmentId = req.get("handlingDepartmentId");
-    Object sampleRequester = req.get("sampleRequesterId");
-    String sql;
     Object arg;
+    List<Long> ids;
     switch (approver) {
-      case "SPECIFIC_USER" -> { sql = "select ?::bigint as id"; arg = userId; }
-      case "SPECIFIC_ROLE" -> { sql = "select u.id from users u cross join (select ?::bigint as rid) wanted where u.status='ACTIVE' and (exists(select 1 from user_roles ur where ur.user_id=u.id and ur.role_id=wanted.rid) or exists(select 1 from position_roles pr where pr.position_id=u.position_id and pr.role_id=wanted.rid)) order by u.id"; arg = roleId; }
-      case "DEPARTMENT_POOL" -> { sql = "select id from users where department_id=? and status='ACTIVE'"; arg = departmentId; }
+      case "SPECIFIC_USER" -> {
+        arg = number(req.get("approverUserId"));
+        ids = candidateIds(CandidateKind.SPECIFIC_USER, arg);
+      }
+      case "SPECIFIC_ROLE" -> {
+        arg = number(req.get("approverRoleId"));
+        ids = candidateIds(CandidateKind.SPECIFIC_ROLE, arg);
+      }
+      case "DEPARTMENT_POOL" -> {
+        arg = number(req.get("handlingDepartmentId"));
+        ids = candidateIds(CandidateKind.DEPARTMENT_POOL, arg);
+      }
       case "DEPARTMENT_MANAGER" -> {
-        sql = "select d.manager_user_id as id from users requester join departments d on d.id=requester.department_id where requester.id=?";
-        arg = sampleRequester;
+        arg = number(req.get("sampleRequesterId"));
+        ids = candidateIds(CandidateKind.DEPARTMENT_MANAGER, arg);
       }
       case "RANK_THRESHOLD" -> {
-        sql = "select u.id from users u join positions p on p.id=u.position_id where p.rank_level<=? and u.status='ACTIVE'";
-        arg = req.get("approverRankLevel");
+        arg = integer(req.get("approverRankLevel"));
+        ids = candidateIds(CandidateKind.RANK_THRESHOLD, arg);
       }
       default -> throw error("MSG-58", "Loại người xử lý không hợp lệ", HttpStatus.BAD_REQUEST);
     }
-    if (arg == null) return List.of();
-    List<Long> ids = jdbc.query(sql, (rs, i) -> rs.getLong("id"), arg).stream().filter(id -> id > 0).distinct().toList();
     if (ids.isEmpty()) return List.of();
-    return jdbc.queryForList(
-        "select u.id as \"userId\",u.full_name as \"fullName\",d.name as \"departmentName\",p.name as \"positionName\" from users u"
-            + " left join departments d on d.id=u.department_id left join positions p on p.id=u.position_id"
-            + " where u.id in ("
-            + String.join(",", Collections.nCopies(ids.size(), "?"))
-            + ") and u.status='ACTIVE' order by u.full_name,u.id",
-        ids.toArray());
+    return jpa.findApproverCandidates(ids);
+  }
+
+  private List<Long> candidateIds(CandidateKind kind, Object value) {
+    if (value == null) return List.of();
+    return jpa.findCandidateIds(kind, value);
   }
 
   @Transactional
@@ -524,11 +476,9 @@ public class WorkflowService {
     Object conditions = req.get("conditions");
     if (!(conditions instanceof List<?>))
       throw error("MSG-58", "conditions phải là mảng", HttpStatus.BAD_REQUEST);
-    jdbc.update(
-        "update workflow_steps set conditions=?::jsonb where workflow_id=? and id=?",
-        json(conditions),
-        workflowId,
-        stepId);
+    WorkflowStep step = stepRepository.findByWorkflowIdAndId(workflowId, stepId).orElseThrow();
+    step.setConditions(json(conditions));
+    stepRepository.save(step);
     return step(workflowId, stepId);
   }
 
@@ -619,18 +569,9 @@ public class WorkflowService {
     String stepCode = required(req, "stepCode");
     if (!stepCode.matches("[A-Z0-9_]{2,30}"))
       throw error("MSG-58", "stepCode không hợp lệ", HttpStatus.BAD_REQUEST);
-    Integer stepCount =
-        jdbc.queryForObject(
-            "select count(*) from workflow_steps where workflow_id=?", Integer.class, workflowId);
-    if (stepCount != null && stepCount >= 7)
+    if (stepRepository.countByWorkflowId(workflowId) >= 7)
       throw error("MSG-90", "Đã đạt giới hạn 7 bước mỗi quy trình", HttpStatus.UNPROCESSABLE_ENTITY);
-    Boolean stepCodeExists =
-        jdbc.queryForObject(
-            "select exists(select 1 from workflow_steps where workflow_id=? and step_code=?)",
-            Boolean.class,
-            workflowId,
-            stepCode);
-    if (Boolean.TRUE.equals(stepCodeExists))
+    if (stepRepository.existsByWorkflowIdAndStepCode(workflowId, stepCode))
       throw new BusinessException(
           "MSG-61",
           "Mã bước đã tồn tại trong quy trình",
@@ -643,31 +584,28 @@ public class WorkflowService {
     if (!Set.of("APPROVAL", "INFO").contains(type)
         || !Set.of("DEPARTMENT_MANAGER", "RANK_THRESHOLD", "SPECIFIC_USER", "SPECIFIC_ROLE", "DEPARTMENT_POOL").contains(approverType))
       throw error("MSG-58", "Loại bước hoặc phân công không hợp lệ", HttpStatus.BAD_REQUEST);
-    Integer next =
-        jdbc.queryForObject(
-            "select coalesce(max(step_order),0)+1 from workflow_steps where workflow_id=?",
-            Integer.class,
-            workflowId);
-    jdbc.update(
-        "insert into workflow_steps(workflow_id,name,step_code,step_type,assignment_type,assignment_value,step_order,conditions,can_delegate,"
-            + "approver_type,approver_rank_level,approver_user_id,approver_role_id,handling_department_id,fallback_user_id,sla_hours)"
-            + " values(?,?,?,?,?,?::jsonb,?,?::jsonb,?,?,?,?,?,?,?,?)",
-        workflowId,
-        name,
-        stepCode,
-        type,
-        assignment,
-        json(assignmentValue(req)),
-        req.getOrDefault("stepOrder", next),
-        json(req.getOrDefault("conditions", List.of())),
-        Boolean.TRUE.equals(req.get("canDelegate")),
-        approverType,
-        req.get("approverRankLevel"),
-        refId(req, "approverUserId", "approverUser"),
-        refId(req, "approverRoleId", "approverRole"),
-        refId(req, "handlingDepartmentId", "handlingDepartment"),
-        refId(req, "fallbackUserId", "fallbackUser"),
-        req.get("slaHours"));
+    Integer next = stepRepository.findNextStepOrder(workflowId);
+    Workflow workflow = jpa.getReference(Workflow.class, workflowId);
+    stepRepository.save(
+        WorkflowStep.builder()
+            .workflow(workflow)
+            .name(name)
+            .stepCode(stepCode)
+            .stepType(type)
+            .assignmentType(assignment)
+            .assignmentValue(json(assignmentValue(req)))
+            .stepOrder(integer(req.getOrDefault("stepOrder", next)))
+            .conditions(json(req.getOrDefault("conditions", List.of())))
+            .canDelegate(Boolean.TRUE.equals(req.get("canDelegate")))
+            .approverType(approverType)
+            .approverRankLevel(integer(req.get("approverRankLevel")))
+            .approverUser(ref(User.class, refId(req, "approverUserId", "approverUser")))
+            .approverRole(ref(Role.class, refId(req, "approverRoleId", "approverRole")))
+            .handlingDepartment(ref(Department.class, refId(req, "handlingDepartmentId", "handlingDepartment")))
+            .fallbackUser(ref(User.class, refId(req, "fallbackUserId", "fallbackUser")))
+            .slaHours(integer(req.get("slaHours")))
+            .createdAt(OffsetDateTime.now())
+            .build());
     return steps(workflowId).getLast();
   }
 
@@ -685,26 +623,26 @@ public class WorkflowService {
     if (!Set.of("APPROVAL", "INFO").contains(type)
         || !Set.of("DEPARTMENT_MANAGER", "RANK_THRESHOLD", "SPECIFIC_USER", "SPECIFIC_ROLE", "DEPARTMENT_POOL").contains(approverType))
       throw error("MSG-58", "Loại bước hoặc phân công không hợp lệ", HttpStatus.BAD_REQUEST);
-    jdbc.update(
-        "update workflow_steps set name=?,step_type=?,assignment_type=?,assignment_value=?::jsonb,step_order=?,conditions=?::jsonb,can_delegate=?,"
-            + "approver_type=?,approver_rank_level=?,approver_user_id=?,approver_role_id=?,handling_department_id=?,fallback_user_id=?,sla_hours=?"
-            + " where workflow_id=? and id=?",
-        req.getOrDefault("stepName", req.getOrDefault("name", old.get("stepName"))),
-        type,
-        a,
-        json(assignmentValue(req)),
-        req.getOrDefault("stepOrder", old.get("stepOrder")),
-        json(req.getOrDefault("conditions", old.get("conditions"))),
-        req.getOrDefault("canDelegate", old.get("canDelegate")),
-        approverType,
-        req.getOrDefault("approverRankLevel", old.get("approverRankLevel")),
-        req.containsKey("approverUserId") ? req.get("approverUserId") : refId(old, "approverUserId", "approverUser"),
-        req.containsKey("approverRoleId") ? req.get("approverRoleId") : refId(old, "approverRoleId", "approverRole"),
-        req.containsKey("handlingDepartmentId") ? req.get("handlingDepartmentId") : refId(old, "handlingDepartmentId", "handlingDepartment"),
-        req.containsKey("fallbackUserId") ? req.get("fallbackUserId") : refId(old, "fallbackUserId", "fallbackUser"),
-        req.getOrDefault("slaHours", old.get("slaHours")),
-        workflowId,
-        stepId);
+    WorkflowStep step = stepRepository.findByWorkflowIdAndId(workflowId, stepId).orElseThrow();
+    step.setName(Objects.toString(req.getOrDefault("stepName", req.getOrDefault("name", old.get("stepName")))));
+    step.setStepType(type);
+    step.setAssignmentType(Objects.toString(a));
+    step.setAssignmentValue(json(assignmentValue(req)));
+    step.setStepOrder(integer(req.getOrDefault("stepOrder", old.get("stepOrder"))));
+    step.setConditions(json(req.getOrDefault("conditions", old.get("conditions"))));
+    step.setCanDelegate(Boolean.TRUE.equals(req.getOrDefault("canDelegate", old.get("canDelegate"))));
+    step.setApproverType(approverType);
+    step.setApproverRankLevel(integer(req.getOrDefault("approverRankLevel", old.get("approverRankLevel"))));
+    step.setApproverUser(
+        ref(User.class, req.containsKey("approverUserId") ? req.get("approverUserId") : refId(old, "approverUserId", "approverUser")));
+    step.setApproverRole(
+        ref(Role.class, req.containsKey("approverRoleId") ? req.get("approverRoleId") : refId(old, "approverRoleId", "approverRole")));
+    step.setHandlingDepartment(
+        ref(Department.class, req.containsKey("handlingDepartmentId") ? req.get("handlingDepartmentId") : refId(old, "handlingDepartmentId", "handlingDepartment")));
+    step.setFallbackUser(
+        ref(User.class, req.containsKey("fallbackUserId") ? req.get("fallbackUserId") : refId(old, "fallbackUserId", "fallbackUser")));
+    step.setSlaHours(integer(req.getOrDefault("slaHours", old.get("slaHours"))));
+    stepRepository.save(step);
     return step(workflowId, stepId);
   }
 
@@ -713,7 +651,7 @@ public class WorkflowService {
     Map<String, Object> w = detail(workflowId);
     if (!"DRAFT".equals(w.get("status")))
       throw error("MSG-34", "Quy trình đang hoạt động", HttpStatus.CONFLICT);
-    jdbc.update("delete from workflow_steps where workflow_id=? and id=?", workflowId, stepId);
+    stepRepository.deleteByWorkflowIdAndId(workflowId, stepId);
   }
 
   @Transactional
@@ -721,11 +659,7 @@ public class WorkflowService {
     Map<String, Object> w = detail(workflowId);
     if (!"DRAFT".equals(w.get("status")))
       throw error("MSG-34", "Quy trình đang hoạt động", HttpStatus.CONFLICT);
-    List<Long> existing =
-        jdbc.query(
-            "select id from workflow_steps where workflow_id=? order by step_order,id",
-            (rs, i) -> rs.getLong(1),
-            workflowId);
+    List<Long> existing = stepRepository.findIdsByWorkflowIdOrderByStepOrder(workflowId);
     List<Long> requested = new ArrayList<>();
     for (Map<String, Object> item : order) {
       Object id = item.get("id");
@@ -740,25 +674,19 @@ public class WorkflowService {
           "MSG-58",
           "Thứ tự phải chứa chính xác một lần tất cả bước của quy trình",
           HttpStatus.BAD_REQUEST);
-    for (Long id : existing)
-      jdbc.update(
-          "update workflow_steps set step_order=? where workflow_id=? and id=?",
-          -id,
-          workflowId,
-          id);
-    for (int i = 0; i < requested.size(); i++)
-      jdbc.update(
-          "update workflow_steps set step_order=? where workflow_id=? and id=?",
-          i + 1,
-          workflowId,
-          requested.get(i));
+    Map<Long, WorkflowStep> byId =
+        new HashMap<>();
+    stepRepository.findAllById(existing).forEach(step -> byId.put(step.getId(), step));
+    for (Long id : existing) byId.get(id).setStepOrder(-id.intValue());
+    stepRepository.flush();
+    for (int i = 0; i < requested.size(); i++) byId.get(requested.get(i)).setStepOrder(i + 1);
+    stepRepository.saveAll(byId.values());
     return steps(workflowId);
   }
 
   private String json(Object x) {
     if (x == null) return "{}";
     if (x instanceof String s) return s;
-    if (x.getClass().getName().equals("org.postgresql.util.PGobject")) return x.toString();
     try {
       return mapper.writeValueAsString(x);
     } catch (Exception e) {
@@ -766,11 +694,10 @@ public class WorkflowService {
     }
   }
 
-  private Map<String, Object> one(String sql, Object... args) {
-    List<Map<String, Object>> r = jdbc.queryForList(sql, args);
-    if (r.isEmpty())
-      throw error("MSG-32", "Không tìm thấy quy trình hoặc bước", HttpStatus.NOT_FOUND);
-    return r.getFirst();
+  private <T> T ref(Class<T> type, Object id) {
+    if (id == null) return null;
+    Long value = number(id);
+    return value == null ? null : jpa.getReference(type, value);
   }
 
   private String required(Map<String, Object> m, String key) {
@@ -834,6 +761,11 @@ public class WorkflowService {
     }
   }
 
+  private Integer integer(Object value) {
+    Long n = number(value);
+    return n == null ? null : n.intValue();
+  }
+
   private BusinessException error(String c, String m, HttpStatus s) {
     return new BusinessException(c, m, s);
   }
@@ -847,13 +779,15 @@ public class WorkflowService {
       if (!(authentication
           instanceof org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken token))
         return;
-      jdbc.update(
-          "insert into tenant_audit_logs(actor_user_id,action,entity_type,target_id,detail)"
-              + " values(?,?,'WORKFLOW',?,?::jsonb)",
-          Long.parseLong(token.getToken().getSubject()),
-          action,
-          Long.toString(workflowId),
-          mapper.writeValueAsString(detail));
+      jpa.save(
+          TenantAuditLog.builder()
+              .actorUserId(Long.parseLong(token.getToken().getSubject()))
+              .action(action)
+              .entityType("WORKFLOW")
+              .targetId(Long.toString(workflowId))
+              .detail(mapper.writeValueAsString(detail))
+              .createdAt(OffsetDateTime.now())
+              .build());
     } catch (Exception ex) {
       log.warn("Không ghi được nhật ký tenant action={} workflow={}", action, workflowId, ex);
     }
@@ -880,13 +814,6 @@ public class WorkflowService {
   }
 
   private boolean hasPermission(long actor, String code) {
-    Integer n =
-        jdbc.queryForObject(
-            "select count(*) from role_permissions rp where rp.permission_code=? and rp.role_id in ("
-                + "select role_id from user_roles where user_id=? union "
-                + "select pr.role_id from position_roles pr join users u on u.position_id=pr.position_id"
-                + " where u.id=?)",
-            Integer.class, code, actor, actor);
-    return n != null && n > 0;
+    return jpa.hasPermission(actor, code);
   }
 }

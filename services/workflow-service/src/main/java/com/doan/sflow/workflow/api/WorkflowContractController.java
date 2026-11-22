@@ -1,7 +1,7 @@
 package com.doan.sflow.workflow.api;
 
 import com.doan.sflow.response.ApiResponse;
-import com.doan.sflow.response.PageMeta;
+import com.doan.sflow.response.PageResult;
 import com.doan.sflow.workflow.service.WorkflowService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -35,16 +35,8 @@ public class WorkflowContractController {
       @RequestParam(required = false) String q,
       @RequestParam(required = false) List<String> status,
       @RequestParam(defaultValue = "createdAt,desc") String sort) {
-    Map<String, Object> result = service.list(page, size, q, status == null ? null : String.join(",", status), sort);
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    PageResult<Map<String, Object>> result =
+        service.list(page, size, q, status == null ? null : String.join(",", status), sort);
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
-
-  public record WorkflowSummary(
-      long id,
-      String workflowCode,
-      String workflowName,
-      int stepCount,
-      int formCount,
-      String status) {}
 }

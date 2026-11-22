@@ -6,7 +6,10 @@ import java.util.Map;
 import javax.sql.DataSource;
 import org.springframework.boot.jpa.autoconfigure.JpaProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ComponentScan.Filter;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.FilterType;
+import org.springframework.context.annotation.Primary;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
@@ -30,6 +33,7 @@ import org.springframework.transaction.annotation.EnableTransactionManagement;
 @EnableTransactionManagement
 @EnableJpaRepositories(
     basePackages = "com.doan.sflow",
+    excludeFilters = @Filter(type = FilterType.REGEX, pattern = "com\\.doan\\.sflow\\.master\\.repository\\..*"),
     entityManagerFactoryRef = "entityManagerFactory",
     transactionManagerRef = "jpaTransactionManager")
 public class JpaConfiguration {
@@ -39,6 +43,7 @@ public class JpaConfiguration {
    * {@code TenantContext} ThreadLocal.
    */
   @Bean
+  @Primary
   public LocalContainerEntityManagerFactoryBean entityManagerFactory(
       DataSource dataSource, JpaProperties jpaProperties) {
 
@@ -74,6 +79,7 @@ public class JpaConfiguration {
    * nối với EntityManager — nếu không sẽ có hai transaction rời nhau.
    */
   @Bean
+  @Primary
   public PlatformTransactionManager jpaTransactionManager(
       EntityManagerFactory entityManagerFactory, DataSource dataSource) {
     var transactionManager = new JpaTransactionManager(entityManagerFactory);

@@ -3,6 +3,7 @@ package com.doan.sflow.ticket.api;
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.response.ApiResponse;
 import com.doan.sflow.response.PageMeta;
+import com.doan.sflow.response.PageResult;
 import com.doan.sflow.ticket.service.DelegationService;
 import com.doan.sflow.ticket.service.TicketApplicationService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -55,10 +56,9 @@ public class AdditionalTicketContractController {
       @RequestParam MultiValueMap<String, String> queryParameters) {
     int page = parseInt(queryParameters, "page", 0), size = parseInt(queryParameters, "size", 20);
     Boolean read = parseOptionalBoolean(queryParameters.getFirst("read"));
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         service.notifications(currentUser(), page, size, queryParameters.get("type"), read);
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/api/notifications/unread-count")
@@ -210,15 +210,14 @@ public class AdditionalTicketContractController {
       @AuthenticationPrincipal Jwt jwt,
       @RequestParam MultiValueMap<String, String> queryParameters) {
     int page = parseInt(queryParameters, "page", 0), size = parseInt(queryParameters, "size", 20);
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         service.mine(
             Long.parseLong(jwt.getSubject()),
             page,
             size,
             joined(queryParameters, "status"),
             queryParameters.getFirst("q"), queryParameters.getFirst("sort"), ticketFilters(queryParameters, false));
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/api/tickets/assigned")
@@ -230,15 +229,14 @@ public class AdditionalTicketContractController {
   public ApiResponse<List<Map<String, Object>>> ep_08_10(
       @RequestParam MultiValueMap<String, String> queryParameters) {
     int page = parseInt(queryParameters, "page", 0), size = parseInt(queryParameters, "size", 20);
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         service.assigned(
             currentUser(),
             page,
             size,
             joined(queryParameters, "status"),
             queryParameters.getFirst("q"), queryParameters.getFirst("sort"), ticketFilters(queryParameters, false));
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/api/tickets/related")
@@ -250,15 +248,14 @@ public class AdditionalTicketContractController {
   public ApiResponse<List<Map<String, Object>>> ep_08_11(
       @RequestParam MultiValueMap<String, String> queryParameters) {
     int page = parseInt(queryParameters, "page", 0), size = parseInt(queryParameters, "size", 20);
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         service.related(
             currentUser(),
             page,
             size,
             joined(queryParameters, "status"),
             queryParameters.getFirst("q"), queryParameters.getFirst("sort"), ticketFilters(queryParameters, false));
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/api/tickets/department")
@@ -269,7 +266,7 @@ public class AdditionalTicketContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_08_12(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         service.department(
             currentUser(),
             parseInt(queryParameters, "page", 0),
@@ -277,8 +274,7 @@ public class AdditionalTicketContractController {
             joined(queryParameters, "status"),
             queryParameters.getFirst("q"), joined(queryParameters, "departmentId"),
             queryParameters.getFirst("sort"), ticketFilters(queryParameters, false));
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @GetMapping("/api/tickets/export")
@@ -468,14 +464,13 @@ public class AdditionalTicketContractController {
         queryParameters.getFirst("formId") == null
             ? null
             : Long.parseLong(queryParameters.getFirst("formId"));
-    Map<String, Object> result =
+    PageResult<Map<String, Object>> result =
         service.queue(
             currentUser(),
             parseInt(queryParameters, "page", 0),
             parseInt(queryParameters, "size", 20),
             form);
-    return ApiResponse.ok(
-        (List<Map<String, Object>>) result.get("data"), (PageMeta) result.get("meta"));
+    return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
   @PostMapping("/api/tickets/{id}/claim")

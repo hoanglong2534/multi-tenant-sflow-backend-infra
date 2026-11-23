@@ -24,6 +24,9 @@ spring:
     properties:
       hibernate:
         format_sql: true
+        query:
+          hql:
+            json_functions_enabled: true
         jdbc:
           batch_size: 50
         order_inserts: true

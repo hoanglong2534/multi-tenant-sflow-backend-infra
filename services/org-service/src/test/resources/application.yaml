@@ -10,6 +10,11 @@ spring:
   jpa:
     hibernate:
       ddl-auto: none
+    properties:
+      hibernate:
+        query:
+          hql:
+            json_functions_enabled: true
 sflow:
   security:
     jwt-secret-base64: VGhpc0lzQVN1ZmZpY2llbnRseUxvbmdTZWNyZXRLZXlGb3JUZXN0czEyMzQ1Njc4OTA=

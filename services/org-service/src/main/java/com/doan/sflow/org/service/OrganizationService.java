@@ -15,6 +15,7 @@ import com.doan.sflow.domain.entity.UserRole;
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.export.XlsxWorkbookWriter;
 import com.doan.sflow.master.repository.MasterQueryRepository;
+import com.doan.sflow.org.repository.MasterJpaQueryText;
 import com.doan.sflow.org.repository.MasterQueryText;
 import com.doan.sflow.org.repository.OrgInfrastructureRepository;
 import com.doan.sflow.org.repository.OrgMasterRepository;
@@ -284,17 +285,17 @@ public class OrganizationService {
   }
 
   public List<Map<String, Object>> internalAiEnabledTenants() {
-    return masterQuery.nativeRows(MasterQueryText.Q_293);
+    return masterQuery.rows(MasterJpaQueryText.Q_293);
   }
 
   public Map<String, Object> internalTenantRuntime(String tenantCode) {
-    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_297, tenantCode);
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_297, tenantCode);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     Map<String, Object> row = rows.getFirst();
     LocalDate expireDate = row.get("expireDate") instanceof java.sql.Date date ? date.toLocalDate() : null;
     String status = Objects.toString(row.get("status"), "PROVISIONING");
     if ("ACTIVE".equals(status) && expireDate != null && expireDate.isBefore(LocalDate.now())) {
-      masterQuery.nativeUpdate(MasterQueryText.Q_303, row.get("id"));
+      masterQuery.execute(MasterJpaQueryText.Q_303, row.get("id"));
       status = "EXPIRED";
       // Tự hết hạn cũng phải làm tươi đệm của rag-service (RBE-05).
       evictRagRuntime(tenantCode);
@@ -317,10 +318,10 @@ public class OrganizationService {
     long tenantId = internalTenantId(tenantCode);
     YearMonth month = YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh"));
     LocalDate monthStart = month.atDay(1);
-    Integer limit = masterQuery.nativeScalar(MasterQueryText.Q_326, Integer.class, tenantId);
+    Integer limit = masterQuery.scalar(MasterJpaQueryText.Q_326, Integer.class, tenantId);
     masterQuery.nativeUpdate(MasterQueryText.Q_327, tenantId, monthStart);
     List<Long> updated = masterQuery.nativeScalars(MasterQueryText.Q_328, Long.class, tenantId, monthStart, limit, limit);
-    Long used = updated.isEmpty() ? masterQuery.nativeScalar(MasterQueryText.Q_331, Long.class, tenantId, monthStart) : updated.getFirst();
+    Long used = updated.isEmpty() ? masterQuery.scalar(MasterJpaQueryText.Q_331, Long.class, tenantId, monthStart) : updated.getFirst();
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("granted", !updated.isEmpty()); result.put("month", month.toString());
     result.put("used", used == null ? 0L : used); result.put("limit", limit);
@@ -349,9 +350,9 @@ public class OrganizationService {
     long tenantId = internalTenantId(tenantCode);
     YearMonth month = requestedMonth == null || requestedMonth.isBlank()
         ? YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh")) : parseUsageMonth(requestedMonth);
-    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_367, tenantId, month.atDay(1));
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_367, tenantId, month.atDay(1));
     Map<String, Object> row = rows.isEmpty() ? Map.of("aiCallCount", 0L, "knowledgeChunkCount", 0L) : rows.getFirst();
-    List<String> months = masterQuery.nativeScalars(MasterQueryText.Q_360, String.class, tenantId);
+    List<String> months = masterQuery.scalars(MasterJpaQueryText.Q_360, String.class, tenantId);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("month", month.toString()); result.put("hasData", !rows.isEmpty());
     result.putAll(row); result.put("months", months);
@@ -359,7 +360,7 @@ public class OrganizationService {
   }
 
   private long internalTenantId(String tenantCode) {
-    List<Long> ids = masterQuery.nativeScalars(MasterQueryText.Q_368, Long.class, tenantCode);
+    List<Long> ids = masterQuery.scalars(MasterJpaQueryText.Q_368, Long.class, tenantCode);
     if (ids.isEmpty()) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     return ids.getFirst();
   }
@@ -485,7 +486,7 @@ public class OrganizationService {
 
   public List<Map<String, Object>> publicPackages() {
     List<Map<String, Object>> result = new ArrayList<>();
-    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_504)) {
+    for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_504)) {
       Map<String, Object> item = new LinkedHashMap<>();
       item.put("id", row.get("id"));
       item.put("packageCode", row.get("package_code"));
@@ -539,10 +540,10 @@ public class OrganizationService {
     Long packageId = null;
     try { if (request.get("packageId") != null) packageId = Long.valueOf(request.get("packageId").toString()); }
     catch (NumberFormatException ex) { throw error("MSG-58", "Gói dịch vụ không hợp lệ", HttpStatus.BAD_REQUEST); }
-    if (packageId != null && !Boolean.TRUE.equals(masterQuery.nativeScalar(MasterQueryText.Q_553, Boolean.class, packageId)))
+    if (packageId != null && !Boolean.TRUE.equals(masterQuery.scalar(MasterJpaQueryText.Q_553, Boolean.class, packageId)))
       throw error("MSG-58", "Gói dịch vụ không còn được cung cấp", HttpStatus.BAD_REQUEST);
     infrastructure.advisoryTransactionLock(ipAddress);
-    Long recent = masterQuery.nativeScalar(MasterQueryText.Q_563, Long.class, ipAddress);
+    Long recent = masterQuery.scalar(MasterJpaQueryText.Q_563, Long.class, ipAddress);
     if (recent != null && recent >= 3)
       throw error("MSG-17", "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau 10 phút.", HttpStatus.TOO_MANY_REQUESTS);
     Long id = masterQuery.nativeScalar(MasterQueryText.Q_566, Long.class, company, contact, email, phone, packageId, expectedUsers, message.isBlank() ? null : message, ipAddress);
@@ -553,15 +554,15 @@ public class OrganizationService {
     String q = filters.get("q");
     String like = q == null || q.isBlank() ? null : "%" + q.trim() + "%";
     String status = filters.get("status");
-    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_584, status, status, like, like, like, like, like, size, page * size);
-    Long total = masterQuery.nativeScalar(MasterQueryText.Q_575, Long.class, status, status, like, like, like, like, like);
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_584, status, status, like, like, like, like, like, size, page * size);
+    Long total = masterQuery.scalar(MasterJpaQueryText.Q_575, Long.class, status, status, like, like, like, like, like);
     return PageResult.of(rows.stream().map(this::contactRequestApiItem).toList(),
         PageMeta.builder().page(page).size(size).totalElements(total == null ? 0 : total)
             .totalPages((int) Math.ceil((total == null ? 0 : total) / (double) size)).build());
   }
 
   public Map<String, Object> contactRequest(long id) {
-    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_595, id);
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_595, id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy yêu cầu tư vấn", HttpStatus.NOT_FOUND);
     return contactRequestApiItem(rows.getFirst());
   }
@@ -579,7 +580,7 @@ public class OrganizationService {
       catch (NumberFormatException ex) { throw error("MSG-58", "Cần chọn doanh nghiệp đã tạo", HttpStatus.BAD_REQUEST); }
       if (!orgMaster.tenantExists(tenantId)) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     }
-    masterQuery.nativeUpdate(MasterQueryText.Q_598, status, note.isBlank() ? null : note, tenantId, id);
+    masterQuery.execute(MasterJpaQueryText.Q_598, status, note.isBlank() ? null : note, tenantId, id);
     return contactRequest(id);
   }
 
@@ -633,7 +634,7 @@ public class OrganizationService {
 
   private void requireSystemAdmin(long actor) {
     Boolean allowed =
-        masterQuery.nativeScalar(MasterQueryText.Q_655, Boolean.class, actor);
+        masterQuery.scalar(MasterJpaQueryText.Q_655, Boolean.class, actor);
     if (!Boolean.TRUE.equals(allowed))
       throw error("MSG-30", "Yêu cầu tài khoản quản trị nền tảng", HttpStatus.FORBIDDEN);
   }
@@ -680,7 +681,7 @@ public class OrganizationService {
             size,
             page * size);
     Long total =
-        masterQuery.nativeScalar(MasterQueryText.Q_702, Long.class, activeFilter, activeFilter, q, like, like);
+        masterQuery.scalar(MasterJpaQueryText.Q_702, Long.class, activeFilter, activeFilter, q, like, like);
     rows.replaceAll(this::packageApiItem);
     return PageResult.of(
         rows,
@@ -704,7 +705,7 @@ public class OrganizationService {
     Map<String, Object> limits = new HashMap<>(current);
     if (proposed != null) limits.putAll(proposed);
     List<Map<String, Object>> affected =
-        masterQuery.nativeRows(MasterQueryText.Q_752, id);
+        masterQuery.rows(MasterJpaQueryText.Q_752, id);
     List<Map<String, Object>> over = new ArrayList<>();
     for (Map<String, Object> tenant : affected) {
       String code = Objects.toString(tenant.get("code"));
@@ -841,7 +842,7 @@ public class OrganizationService {
     if (!normalized.matches("[a-z0-9][a-z0-9-]{1,29}"))
       return Map.of("code", normalized, "available", false, "reason", "INVALID_FORMAT");
     Boolean exists =
-        masterQuery.nativeScalar(MasterQueryText.Q_863, Boolean.class, normalized);
+        masterQuery.scalar(MasterJpaQueryText.Q_863, Boolean.class, normalized);
     boolean available = !Boolean.TRUE.equals(exists);
     // Hợp đồng EP-03-09 (BE-25): `reason` luôn có mặt, `null` khi dùng được.
     Map<String, Object> result = new LinkedHashMap<String, Object>();
@@ -854,7 +855,7 @@ public class OrganizationService {
   public Map<String, Object> tenantDetail(long actor, long id) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> rows =
-        masterQuery.nativeRows(MasterQueryText.Q_920, id);
+        masterQuery.rows(MasterJpaQueryText.Q_920, id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     return rows.getFirst();
   }
@@ -893,7 +894,7 @@ public class OrganizationService {
   private Map<String, Object> tenantConnectionInfo(String tenantCode) {
     String version = tenantSchemaVersion(tenantCode);
     if (databasePerTenant) {
-      List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_959, tenantCode);
+      List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_959, tenantCode);
       if (!rows.isEmpty() && rows.getFirst().get("db_name") != null) {
         Map<String, Object> row = rows.getFirst();
         Map<String, Object> result = new LinkedHashMap<>();
@@ -941,7 +942,7 @@ public class OrganizationService {
   }
 
   private List<Map<String, Object>> tenantInvoiceBriefs(long tenantId) {
-    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_1021, tenantId);
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_1021, tenantId);
     List<Map<String, Object>> result = new ArrayList<>();
     for (Map<String, Object> row : rows) {
       Map<String, Object> period = new LinkedHashMap<>();
@@ -999,7 +1000,7 @@ public class OrganizationService {
     if (databasePerTenant) {
       // A tenant row can exist while provisioning is still running; only a row with a
       // provisioned database can be addressed through the tenant datasource.
-      return Boolean.TRUE.equals(masterQuery.nativeScalar(MasterQueryText.Q_1031, Boolean.class, tenantCode));
+      return Boolean.TRUE.equals(masterQuery.scalar(MasterJpaQueryText.Q_1031, Boolean.class, tenantCode));
     }
     return Boolean.TRUE.equals(masterQuery.nativeScalar(MasterQueryText.Q_1033, Boolean.class, "tenant_" + tenantCode));
   }
@@ -1009,7 +1010,7 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     tenantDetail(actor, id);
     if (body == null) body = Map.of();
-    masterQuery.nativeUpdate(MasterQueryText.Q_1038, body.getOrDefault("tenantName", body.get("displayName")), body.get("taxCode"), body.get("adminEmail"), body.get("phone"), body.get("address"), body.get("defaultLanguage"), id);
+    masterQuery.execute(MasterJpaQueryText.Q_1038, body.getOrDefault("tenantName", body.get("displayName")), body.get("taxCode"), body.get("adminEmail"), body.get("phone"), body.get("address"), body.get("defaultLanguage"), id);
     String code = Objects.toString(tenantDetail(actor, id).get("code"));
     String previous = TenantContext.current();
     try {
@@ -1027,9 +1028,9 @@ public class OrganizationService {
   public Map<String, Object> tenantProvisioning(long actor, long id) {
     Map<String, Object> tenant = tenantDetail(actor, id);
     long tenantId = ((Number) tenant.get("id")).longValue();
-    List<Map<String, Object>> steps = masterQuery.nativeRows(MasterQueryText.Q_1124, tenantId);
+    List<Map<String, Object>> steps = masterQuery.rows(MasterJpaQueryText.Q_1124, tenantId);
     if (steps.isEmpty()) steps = pendingProvisionSteps(tenantId);
-    List<Map<String, Object>> mailRows = masterQuery.nativeRows(MasterQueryText.Q_1126, tenantId);
+    List<Map<String, Object>> mailRows = masterQuery.rows(MasterJpaQueryText.Q_1126, tenantId);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("status", tenant.get("status"));
     result.put("steps", steps);
@@ -1049,7 +1050,7 @@ public class OrganizationService {
   }
 
   private List<Map<String, Object>> provisionStepRows(long tenantId) {
-    return masterQuery.nativeRows(MasterQueryText.Q_1147, tenantId);
+    return masterQuery.rows(MasterJpaQueryText.Q_1147, tenantId);
   }
 
   private Map<String, Object> provisionStep(int no, String name, String state) {
@@ -1078,7 +1079,7 @@ public class OrganizationService {
         && !Objects.equals(Objects.toString(tenant.get("code")), confirmCode))
       throw error("MSG-58", "Mã tenant xác nhận không khớp", HttpStatus.BAD_REQUEST);
     String databaseStatus = "TERMINATED".equals(targetStatus) ? "DELETED" : targetStatus;
-    masterQuery.nativeUpdate(MasterQueryText.Q_1107, databaseStatus, databaseStatus, id);
+    masterQuery.execute(MasterJpaQueryText.Q_1107, databaseStatus, databaseStatus, id);
     // Đổi trạng thái có hiệu lực ngay với trợ lý: xoá đệm thông số chạy của rag-service (RBE-05).
     evictRagRuntime(Objects.toString(tenant.get("code"), null));
     platformAudit(actor, switch (targetStatus) {
@@ -1203,7 +1204,7 @@ public class OrganizationService {
         packageById(
             ((Number) tenant.getOrDefault("effective_package_id", tenant.get("package_id")))
                 .longValue());
-    List<Map<String, Object>> platformUsage = masterQuery.nativeRows(MasterQueryText.Q_1304, id, month.atDay(1));
+    List<Map<String, Object>> platformUsage = masterQuery.rows(MasterJpaQueryText.Q_1304, id, month.atDay(1));
     long aiCallsUsed = platformUsage.isEmpty()
         ? 0L : ((Number) platformUsage.getFirst().get("ai_call_count")).longValue();
     long chunksUsed = platformUsage.isEmpty()
@@ -1274,7 +1275,7 @@ public class OrganizationService {
         + OrgQueryText.Q_53
         + OrgQueryText.Q_54;
     List<Map<String, Object>> rows = masterQuery.nativeRows(sql, id, size, page * (long) size);
-    Long total = masterQuery.nativeScalar(MasterQueryText.Q_1315, Long.class, id);
+    Long total = masterQuery.scalar(MasterJpaQueryText.Q_1315, Long.class, id);
     long count = total == null ? 0 : total;
     return PageResult.of(rows.stream().map(this::subscriptionApiItem).toList(),
         PageMeta.builder().page(page).size(size).totalElements(count)
@@ -1341,9 +1342,9 @@ public class OrganizationService {
     Long id =
         masterQuery.nativeScalar(MasterQueryText.Q_1381, Long.class, tenantId, packageId, start, end, price, futurePeriod ? "PENDING" : "ACTIVE", body.get("note"));
     if (!futurePeriod)
-      masterQuery.nativeUpdate(MasterQueryText.Q_1371, tenantId, id);
+      masterQuery.execute(MasterJpaQueryText.Q_1371, tenantId, id);
     if (!futurePeriod) {
-      masterQuery.nativeUpdate(MasterQueryText.Q_1373, packageId, tenantId);
+      masterQuery.execute(MasterJpaQueryText.Q_1373, packageId, tenantId);
     }
     // Đổi gói có hiệu lực ngay với trợ lý: xoá đệm thông số chạy của rag-service (RBE-05).
     evictRagRuntime(Objects.toString(tenant.get("code"), null));
@@ -1354,7 +1355,7 @@ public class OrganizationService {
         "startDate", start.toString(),
         "endDate", end.toString(),
         "price", price.toString()));
-    return subscriptionApiItem(masterQuery.nativeRow(MasterQueryText.Q_1401, id));
+    return subscriptionApiItem(masterQuery.row(MasterJpaQueryText.Q_1401, id));
   }
 
   /** FE PackageFit contract: { fits, exceeded: [{ limit, used, newLimit }] } (EP-03-22). */
@@ -1416,7 +1417,7 @@ public class OrganizationService {
   public Map<String, Object> packageSuggestion(long actor, long tenantId) {
     Map<String, Object> usage = tenantUsage(actor, tenantId);
     List<Map<String, Object>> packages =
-        masterQuery.nativeRows(MasterQueryText.Q_1538);
+        masterQuery.rows(MasterJpaQueryText.Q_1538);
     for (Map<String, Object> pkg : packages) {
       boolean fits = true;
       for (String[] p :
@@ -1522,7 +1523,7 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     long subscriptionId = Long.parseLong(Objects.toString(body.get("subscriptionId")));
     Map<String, Object> sub =
-        masterQuery.nativeRow(MasterQueryText.Q_1569, subscriptionId);
+        masterQuery.row(MasterJpaQueryText.Q_1569, subscriptionId);
     long tenantId = ((Number) sub.get("tenant_id")).longValue();
     tenantDetail(actor, tenantId);
     java.time.LocalDate issueDate = body.get("issueDate") == null
@@ -1550,7 +1551,7 @@ public class OrganizationService {
 
   /** Xếp thư hoá đơn MAIL-08 vào hàng đợi cho quản trị doanh nghiệp; trả `{mailSent, mailTo}` (BE-26). */
   private Map<String, Object> sendInvoiceMail(long tenantId, String invoiceNo, Object amount, String dueDate) {
-    Map<String, Object> tenant = masterQuery.nativeRow(MasterQueryText.Q_1597, tenantId);
+    Map<String, Object> tenant = masterQuery.row(MasterJpaQueryText.Q_1597, tenantId);
     String mailTo = Objects.toString(tenant.get("admin_email"), "");
     String code = Objects.toString(tenant.get("code"), "");
     String paymentUrl = signedPaymentPageUrl(invoiceNo);
@@ -1587,7 +1588,7 @@ public class OrganizationService {
   public Map<String, Object> invoice(long actor, long id) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> rows =
-        masterQuery.nativeRows(MasterQueryText.Q_1720, id);
+        masterQuery.rows(MasterJpaQueryText.Q_1720, id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
     Map<String, Object> raw = rows.getFirst();
     Map<String, Object> period = new LinkedHashMap<>();
@@ -1600,7 +1601,7 @@ public class OrganizationService {
     tenant.put("tenantCode", raw.get("tenant_code"));
     tenant.put("tenantName", raw.get("display_name"));
     List<Map<String, Object>> transactions = new ArrayList<>();
-    for (Map<String, Object> txn : masterQuery.nativeRows(MasterQueryText.Q_1733, id)) {
+    for (Map<String, Object> txn : masterQuery.rows(MasterJpaQueryText.Q_1733, id)) {
       Map<String, Object> item = new LinkedHashMap<>();
       item.put("txnRef", txn.get("txn_ref"));
       item.put("gatewayTxnNo", txn.get("gateway_txn_no"));
@@ -1634,12 +1635,12 @@ public class OrganizationService {
     if (!Set.of("PAID", "CANCELLED").contains(status))
       throw error("MSG-58", "Trạng thái hoá đơn không hợp lệ", HttpStatus.BAD_REQUEST);
     Map<String, Object> invoice =
-        masterQuery.nativeRow(MasterQueryText.Q_1681, id);
+        masterQuery.row(MasterJpaQueryText.Q_1681, id);
     Long tenantId = invoice.get("tenant_id") instanceof Number n ? n.longValue() : null;
     String currentStatus = Objects.toString(invoice.get("status"), "");
     if (!Set.of("PENDING", "FAILED").contains(currentStatus))
       throw error("MSG-34", "Chỉ hoá đơn chờ thanh toán hoặc thanh toán lỗi được cập nhật", HttpStatus.CONFLICT);
-    int updated = masterQuery.nativeUpdate(MasterQueryText.Q_1669, status, status, id);
+    int updated = masterQuery.execute(MasterJpaQueryText.Q_1669, status, status, id);
     if (updated == 0)
       throw error("MSG-34", "Hoá đơn đã được cập nhật ở nơi khác; hãy tải lại", HttpStatus.CONFLICT);
     // Nhật ký nền tảng cho lập / huỷ / đánh dấu đã thu hoá đơn (BE-10).
@@ -1686,7 +1687,7 @@ public class OrganizationService {
       } else {
         dropTenantDatabase(code, Objects.toString(tenant.get("db_name"), "tenant_" + code));
       }
-      masterQuery.nativeUpdate(MasterQueryText.Q_1716, id);
+      masterQuery.execute(MasterJpaQueryText.Q_1716, id);
       platformAudit(actor, "DATA_DELETE", id, id, Map.of("kind", "database", "database", "tenant_" + code));
       return Map.of("tenantId", id, "database", "tenant_" + code, "deleted", true);
     }
@@ -1773,7 +1774,7 @@ public class OrganizationService {
         throw error("MSG-54", "Tệp sao lưu không chứa dữ liệu tenant hợp lệ", HttpStatus.BAD_REQUEST);
       String checksum = sha256Hex(bytes);
       UUID id = UUID.randomUUID();
-      masterQuery.nativeUpdate(MasterQueryText.Q_1814, id, tenantId, bytes, source, checksum);
+      masterQuery.execute(MasterJpaQueryText.Q_1814, id, tenantId, bytes, source, checksum);
       return Map.of(
           "uploadId",
           id.toString(),
@@ -1802,11 +1803,11 @@ public class OrganizationService {
       throw error(
           "MSG-58", "Cần xác nhận tenantCode và acknowledgeBackedUp", HttpStatus.BAD_REQUEST);
     backup(actor, tenantId);
-    masterQuery.nativeUpdate(MasterQueryText.Q_1843, tenantId);
+    masterQuery.execute(MasterJpaQueryText.Q_1843, tenantId);
     Map<String, Object> upload;
     try {
       upload =
-          masterQuery.nativeRow(MasterQueryText.Q_1881, uploadId, tenantId);
+          masterQuery.row(MasterJpaQueryText.Q_1881, java.util.UUID.fromString(uploadId), tenantId);
     } catch (Exception ex) {
       throw error(
           "MSG-55", "Tệp phục hồi không tồn tại hoặc đã hết hạn", HttpStatus.UNPROCESSABLE_ENTITY);
@@ -1818,7 +1819,7 @@ public class OrganizationService {
         expected.getBytes(StandardCharsets.UTF_8)))
       throw error("MSG-55", "Checksum tệp phục hồi không khớp", HttpStatus.UNPROCESSABLE_ENTITY);
     applySnapshot(tenantId, content);
-    masterQuery.nativeUpdate(MasterQueryText.Q_1859, uploadId);
+    masterQuery.execute(MasterJpaQueryText.Q_1859, java.util.UUID.fromString(uploadId));
     platformAudit(actor, "RESTORE", tenantId, tenantId, Map.of("source", "UPLOAD"));
     return Map.of("tenantId", tenantId, "status", "RESTORED");
   }
@@ -1837,7 +1838,7 @@ public class OrganizationService {
     Map<String, Object> backup;
     try {
       backup =
-          masterQuery.nativeRow(MasterQueryText.Q_1912, backupId, tenantId);
+          masterQuery.row(MasterJpaQueryText.Q_1912, backupId, tenantId);
     } catch (Exception ex) {
       throw error(
           "MSG-55", "Bản sao lưu không tồn tại hoặc chưa hoàn tất", HttpStatus.UNPROCESSABLE_ENTITY);
@@ -1846,7 +1847,7 @@ public class OrganizationService {
     if (content == null || content.length == 0)
       throw error("MSG-56", "Nội dung bản sao lưu không còn", HttpStatus.UNPROCESSABLE_ENTITY);
     backup(actor, tenantId);
-    masterQuery.nativeUpdate(MasterQueryText.Q_1887, tenantId);
+    masterQuery.execute(MasterJpaQueryText.Q_1887, tenantId);
     applySnapshot(tenantId, content);
     platformAudit(actor, "RESTORE", backupId, tenantId, Map.of("source", "BACKUP", "backupId", backupId));
     return Map.of("tenantId", tenantId, "status", "RESTORED");
@@ -1867,7 +1868,7 @@ public class OrganizationService {
       }
       String code =
           Objects.toString(
-              masterQuery.nativeScalar(MasterQueryText.Q_1958, String.class, tenantId));
+              masterQuery.scalar(MasterJpaQueryText.Q_1958, String.class, tenantId));
       String schema = databasePerTenant ? "public" : "tenant_" + code;
       String previous = TenantContext.current();
       try {
@@ -1926,11 +1927,11 @@ public class OrganizationService {
     catch (Exception ex) { throw error("MSG-58", "month phải có định dạng yyyy-MM", HttpStatus.BAD_REQUEST); }
     List<Map<String, Object>> rows = new ArrayList<>();
     for (Map<String, Object> t :
-        masterQuery.nativeRows(MasterQueryText.Q_2121, q == null || q.isBlank() ? null : "%" + q + "%", q == null || q.isBlank() ? null : "%" + q + "%", q == null || q.isBlank() ? null : "%" + q + "%")) {
+        masterQuery.rows(MasterJpaQueryText.Q_2121, q == null || q.isBlank() ? null : "%" + q + "%", q == null || q.isBlank() ? null : "%" + q + "%", q == null || q.isBlank() ? null : "%" + q + "%")) {
       Map<String, Object> u = tenantUsage(actor, ((Number) t.get("id")).longValue());
-      Map<String, Object> packageRow = masterQuery.nativeRow(MasterQueryText.Q_2016, ((Number)t.get("id")).longValue());
+      Map<String, Object> packageRow = masterQuery.row(MasterJpaQueryText.Q_2016, ((Number)t.get("id")).longValue());
       YearMonth usageMonth = month == null ? YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh")) : YearMonth.parse(month);
-      List<Map<String, Object>> monthlyUsage = masterQuery.nativeRows(MasterQueryText.Q_2127, ((Number)t.get("id")).longValue(), usageMonth.atDay(1));
+      List<Map<String, Object>> monthlyUsage = masterQuery.rows(MasterJpaQueryText.Q_2127, ((Number)t.get("id")).longValue(), usageMonth.atDay(1));
       long aiCalls = monthlyUsage.isEmpty() ? 0L : ((Number)monthlyUsage.getFirst().get("ai_call_count")).longValue();
       long knowledgeChunks = monthlyUsage.isEmpty() ? 0L : ((Number)monthlyUsage.getFirst().get("knowledge_chunk_count")).longValue();
       Map<String, Object> counts = new LinkedHashMap<>();
@@ -1981,12 +1982,12 @@ public class OrganizationService {
   public Map<String, Object> schemaVersions(long actor) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> rows = new ArrayList<>();
-    for (Map<String, Object> t : masterQuery.nativeRows(MasterQueryText.Q_2178)) {
+    for (Map<String, Object> t : masterQuery.rows(MasterJpaQueryText.Q_2178)) {
       long tenantId = ((Number) t.get("id")).longValue();
       String code = Objects.toString(t.get("code"));
       String version = tenantSchemaVersion("tenant_" + code);
-      if (version != null) masterQuery.nativeUpdate(MasterQueryText.Q_2036, version, tenantId, version);
-      List<Map<String, Object>> lastRuns = masterQuery.nativeRows(MasterQueryText.Q_2183, tenantId);
+      if (version != null) masterQuery.execute(MasterJpaQueryText.Q_2036, version, tenantId, version);
+      List<Map<String, Object>> lastRuns = masterQuery.rows(MasterJpaQueryText.Q_2183, tenantId);
       Map<String, Object> row = new LinkedHashMap<>();
       row.put("tenantId", t.get("id")); row.put("tenantCode", t.get("code"));
       row.put("tenantName", t.get("display_name"));       row.put(
@@ -2011,7 +2012,7 @@ public class OrganizationService {
     }
     String runCode = UUID.randomUUID().toString();
     for (Long tenantId : tenantIds) {
-      List<Map<String, Object>> tenants = masterQuery.nativeRows(MasterQueryText.Q_2208, tenantId);
+      List<Map<String, Object>> tenants = masterQuery.rows(MasterJpaQueryText.Q_2208, tenantId);
       if (tenants.isEmpty()) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
       String code = Objects.toString(tenants.getFirst().get("code"));
       String fromVersion = tenantSchemaVersion("tenant_" + code);
@@ -2051,7 +2052,7 @@ public class OrganizationService {
     tenantDetail(actor, tenantId);
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
-    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_2249, tenantId, size, page * size);
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_2249, tenantId, size, page * size);
     rows.forEach(row -> {
       Object createdById = row.remove("createdById");
       Object createdByName = row.remove("createdByName");
@@ -2063,7 +2064,7 @@ public class OrganizationService {
       }
       row.put("createdBy", createdBy);
     });
-    Long total = masterQuery.nativeScalar(MasterQueryText.Q_2167, Long.class, tenantId);
+    Long total = masterQuery.scalar(MasterJpaQueryText.Q_2167, Long.class, tenantId);
     long count = total == null ? 0 : total;
     return PageResult.of(
         rows,
@@ -2074,21 +2075,21 @@ public class OrganizationService {
   public List<Map<String, Object>> platformNotifications(long actor, int days) {
     requireSystemAdmin(actor);
     List<Map<String, Object>> alerts = new ArrayList<>();
-    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2273, days)) {
+    for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_2273, days)) {
       alerts.add(platformAlert(
           "PAYMENT_SUSPICIOUS",
           "Giao dịch thanh toán nghi vấn: " + row.get("invoice_number"),
           row.get("occurred_at"),
           "/invoices/" + row.get("invoice_id")));
     }
-    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2280, days)) {
+    for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_2280, days)) {
       alerts.add(platformAlert(
           "SECURITY_ALERT",
           "Cảnh báo bảo mật #" + row.get("id"),
           row.get("created_at"),
           "/audit-logs"));
     }
-    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2287, days)) {
+    for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_2287, days)) {
       alerts.add(platformAlert(
           "BACKUP_FAILED",
           "Sao lưu thất bại: " + row.get("code"),
@@ -2113,18 +2114,18 @@ public class OrganizationService {
     requireTenantAdmin(actor);
     if (page < 0 || size < 1 || size > 100) throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String code = TenantContext.current();
-    Long id = masterQuery.nativeScalar(MasterQueryText.Q_2217, Long.class, code);
-    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_2313, id, size, page * size);
-    Long total = masterQuery.nativeScalar(MasterQueryText.Q_2219, Long.class, id);
+    Long id = masterQuery.scalar(MasterJpaQueryText.Q_2217, Long.class, code);
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_2313, id, size, page * size);
+    Long total = masterQuery.scalar(MasterJpaQueryText.Q_2219, Long.class, id);
     return Map.of("items", rows, "total", total == null ? 0 : total, "overview", tenantBillingOverview(id));
   }
 
   private Map<String, Object> tenantBillingOverview(long tenantId) {
-    List<Map<String, Object>> rows = masterQuery.nativeRows(MasterQueryText.Q_2319, tenantId);
-    if (rows.isEmpty()) rows = masterQuery.nativeRows(MasterQueryText.Q_2320, tenantId);
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_2319, tenantId);
+    if (rows.isEmpty()) rows = masterQuery.rows(MasterJpaQueryText.Q_2320, tenantId);
     Map<String, Object> result = new LinkedHashMap<>(rows.getFirst());
     result.put("expireDate", apiDate(result.get("expireDate")));
-    result.put("unpaidCount", masterQuery.nativeScalar(MasterQueryText.Q_2228, Long.class, tenantId));
+    result.put("unpaidCount", masterQuery.scalar(MasterJpaQueryText.Q_2228, Long.class, tenantId));
     return result;
   }
 
@@ -2132,7 +2133,7 @@ public class OrganizationService {
     requireTenantAdmin(actor);
     if (page < 0 || size < 1 || size > 100) throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String code = TenantContext.current();
-    Long id = masterQuery.nativeScalar(MasterQueryText.Q_2236, Long.class, code);
+    Long id = masterQuery.scalar(MasterJpaQueryText.Q_2236, Long.class, code);
     List<String> statuses = status == null || status.isBlank() ? List.of() : Arrays.stream(status.split(",")).filter(s -> !s.isBlank()).toList();
     String statusClause = statuses.isEmpty() ? "" : " and i.status in (" + String.join(",", Collections.nCopies(statuses.size(), "?")) + ")";
     List<Object> args = new ArrayList<>(); args.add(id); args.addAll(statuses); args.add(size); args.add(page * size);
@@ -2154,7 +2155,7 @@ public class OrganizationService {
     if (TenantContext.current() == null)
       throw error("MSG-16", "Yêu cầu phiên tenant", HttpStatus.UNAUTHORIZED);
     List<Map<String, Object>> rows =
-        masterQuery.nativeRows(MasterQueryText.Q_2353, number, TenantContext.current());
+        masterQuery.rows(MasterJpaQueryText.Q_2353, number, TenantContext.current());
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
     return rows.getFirst();
   }
@@ -2225,8 +2226,8 @@ public class OrganizationService {
             + query
             + "&vnp_SecureHash="
             + hmac(query);
-    masterQuery.nativeUpdate(MasterQueryText.Q_2277, invoice.get("id"), reference, invoice.get("amount"), bankCode.isBlank() ? null : bankCode);
-    masterQuery.nativeUpdate(MasterQueryText.Q_2278, invoice.get("id"));
+    masterQuery.execute(MasterJpaQueryText.Q_2277, invoice.get("id"), reference, invoice.get("amount"), bankCode.isBlank() ? null : bankCode);
+    masterQuery.execute(MasterJpaQueryText.Q_2278, invoice.get("id"));
     return Map.of("paymentUrl", url, "txnRef", reference, "expiresInSeconds", 900);
   }
 
@@ -2280,7 +2281,7 @@ public class OrganizationService {
             provided.getBytes(StandardCharsets.UTF_8)))
       return Map.of("RspCode", "97", "Message", "Invalid signature");
     List<Map<String, Object>> rows =
-        masterQuery.nativeRows(MasterQueryText.Q_2529, reference);
+        masterQuery.rows(MasterJpaQueryText.Q_2529, reference);
     if (rows.isEmpty()) return Map.of("RspCode", "01", "Message", "Order not found");
     Map<String, Object> transaction = rows.getFirst();
     if (Set.of("SUCCESS", "FAILED", "SUSPICIOUS").contains(transaction.get("status")))
@@ -2293,12 +2294,12 @@ public class OrganizationService {
       return Map.of("RspCode", "04", "Message", "Invalid amount");
     }
     if (received.compareTo((java.math.BigDecimal) transaction.get("amount")) != 0) {
-      masterQuery.nativeUpdate(MasterQueryText.Q_2386, params.get("vnp_ResponseCode"), writeFeatures(params), transaction.get("id"));
+      masterQuery.execute(MasterJpaQueryText.Q_2386, params.get("vnp_ResponseCode"), writeFeatures(params), transaction.get("id"));
       return Map.of("RspCode", "04", "Message", "Invalid amount");
     }
     boolean success = "00".equals(params.get("vnp_ResponseCode"));
-    masterQuery.nativeUpdate(MasterQueryText.Q_2390, params.get("vnp_TransactionNo"), params.get("vnp_ResponseCode"), success ? "SUCCESS" : "FAILED", writeFeatures(params), transaction.get("id"));
-    masterQuery.nativeUpdate(MasterQueryText.Q_2391, success ? "PAID" : "FAILED", success, transaction.get("invoice_id"));
+    masterQuery.execute(MasterJpaQueryText.Q_2390, params.get("vnp_TransactionNo"), params.get("vnp_ResponseCode"), success ? "SUCCESS" : "FAILED", writeFeatures(params), transaction.get("id"));
+    masterQuery.execute(MasterJpaQueryText.Q_2391, success ? "PAID" : "FAILED", success, transaction.get("invoice_id"));
     return Map.of("RspCode", "00", "Message", "Confirm Success");
   }
 
@@ -2326,7 +2327,7 @@ public class OrganizationService {
     if (reference == null || !validIpnSignature(params))
       throw error("MSG-32", "Không tìm thấy giao dịch", HttpStatus.NOT_FOUND);
     List<Map<String, Object>> rows =
-        masterQuery.nativeRows(MasterQueryText.Q_2593, reference);
+        masterQuery.rows(MasterJpaQueryText.Q_2593, reference);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy giao dịch", HttpStatus.NOT_FOUND);
     Map<String, Object> row = rows.getFirst();
     String status = Objects.toString(row.get("status"));
@@ -2541,7 +2542,7 @@ public class OrganizationService {
     String tenant = TenantContext.current();
     long current = tenantQuery.count(OrgQueryText.Q_78);
     Integer limit =
-        masterQuery.nativeScalar(MasterQueryText.Q_2724, Integer.class, tenant);
+        masterQuery.scalar(MasterJpaQueryText.Q_2724, Integer.class, tenant);
     long used = current;
     long max = limit == null ? Long.MAX_VALUE : limit;
     return Map.of("limit", max, "current", used, "remaining", Math.max(0, max - used));
@@ -2658,28 +2659,28 @@ public class OrganizationService {
     long days = java.time.temporal.ChronoUnit.DAYS.between(start, end) + 1;
     java.time.LocalDate previousStart = start.minusDays(days), previousEnd = start.minusDays(1);
     Map<String, Object> result = new LinkedHashMap<>();
-    result.put("firstMonth", masterQuery.nativeScalar(MasterQueryText.Q_2841, String.class));
-    result.put("tenantTotal", masterQuery.nativeScalar(MasterQueryText.Q_2842, Long.class));
-    result.put("newInPeriod", masterQuery.nativeScalar(MasterQueryText.Q_2843, Long.class, start, end));
+    result.put("firstMonth", masterQuery.scalar(MasterJpaQueryText.Q_2841, String.class));
+    result.put("tenantTotal", masterQuery.scalar(MasterJpaQueryText.Q_2842, Long.class));
+    result.put("newInPeriod", masterQuery.scalar(MasterJpaQueryText.Q_2843, Long.class, start, end));
     Map<String, Object> byStatus = new LinkedHashMap<>();
     for (String status : List.of("PENDING", "PROVISIONING", "PROVISION_FAILED", "ACTIVE", "SUSPENDED", "EXPIRED", "TERMINATED")) {
       // DB lưu trạng thái chấm dứt là `DELETED`; hợp đồng FE là `TERMINATED`.
       Long count;
       if ("TERMINATED".equals(status)) {
         count =
-            masterQuery.nativeScalar(MasterQueryText.Q_2850, Long.class);
+            masterQuery.scalar(MasterJpaQueryText.Q_2850, Long.class);
       } else {
         count =
-            masterQuery.nativeScalar(MasterQueryText.Q_2853, Long.class, status);
+            masterQuery.scalar(MasterJpaQueryText.Q_2853, Long.class, status);
       }
       byStatus.put(status, count == null ? 0 : count);
     }
     result.put("byStatus", byStatus);
     result.put("revenue", paidRevenue(start, end));
     result.put("previousRevenue", paidRevenue(previousStart, previousEnd));
-    result.put("outstanding", masterQuery.nativeRow(MasterQueryText.Q_2845));
+    result.put("outstanding", masterQuery.row(MasterJpaQueryText.Q_2845));
     List<Map<String, Object>> packageCounts = new ArrayList<>();
-    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2970)) {
+    for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_2970)) {
       packageCounts.add(Map.of("packageId", row.get("package_id"), "packageName", row.get("package_name"), "count", row.get("tenant_count")));
     }
     result.put("tenantsByPackage", packageCounts);
@@ -2688,7 +2689,7 @@ public class OrganizationService {
     alerts.put("overQuota", List.of());
     alerts.put("outdatedSchema", List.of());
     List<Map<String, Object>> expiring = new ArrayList<>();
-    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_2979)) {
+    for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_2979)) {
       expiring.add(Map.of("tenantId", row.get("tenant_id"), "tenantCode", row.get("tenant_code"),
           "tenantName", row.get("tenant_name"), "expireDate", apiDate(row.get("expire_date")), "daysLeft", row.get("days_left")));
     }
@@ -2710,36 +2711,36 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     java.time.LocalDate start = java.time.LocalDate.parse(from), end = java.time.LocalDate.parse(to);
     Map<String, Object> result = new LinkedHashMap<>();
-    Map<String, Object> summary = masterQuery.nativeRow(MasterQueryText.Q_2878, start, end);
+    Map<String, Object> summary = masterQuery.row(MasterJpaQueryText.Q_2878, start, end);
     result.put("summary", Map.of("collected", summary.get("collected"), "paidCount", summary.get("paid_count"),
         "outstanding", summary.get("outstanding"), "overdueCount", summary.get("overdue_count"), "invoiceCount", summary.get("invoice_count")));
     List<Map<String, Object>> byMonth = new ArrayList<>();
     for (java.time.YearMonth cursor = java.time.YearMonth.from(start); !cursor.isAfter(java.time.YearMonth.from(end)); cursor = cursor.plusMonths(1)) {
       java.time.LocalDate monthStart = cursor.atDay(1), monthEnd = cursor.atEndOfMonth();
-      Map<String, Object> agg = masterQuery.nativeRow(MasterQueryText.Q_2884, monthStart, monthEnd);
+      Map<String, Object> agg = masterQuery.row(MasterJpaQueryText.Q_2884, monthStart, monthEnd);
       byMonth.add(Map.of("month", cursor.toString(), "amount", agg.get("amount"), "count", agg.get("invoice_count")));
     }
     result.put("byMonth", byMonth);
     List<Map<String, Object>> byPackage = new ArrayList<>();
-    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_3017, start, end)) {
+    for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_3017, start, end)) {
       byPackage.add(Map.of("packageId", row.get("package_id"), "packageName", row.get("package_name"), "amount", row.get("amount"), "count", row.get("invoice_count")));
     }
     result.put("byPackage", byPackage);
     java.time.LocalDate unpaidFrom = month == null ? start : java.time.YearMonth.parse(month).atDay(1);
     java.time.LocalDate unpaidTo = month == null ? end : java.time.YearMonth.parse(month).atEndOfMonth();
     List<Map<String, Object>> unpaidInvoices = new ArrayList<>();
-    for (Map<String, Object> row : masterQuery.nativeRows(MasterQueryText.Q_3024, unpaidFrom, unpaidTo)) {
+    for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_3024, unpaidFrom, unpaidTo)) {
       unpaidInvoices.add(Map.of("invoiceId", row.get("invoice_id"), "invoiceNo", row.get("invoice_no"),
           "tenantName", row.get("tenant_name"), "amount", row.get("amount"), "dueDate", apiDate(row.get("due_date")),
           "overdueDays", row.get("overdue_days"), "status", row.get("status")));
     }
     result.put("unpaidInvoices", unpaidInvoices);
-    result.put("packages", masterQuery.nativeRows(MasterQueryText.Q_3030));
+    result.put("packages", masterQuery.rows(MasterJpaQueryText.Q_3030));
     return result;
   }
 
   private java.math.BigDecimal paidRevenue(java.time.LocalDate from, java.time.LocalDate to) {
-    return masterQuery.nativeScalar(MasterQueryText.Q_2928, java.math.BigDecimal.class, from, to);
+    return masterQuery.scalar(MasterJpaQueryText.Q_2928, java.math.BigDecimal.class, from, to);
   }
 
   public PageResult<Map<String, Object>> platformAuditLogs(
@@ -2970,7 +2971,7 @@ public class OrganizationService {
     if (effectiveDate.isBefore(LocalDate.now()) || effectiveDate.isAfter(LocalDate.now().plusDays(90)))
       throw error("MSG-58", "Ngày hiệu lực phải từ hôm nay đến 90 ngày tới", HttpStatus.BAD_REQUEST);
     List<Map<String, Object>> existingTenants =
-        masterQuery.nativeRows(MasterQueryText.Q_3266, code);
+        masterQuery.rows(MasterJpaQueryText.Q_3266, code);
     if (!existingTenants.isEmpty()) {
       Map<String, Object> existing = existingTenants.getFirst();
       if ("PROVISION_FAILED".equals(existing.get("status")))
@@ -2989,7 +2990,7 @@ public class OrganizationService {
     }
     if (packageId == null
         || !Boolean.TRUE.equals(
-            masterQuery.nativeScalar(MasterQueryText.Q_3178, Boolean.class, packageId)))
+            masterQuery.scalar(MasterJpaQueryText.Q_3178, Boolean.class, packageId)))
       throw error(
           "MSG-32", "Gói dịch vụ không tồn tại hoặc không hoạt động", HttpStatus.BAD_REQUEST);
     Long id =
@@ -2997,9 +2998,9 @@ public class OrganizationService {
                 masterQuery.nativeScalar(OrgQueryText.Q_85, Integer.class, packageId)), adminUsername, adminFullName);
     if (id == null)
       throw duplicateCode("tenantCode", "Mã doanh nghiệp đã tồn tại");
-    int duration = masterQuery.nativeScalar(MasterQueryText.Q_3186, Integer.class, packageId);
+    int duration = masterQuery.scalar(MasterJpaQueryText.Q_3186, Integer.class, packageId);
     LocalDate expireDate = effectiveDate.plusMonths(duration);
-    masterQuery.nativeUpdate(MasterQueryText.Q_3092, id, effectiveDate, expireDate, packageId);
+    masterQuery.execute(MasterJpaQueryText.Q_3092, id, effectiveDate, expireDate, packageId);
     pendingProvisionSteps(id);
     String initialPassword = randomInitialPassword();
     Map<String, Object> response = new LinkedHashMap<>();
@@ -3069,7 +3070,7 @@ public class OrganizationService {
       runner.provisionTenantSchema(code);
       String schemaVersion = tenantSchemaVersion(code);
       if (schemaVersion != null)
-        requiresNew.executeWithoutResult(status -> masterQuery.nativeUpdate(MasterQueryText.Q_3162, schemaVersion, tenantId));
+        requiresNew.executeWithoutResult(status -> masterQuery.execute(MasterJpaQueryText.Q_3162, schemaVersion, tenantId));
       markProvisionStep(tenantId, 3, "DONE");
 
       failedStep = 4;
@@ -3092,7 +3093,7 @@ public class OrganizationService {
       markProvisionStep(tenantId, 5, "DONE");
       failedStep = 6;
       markProvisionStep(tenantId, 6, "RUNNING");
-      requiresNew.executeWithoutResult(status -> masterQuery.nativeUpdate(MasterQueryText.Q_3199, tenantId));
+      requiresNew.executeWithoutResult(status -> masterQuery.execute(MasterJpaQueryText.Q_3199, tenantId));
       evictRagRuntimeById(tenantId);
     } catch (RuntimeException e) {
       log.error("Tenant provisioning failed at step {} for tenant {}", names[failedStep - 1], tenantId, e);
@@ -3107,7 +3108,7 @@ public class OrganizationService {
       }
       while (detail.endsWith(".") || detail.endsWith("。")) detail = detail.substring(0, detail.length() - 1).trim();
       String failure = names[failedStep - 1] + ": " + detail;
-      requiresNew.executeWithoutResult(status -> masterQuery.nativeUpdate(MasterQueryText.Q_3214, failure, tenantId));
+      requiresNew.executeWithoutResult(status -> masterQuery.execute(MasterJpaQueryText.Q_3214, failure, tenantId));
       evictRagRuntimeById(tenantId);
       throw e;
     }
@@ -3135,22 +3136,22 @@ public class OrganizationService {
       provisionTenantCluster(code, cipher, dbPassword);
       return;
     }
-    Integer maxUsers = masterQuery.nativeScalar(MasterQueryText.Q_3354, Integer.class, code);
+    Integer maxUsers = masterQuery.scalar(MasterJpaQueryText.Q_3354, Integer.class, code);
     int connectionLimit = Math.max(5, Math.min(100, (maxUsers == null ? 10 : maxUsers) + 5));
     infrastructure.provisionDatabase(code, dbPassword, connectionLimit);
     String jdbcHost = jdbcHost();
-    masterQuery.nativeUpdate(MasterQueryText.Q_3297, jdbcHost, jdbcPort(), dbName, roleName, cipher.encrypt(dbPassword), code);
+    masterQuery.execute(MasterJpaQueryText.Q_3297, jdbcHost, jdbcPort(), dbName, roleName, cipher.encrypt(dbPassword), code);
   }
 
   private void provisionTenantCluster(String code, TenantSecretCipher cipher, String dbPassword) {
     String roleName = ("tenant_" + code + "_app").replace("-", "_");
-    Map<String, Object> limits = masterQuery.nativeRow(MasterQueryText.Q_3386, code);
+    Map<String, Object> limits = masterQuery.row(MasterJpaQueryText.Q_3386, code);
     TenantClusterConnection connection =
         tenantClusterProvisioner.provision(code, roleName, dbPassword,
             ((Number) limits.get("cpu_limit_millicores")).intValue(),
             ((Number) limits.get("ram_limit_mb")).intValue(),
             ((Number) limits.get("storage_limit_gb")).intValue());
-    masterQuery.nativeUpdate(MasterQueryText.Q_3308, connection.getHost(), connection.getPort(), connection.getDatabase(), connection.getUsername(), cipher.encrypt(connection.getPassword()), code);
+    masterQuery.execute(MasterJpaQueryText.Q_3308, connection.getHost(), connection.getPort(), connection.getDatabase(), connection.getUsername(), cipher.encrypt(connection.getPassword()), code);
   }
 
   private static String quoteIdentifier(String identifier) {
@@ -3171,7 +3172,7 @@ public class OrganizationService {
   @Scheduled(cron = "${SFLOW_TENANT_CLEANUP_CRON:0 15 3 * * *}")
   public void cleanupExpiredTenantDatabases() {
     if (!databasePerTenant) return;
-    for (Map<String, Object> tenant : masterQuery.nativeRows(MasterQueryText.Q_3589)) {
+    for (Map<String, Object> tenant : masterQuery.rows(MasterJpaQueryText.Q_3589)) {
       try {
         if (tenantClusterEnabled) {
           tenantClusterProvisioner.delete(Objects.toString(tenant.get("code")));
@@ -3180,7 +3181,7 @@ public class OrganizationService {
               Objects.toString(tenant.get("code")),
               Objects.toString(tenant.get("db_name")));
         }
-        masterQuery.nativeUpdate(MasterQueryText.Q_3355, tenant.get("id"));
+        masterQuery.execute(MasterJpaQueryText.Q_3355, tenant.get("id"));
         platformAudit(0, "TENANT_DATABASE_CLEANUP", ((Number) tenant.get("id")).longValue(),
             Map.of("database", Objects.toString(tenant.get("db_name"))));
       } catch (RuntimeException ex) {
@@ -3214,7 +3215,7 @@ public class OrganizationService {
     String previous = TenantContext.current();
     try {
       TenantContext.clear();
-      requiresNew.executeWithoutResult(status -> masterQuery.nativeUpdate(MasterQueryText.Q_3452, state, tenantId, no));
+      requiresNew.executeWithoutResult(status -> masterQuery.execute(MasterJpaQueryText.Q_3452, state, tenantId, no));
     } finally {
       if (previous != null) TenantContext.set(previous);
     }
@@ -3241,8 +3242,8 @@ public class OrganizationService {
           "Chỉ có thể chạy lại tenant lỗi khởi tạo hoặc tenant ACTIVE bị mất cụm CSDL",
           HttpStatus.CONFLICT);
     pendingProvisionSteps(tenantId);
-    masterQuery.nativeUpdate(MasterQueryText.Q_3479, tenantId);
-    masterQuery.nativeUpdate(MasterQueryText.Q_3480, tenantId);
+    masterQuery.execute(MasterJpaQueryText.Q_3479, tenantId);
+    masterQuery.execute(MasterJpaQueryText.Q_3480, tenantId);
     evictRagRuntimeById(tenantId);
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("id", tenantId);
@@ -3299,7 +3300,7 @@ public class OrganizationService {
     validatePackage(body, true);
     String code = string(body, "packageCode"), name = string(body, "packageName");
     if (Boolean.TRUE.equals(
-        masterQuery.nativeScalar(MasterQueryText.Q_3655, Boolean.class, code))) throw duplicateField("packageCode", "Mã gói đã tồn tại");
+        masterQuery.scalar(MasterJpaQueryText.Q_3655, Boolean.class, code))) throw duplicateField("packageCode", "Mã gói đã tồn tại");
     String features = writeFeatures(body.get("features"));
     Long id =
         masterQuery.nativeScalar(MasterQueryText.Q_3658, Long.class, code, name, body.get("description"), numberInt(body, "maxUsers"), numberInt(body, "maxDepartments"), numberInt(body, "storageLimitGb"), numberInt(body, "maxFormTemplates"), numberInt(body, "maxTicketsPerMonth"), numberInt(body, "maxAiCallsPerMonth"), numberInt(body, "maxKnowledgeChunks"), features, numberInt(body, "cpuLimitCores"), numberInt(body, "cpuLimitMillicores"), numberInt(body, "ramLimitMb"), new java.math.BigDecimal(body.get("price").toString()), numberInt(body, "durationMonths"), body.getOrDefault("isActive", true));
@@ -3317,7 +3318,7 @@ public class OrganizationService {
     validatePackage(values, false);
     String newCode = string(values, "packageCode");
     Boolean duplicate =
-        masterQuery.nativeScalar(MasterQueryText.Q_3673, Boolean.class, newCode, id);
+        masterQuery.scalar(MasterJpaQueryText.Q_3673, Boolean.class, newCode, id);
     if (Boolean.TRUE.equals(duplicate))
       throw duplicateField("packageCode", "Mã gói đã tồn tại");
     int active = activeSubscriptionCount(id);
@@ -3328,7 +3329,7 @@ public class OrganizationService {
           "Giảm hạn mức sẽ khiến doanh nghiệp đang dùng gói vượt mức; cần xác nhận"
               + " acknowledgeOverLimit",
           HttpStatus.BAD_REQUEST);
-    masterQuery.nativeUpdate(MasterQueryText.Q_3566, newCode, string(values, "packageName"), values.get("description"), numberInt(values, "maxUsers"), numberInt(values, "maxDepartments"), numberInt(values, "storageLimitGb"), numberInt(values, "maxFormTemplates"), numberInt(values, "maxTicketsPerMonth"), numberInt(values, "maxAiCallsPerMonth"), numberInt(values, "maxKnowledgeChunks"), writeFeatures(values.get("features")), numberInt(values, "cpuLimitCores"), numberInt(values, "cpuLimitMillicores"), numberInt(values, "ramLimitMb"), new java.math.BigDecimal(values.get("price").toString()), numberInt(values, "durationMonths"), values.getOrDefault("isActive", true), id);
+    masterQuery.execute(MasterJpaQueryText.Q_3566, newCode, string(values, "packageName"), values.get("description"), numberInt(values, "maxUsers"), numberInt(values, "maxDepartments"), numberInt(values, "storageLimitGb"), numberInt(values, "maxFormTemplates"), numberInt(values, "maxTicketsPerMonth"), numberInt(values, "maxAiCallsPerMonth"), numberInt(values, "maxKnowledgeChunks"), writeFeatures(values.get("features")), numberInt(values, "cpuLimitCores"), numberInt(values, "cpuLimitMillicores"), numberInt(values, "ramLimitMb"), new java.math.BigDecimal(values.get("price").toString()), numberInt(values, "durationMonths"), values.getOrDefault("isActive", true), id);
     Map<String, Object> result = packageById(id);
     result.put("activeSubscriptionCount", active);
     // Cờ trợ lý / hạn mức của gói đổi → xoá đệm thông số chạy của các doanh nghiệp đang dùng (RBE-05).
@@ -3341,7 +3342,7 @@ public class OrganizationService {
   public Map<String, Object> setServicePackageStatus(long actor, long id, boolean active) {
     requireSystemAdmin(actor);
     packageById(id);
-    masterQuery.nativeUpdate(MasterQueryText.Q_3579, active, id);
+    masterQuery.execute(MasterJpaQueryText.Q_3579, active, id);
     evictRagRuntimeForPackage(id);
     // Nhật ký nền tảng cho ngừng / mở bán gói (BE-10).
     platformAudit(actor, "PACKAGE_UPDATE", id, Map.of("active", active));
@@ -3353,18 +3354,18 @@ public class OrganizationService {
     requireSystemAdmin(actor);
     packageById(id);
     Long refs =
-        masterQuery.nativeScalar(MasterQueryText.Q_3731, Long.class, id, id);
+        masterQuery.scalar(MasterJpaQueryText.Q_3731, Long.class, id, id);
     if (refs != null && refs > 0)
       throw error(
           "MSG-60",
           "Gói còn doanh nghiệp hoặc hợp đồng tham chiếu; hãy ngừng bán gói",
           HttpStatus.UNPROCESSABLE_ENTITY);
-    masterQuery.nativeUpdate(MasterQueryText.Q_3597, id);
+    masterQuery.execute(MasterJpaQueryText.Q_3597, id);
   }
 
   private Map<String, Object> packageById(long id) {
     List<Map<String, Object>> rows =
-        masterQuery.nativeRows(MasterQueryText.Q_3904, id);
+        masterQuery.rows(MasterJpaQueryText.Q_3904, id);
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy gói dịch vụ", HttpStatus.NOT_FOUND);
     return packageApiItem(rows.getFirst());
   }
@@ -3427,13 +3428,13 @@ public class OrganizationService {
 
   private int activeSubscriptionCount(long id) {
     Integer n =
-        masterQuery.nativeScalar(MasterQueryText.Q_3805, Integer.class, id);
+        masterQuery.scalar(MasterJpaQueryText.Q_3805, Integer.class, id);
     return n == null ? 0 : n;
   }
 
   private boolean overLimitForAssignedTenants(long id, Map<String, Object> limits) {
     List<Map<String, Object>> tenants =
-        masterQuery.nativeRows(MasterQueryText.Q_3978, id);
+        masterQuery.rows(MasterJpaQueryText.Q_3978, id);
     for (Map<String, Object> tenant : tenants) {
       String previous = TenantContext.current();
       try {
@@ -3762,7 +3763,7 @@ public class OrganizationService {
     String tenant = com.doan.sflow.tenancy.TenantContext.current();
     if (tenant == null) throw error("MSG-16", "Thiếu ngữ cảnh tenant", HttpStatus.UNAUTHORIZED);
     try {
-      return masterQuery.nativeRow(MasterQueryText.Q_4114, tenant);
+      return masterQuery.row(MasterJpaQueryText.Q_4114, tenant);
     } catch (org.springframework.dao.EmptyResultDataAccessException ex) {
       throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     }
@@ -3779,7 +3780,7 @@ public class OrganizationService {
           "Màu phải theo #RRGGBB và tên hiển thị dài 3–200 ký tự",
           HttpStatus.BAD_REQUEST);
     String tenant = com.doan.sflow.tenancy.TenantContext.current();
-    masterQuery.nativeUpdate(MasterQueryText.Q_4017, name, color, tenant);
+    masterQuery.execute(MasterJpaQueryText.Q_4017, name, color, tenant);
     Map<String, Object> result = branding(actor);
     result.put("contrastRatio", contrastWithWhite(color));
     auditEntity("BRANDING_CHANGE", "TENANT_SETTINGS", tenant, Map.of("displayName", name, "primaryColor", color));
@@ -3790,7 +3791,7 @@ public class OrganizationService {
   public Map<String, Object> resetBranding(long actor) {
     requireBranding(actor);
     String tenant = com.doan.sflow.tenancy.TenantContext.current();
-    masterQuery.nativeUpdate(MasterQueryText.Q_4028, tenant);
+    masterQuery.execute(MasterJpaQueryText.Q_4028, tenant);
     Map<String, Object> result = branding(actor);
     auditEntity("BRANDING_CHANGE", "TENANT_SETTINGS", tenant, Map.of("action", "RESET"));
     return result;
@@ -3829,7 +3830,7 @@ public class OrganizationService {
       } else throw error("MSG-84", "Chỉ nhận logo PNG, JPEG hoặc SVG", HttpStatus.BAD_REQUEST);
       String dataUrl = "data:" + type + ";base64," + Base64.getEncoder().encodeToString(bytes);
       String tenantCode = com.doan.sflow.tenancy.TenantContext.current();
-      masterQuery.nativeUpdate(MasterQueryText.Q_4067, dataUrl, tenantCode);
+      masterQuery.execute(MasterJpaQueryText.Q_4067, dataUrl, tenantCode);
       Map<String, Object> result = branding(actor);
       auditEntity("BRANDING_CHANGE", "TENANT_SETTINGS", tenantCode, Map.of("action", "LOGO_UPLOAD"));
       return result;
@@ -4107,10 +4108,10 @@ public class OrganizationService {
       throw error("MSG-58", "Thông tin quản trị viên không hợp lệ", HttpStatus.BAD_REQUEST);
     boolean usernameExists =
         Boolean.TRUE.equals(
-            masterQuery.nativeScalar(MasterQueryText.Q_4501, Boolean.class, username));
+            masterQuery.scalar(MasterJpaQueryText.Q_4501, Boolean.class, username));
     boolean emailExists =
         Boolean.TRUE.equals(
-            masterQuery.nativeScalar(MasterQueryText.Q_4504, Boolean.class, email));
+            masterQuery.scalar(MasterJpaQueryText.Q_4504, Boolean.class, email));
     if (usernameExists || emailExists) {
       List<FieldErrorDetail> fields = new ArrayList<>();
       if (usernameExists)
@@ -4157,14 +4158,14 @@ public class OrganizationService {
     Map<String, Object> target = platformAdmin(id);
     if ("INACTIVE".equals(status) && "ACTIVE".equals(target.get("status"))) {
       Integer remaining =
-          masterQuery.nativeScalar(MasterQueryText.Q_4551, Integer.class, id);
+          masterQuery.scalar(MasterJpaQueryText.Q_4551, Integer.class, id);
       if (remaining == null || remaining == 0)
         throw error(
             "MSG-71",
             "Không thể khoá tài khoản quản trị viên đang hoạt động cuối cùng",
             HttpStatus.UNPROCESSABLE_ENTITY);
     }
-    masterQuery.nativeUpdate(MasterQueryText.Q_4402, status, id);
+    masterQuery.execute(MasterJpaQueryText.Q_4402, status, id);
     platformAudit(actor, "ADMIN_LOCK", id, Map.of("status", status));
     return platformAdmin(id);
   }
@@ -4173,7 +4174,7 @@ public class OrganizationService {
   public Map<String, Object> unlockPlatformAdmin(long actor, long id) {
     requirePlatformAdmin(actor);
     Map<String, Object> target = platformAdmin(id);
-    masterQuery.nativeUpdate(MasterQueryText.Q_4411, id);
+    masterQuery.execute(MasterJpaQueryText.Q_4411, id);
     platformAudit(actor, "ADMIN_LOCK", id, Map.of("unlocked", true));
     return platformAdmin(id);
   }
@@ -4183,7 +4184,7 @@ public class OrganizationService {
     requirePlatformAdmin(actor);
     Map<String, Object> target = platformAdmin(id);
     String password = randomPassword();
-    masterQuery.nativeUpdate(MasterQueryText.Q_4421, passwordEncoder.encode(password), id);
+    masterQuery.execute(MasterJpaQueryText.Q_4421, passwordEncoder.encode(password), id);
     boolean mailSent = credentialMailOutbox.enqueuePlatformAdminCredentials(
         Objects.toString(target.get("email"), ""),
         Objects.toString(target.get("fullName"), ""),
@@ -4199,7 +4200,7 @@ public class OrganizationService {
 
   private void requirePlatformAdmin(long actor) {
     Integer n =
-        masterQuery.nativeScalar(MasterQueryText.Q_4599, Integer.class, actor);
+        masterQuery.scalar(MasterJpaQueryText.Q_4599, Integer.class, actor);
     if (n == null || n == 0)
       throw error(
           "MSG-30",
@@ -4209,7 +4210,7 @@ public class OrganizationService {
 
   private Map<String, Object> platformAdmin(long id) {
     try {
-      return masterQuery.nativeRow(MasterQueryText.Q_4579, id);
+      return masterQuery.row(MasterJpaQueryText.Q_4579, id);
     } catch (org.springframework.dao.EmptyResultDataAccessException e) {
       throw error("MSG-32", "Không tìm thấy quản trị viên", HttpStatus.NOT_FOUND);
     }
@@ -4250,7 +4251,7 @@ public class OrganizationService {
       enriched.put("targetType", platformAuditTargetType(action));
       if (tenantId != null) enriched.put("tenantId", Long.toString(tenantId));
       String json = new tools.jackson.databind.ObjectMapper().writeValueAsString(enriched);
-      masterQuery.nativeUpdate(MasterQueryText.Q_4488, actor, action, json);
+      masterQuery.execute(MasterJpaQueryText.Q_4488, actor, action, json);
     } catch (Exception ex) {
       throw error("MSG-58", "Không thể ghi nhật ký nền tảng", HttpStatus.INTERNAL_SERVER_ERROR);
     }
@@ -5345,7 +5346,7 @@ public class OrganizationService {
     String tenantName;
     try {
       tenantName =
-          masterQuery.nativeScalar(MasterQueryText.Q_5755, String.class, tenantCode);
+          masterQuery.scalar(MasterJpaQueryText.Q_5755, String.class, tenantCode);
     } catch (Exception ex) {
       tenantName = tenantCode;
     }
@@ -5672,7 +5673,7 @@ public class OrganizationService {
   /** Xoá đệm thông số chạy của mọi doanh nghiệp đang dùng gói (RBE-05). */
   private void evictRagRuntimeForPackage(long packageId) {
     for (String code :
-        masterQuery.nativeScalars(MasterQueryText.Q_5898, String.class, packageId))
+        masterQuery.scalars(MasterJpaQueryText.Q_5898, String.class, packageId))
       evictRagRuntime(code);
   }
 

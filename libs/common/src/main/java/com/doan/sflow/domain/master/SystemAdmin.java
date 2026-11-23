@@ -53,4 +53,7 @@ public class SystemAdmin {
 
   @Column(name = "last_login_at")
   private OffsetDateTime lastLoginAt;
+
+  @Column(name = "created_at")
+  private OffsetDateTime createdAt;
 }

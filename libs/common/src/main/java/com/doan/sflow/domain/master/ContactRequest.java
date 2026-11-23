@@ -12,6 +12,8 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /** Yêu cầu liên hệ từ trang công khai trong DB master. */
 @Entity
@@ -57,6 +59,8 @@ public class ContactRequest {
   @Column(name = "tenant_id")
   private Long tenantId;
 
+  // INET trên PostgreSQL: Hibernate bind bằng PGobject("inet"), tương đương ?::inet.
+  @JdbcTypeCode(SqlTypes.INET)
   @Column(name = "ip_address", length = 50)
   private String ipAddress;
 

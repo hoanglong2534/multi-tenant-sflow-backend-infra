@@ -33,7 +33,22 @@ public final class MasterJpaQueryText {
           + "(select p.maxAiCallsPerMonth from ServicePackage p where p.id=t.packageId)) "
           + "from Tenant t where t.id=?1";
 
-  public static final String Q_331 = "select u.aiCallCount from TenantUsage u where u.tenantId=?1 and u.usageMonth=?2";
+  /** Bảo đảm có dòng usage tháng; tương đương insert ... on conflict do nothing. */
+  public static final String Q_327 =
+      "insert into TenantUsage (tenantId,usageMonth) values (?1,?2) on conflict do nothing";
+
+  public static final String Q_342 =
+      "insert into TenantUsage (tenantId,usageMonth) values (?1,?2) on conflict do nothing";
+
+  /** Upsert số knowledge chunk; giữ nguyên ai_call_count của dòng đã có (như excluded cũ). */
+  public static final String Q_352 =
+      "insert into TenantUsage (tenantId,usageMonth,knowledgeChunkCount) values (?1,?2,?3)"
+          + " on conflict (tenantId,usageMonth) do update set knowledgeChunkCount=?3,updatedAt=offset datetime";
+
+  /** Bước cấp phát mặc định PENDING; tương đương insert ... on conflict do nothing. */
+  public static final String Q_1071 =
+      "insert into TenantProvisioningStep (tenantId,stepNo,stepName,state)"
+          + " values (?1,?2,?3,'PENDING') on conflict do nothing";
 
   public static final String Q_367 = "select u.aiCallCount as aiCallCount, "
           + "u.knowledgeChunkCount as knowledgeChunkCount from TenantUsage u where u.tenantId=?1 and u.usageMonth=?2";
@@ -77,7 +92,7 @@ public final class MasterJpaQueryText {
   public static final String Q_863 = "select exists(select 1 from Tenant t where t.code=?1 and t.status<>'PROVISION_FAILED')";
 
   public static final String Q_920 =
-      "select t.id as id,t.code as code,t.displayName as display_name,t.packageId as package_id,t.brandingDisplayName as branding_display_name,t.logoUrl as logo_url,t.primaryColor as primary_color,t.defaultLanguage as default_language,t.status as status,t.expireDate as expire_date,t.effectiveDate as effective_date,t.taxCode as tax_code,t.adminEmail as admin_email,t.adminFullName as admin_full_name,t.adminUsername as admin_username,t.phone as phone,t.address as address,t.dbHost as db_host,t.dbPort as db_port,t.dbName as db_name,t.dbUser as db_user,t.dbPasswordEncrypted as db_password_encrypted,t.provisioningError as provisioning_error,t.schemaVersion as schema_version,t.maxKnowledgeChunks as max_knowledge_chunks,t.terminatedAt as terminated_at,t.createdAt as created_at,t.updatedAt as updated_at,coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId) as effective_package_id,"
+      "select t.id as id,t.code as code,t.displayName as display_name,t.packageId as package_id,t.brandingDisplayName as branding_display_name,t.logoUrl as logo_url,t.primaryColor as primary_color,t.defaultLanguage as default_language,t.status as status,t.expireDate as expire_date,t.effectiveDate as effective_date,t.taxCode as tax_code,t.adminEmail as admin_email,t.adminFullName as admin_full_name,t.adminUsername as admin_username,t.phone as phone,t.address as address,t.dbHost as db_host,t.dbPort as db_port,t.dbName as db_name,t.dbUser as db_user,t.dbPasswordEncrypted as db_password_encrypted,t.provisioningError as provisioning_error,t.schemaVersion as schema_version,t.terminatedAt as terminated_at,t.createdAt as created_at,t.updatedAt as updated_at,coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId) as effective_package_id,"
           + " coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) as start_date,"
           + " coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) as end_date,"
           + " p.packageCode as package_code,p.packageName as package_name,p.maxUsers as max_users"
@@ -480,5 +495,64 @@ public final class MasterJpaQueryText {
   public static final String Q_1881 = "select r.fileContent as file_content,r.checksumSha256 as checksum_sha256 from RestoreUpload r where r.id=?1 and r.tenantId=?2 and r.expiresAt>offset datetime";
 
   public static final String Q_1859 = "delete from RestoreUpload r where r.id=?1";
+
+  // ---- Danh sách tenant (sysadmin): scalar subquery tương quan thay lateral active_subscription ----
+
+  /** Gói ACTIVE/PENDING gần nhất của tenant; fragment dùng chung cho select/filter/sort. */
+  private static final String ACTIVE_SUB_FILTER =
+      " where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date"
+          + " and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1";
+
+  private static final String SUB_PACKAGE_ID =
+      "(select s.packageId from TenantSubscription s" + ACTIVE_SUB_FILTER + ")";
+  private static final String SUB_START_DATE =
+      "(select s.startDate from TenantSubscription s" + ACTIVE_SUB_FILTER + ")";
+  private static final String SUB_END_DATE =
+      "(select s.endDate from TenantSubscription s" + ACTIVE_SUB_FILTER + ")";
+  private static final String SUB_PACKAGE_NAME =
+      "(select p0.packageName from TenantSubscription s join ServicePackage p0 on p0.id=s.packageId"
+          + ACTIVE_SUB_FILTER + ")";
+  private static final String SUB_MAX_USERS =
+      "(select p0.maxUsers from TenantSubscription s join ServicePackage p0 on p0.id=s.packageId"
+          + ACTIVE_SUB_FILTER + ")";
+  private static final String EFFECTIVE_PACKAGE_ID = "coalesce(" + SUB_PACKAGE_ID + ",t.packageId)";
+  private static final String EFFECTIVE_END_DATE = "coalesce(" + SUB_END_DATE + ",t.expireDate)";
+
+  /**
+   * Bộ lọc danh sách tenant: ?1 like (null = bỏ qua), ?2 cờ có lọc status + ?3 danh sách status,
+   * ?4 cờ có lọc gói + ?5 danh sách packageId, ?6 cờ có lọc hạn + ?7 expireBefore (luôn non-null;
+   * cờ false thì truyền ngày bất kỳ). Cờ boolean + list rỗng/ngày dummy thay cho `?::text is null`
+   * vì Hibernate/PG không resolution được kiểu null trong coalition của scalar subquery.
+   */
+  private static final String TENANT_LIST_WHERE =
+      " where (cast(?1 as String) is null or lower(t.code) like lower(cast(?1 as String))"
+          + " or cast(function('unaccent',lower(t.displayName)) as String)"
+          + " like cast(function('unaccent',lower(cast(?1 as String))) as String))"
+          + " and (?2=false or t.status in ?3)"
+          + " and (?4=false or " + EFFECTIVE_PACKAGE_ID + " in ?5)"
+          + " and (?6=false or " + EFFECTIVE_END_DATE + "<=?7)";
+
+  /** Trang danh sách tenant; service nối thêm " order by ... limit ?7 offset ?8". */
+  public static final String Q_26 =
+      "select t.id as id,t.code as code,t.displayName as display_name,t.status as status,"
+          + "t.packageId as package_id," + EFFECTIVE_PACKAGE_ID + " as effective_package_id,"
+          + "coalesce(" + SUB_PACKAGE_NAME + ",p.packageName) as package_name,"
+          + "coalesce(" + SUB_MAX_USERS + ",p.maxUsers) as max_users,"
+          + SUB_START_DATE + " as start_date," + SUB_END_DATE + " as end_date,"
+          + "t.effectiveDate as effective_date,t.expireDate as expire_date,"
+          + "t.schemaVersion as schema_version,t.provisioningError as provisioning_error"
+          + " from Tenant t left join ServicePackage p on p.id=t.packageId" + TENANT_LIST_WHERE;
+
+  public static final String Q_802 = "select count(t) from Tenant t" + TENANT_LIST_WHERE;
+
+  /** Các biểu thức sort (fragment HQL, không phải truy vấn độc lập). */
+  public static final String TENANT_ORDER_PRIORITY =
+      "case when t.status='PROVISION_FAILED' then 0 when t.status='EXPIRED' then 1"
+          + " when t.status='SUSPENDED' then 2 when " + EFFECTIVE_END_DATE
+          + "<current_date + 30 day then 3 else 4 end, t.createdAt desc";
+
+  public static final String TENANT_SORT_EXPIRE_DATE = EFFECTIVE_END_DATE;
+  public static final String TENANT_SORT_PACKAGE_NAME =
+      "coalesce(" + SUB_PACKAGE_NAME + ",p.packageName)";
 
 }

@@ -9,6 +9,15 @@ public final class MasterQueryText {
 
   private MasterQueryText() {}
 
+  /*
+   * Native được giữ có chủ đích (không phải SQL nghiệp vụ, HQL không diễn đạt được):
+   *   Q_945/Q_949/Q_963 - đọc flyway_schema_history / kiểm tra bảng Flyway (metadata schema).
+   *   Q_1024/Q_1033/Q_1177 - information_schema.tables/schemata (danh mục hệ thống).
+   *   Q_1155/Q_1186 - current_database() (tên CSDL vật lý phục vụ provisioning).
+   *   Q_1731/Q_1908 - liệt kê bảng tenant để dump/restore động (tên bảng không phải entity JPA).
+   * Các hằng còn lại là lịch sử; chỉ những hằng được gọi trong OrganizationService mới có tác dụng.
+   */
+
   public static final String Q_293 =
       "select t.code as \"tenantCode\" from public.tenants t left join lateral"
             + " (select s.package_id,s.start_date,s.end_date from public.tenant_subscriptions s"
@@ -49,26 +58,8 @@ public final class MasterQueryText {
         + "order by s.start_date desc,s.id desc limit 1),(select p.max_ai_calls_per_month from public.service_packages p where p.id=t.package_id)) "
         + "from public.tenants t where t.id=?";
 
-  public static final String Q_327 =
-      "insert into public.tenant_usages(tenant_id,usage_month) values(?,?) on conflict do nothing";
-
-  public static final String Q_328 =
-      "update public.tenant_usages set ai_call_count=ai_call_count+1,updated_at=now() "
-        + "where tenant_id=? and usage_month=? and (?::integer is null or ai_call_count<?) returning ai_call_count";
-
   public static final String Q_331 =
       "select ai_call_count from public.tenant_usages where tenant_id=? and usage_month=?";
-
-  public static final String Q_342 =
-      "insert into public.tenant_usages(tenant_id,usage_month) values(?,?) on conflict do nothing";
-
-  public static final String Q_343 =
-      "update public.tenant_usages set ai_call_count=greatest(0,ai_call_count-1),updated_at=now() "
-        + "where tenant_id=? and usage_month=? returning ai_call_count";
-
-  public static final String Q_352 =
-      "insert into public.tenant_usages(tenant_id,usage_month,knowledge_chunk_count) values(?,?,?) "
-        + "on conflict(tenant_id,usage_month) do update set knowledge_chunk_count=excluded.knowledge_chunk_count,updated_at=now()";
 
   public static final String Q_360 =
       "select to_char(usage_month,'YYYY-MM') from public.tenant_usages "
@@ -90,10 +81,6 @@ public final class MasterQueryText {
   public static final String Q_563 =
       "select count(*) from public.contact_requests "
         + "where ip_address=?::inet and created_at>now()-interval '10 minutes'";
-
-  public static final String Q_566 =
-      "insert into public.contact_requests(company_name,contact_name,email,phone,"
-        + "package_id,expected_users,message,ip_address) values(?,?,?,?,?,?,?,?::inet) returning id";
 
   public static final String Q_575 =
       "select count(*) from public.contact_requests cr where "
@@ -130,15 +117,6 @@ public final class MasterQueryText {
                 + " where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING')"
                 + " and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date)"
                 + " order by s.start_date desc,s.id desc limit 1),t.package_id)=?";
-
-  public static final String Q_802 =
-      "select count(*) from public.tenants t left join lateral (select s.package_id,s.end_date from public.tenant_subscriptions s "
-                + "where s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date"
-                + " and (s.end_date is null or s.end_date>=current_date) order by s.start_date desc,s.id desc limit 1) active_subscription on true "
-                + "where (?::text is null or t.code ilike ? or"
-                + " unaccent(lower(t.display_name)) ilike unaccent(lower(?))) and (?::text is null or t.status=any(string_to_array(?,',')))"
-                + " and (?::text is null or coalesce(active_subscription.package_id,t.package_id)=any(string_to_array(?,',')::bigint[]))"
-                + " and (?::date is null or coalesce(active_subscription.end_date,t.expire_date)<=?::date)";
 
   public static final String Q_863 =
       "select exists(select 1 from public.tenants "
@@ -193,10 +171,6 @@ public final class MasterQueryText {
             + "default_language=coalesce(?,default_language),updated_at=now()"
             + " where id=?";
 
-  public static final String Q_1071 =
-      "insert into public.tenant_provisioning_steps(tenant_id,step_no,step_name,state) "
-          + "values(?,?,?,'PENDING') on conflict(tenant_id,step_no) do nothing";
-
   public static final String Q_1107 =
       "update public.tenants set status=?,terminated_at=case when ?='DELETED' then now() else terminated_at end,updated_at=now() where id=?";
 
@@ -235,11 +209,6 @@ public final class MasterQueryText {
   public static final String Q_1373 =
       "update public.tenants set package_id=?,updated_at=now() where id=?";
 
-  public static final String Q_1381 =
-      "insert into"
-                + " public.tenant_subscriptions(tenant_id,package_id,start_date,end_date,price,status,note)"
-                + " values(?,?,?,?,?,?,?) returning id";
-
   public static final String Q_1401 =
       "select s.*,p.package_name,i.id invoice_id,i.invoice_number,i.status invoice_status "
             + "from public.tenant_subscriptions s join public.service_packages p on p.id=s.package_id "
@@ -250,10 +219,6 @@ public final class MasterQueryText {
 
   public static final String Q_1569 =
       "select * from public.tenant_subscriptions where id=?";
-
-  public static final String Q_1588 =
-      "insert into public.invoices(tenant_id,subscription_id,invoice_number,amount,due_date,created_at)"
-                + " values(?,?,?,?,?,?) returning id";
 
   public static final String Q_1597 =
       "select code,display_name,admin_email from public.tenants where id=?";
@@ -284,11 +249,6 @@ public final class MasterQueryText {
   public static final String Q_1733 =
       "select id,txn_ref,gateway_txn_no,amount,bank_code,response_code,status,pay_date,created_at,raw_response"
             + " from public.payment_transactions where invoice_id=? order by created_at desc";
-
-  public static final String Q_1789 =
-      "insert into"
-                  + " public.tenant_backups(tenant_id,status,backup_type,file_key,file_name,file_size_bytes,checksum_sha256,file_content,completed_at,created_by_admin_id,schema_version)"
-                  + " values(?,'SUCCESS','FULL',?,?,?,?,?,now(),?,?) returning id";
 
   public static final String Q_1814 =
       "insert into"
@@ -326,10 +286,6 @@ public final class MasterQueryText {
 
   public static final String Q_2036 =
       "update public.tenants set schema_version=? where id=? and schema_version is distinct from ?";
-
-  public static final String Q_2066 =
-      "insert into public.tenant_schema_upgrades(run_code,tenant_id,from_version,target_version,status,triggered_by_admin_id) "
-              + "values(?::uuid,?,?,?,'RUNNING',?)";
 
   public static final String Q_2121 =
       "select id,code,display_name from public.tenants where status<>'DELETED' "
@@ -428,11 +384,6 @@ public final class MasterQueryText {
       "select pt.status,pt.response_code,i.invoice_number from public.payment_transactions pt"
                 + " join public.invoices i on i.id=pt.invoice_id where pt.txn_ref=?";
 
-  public static final String Q_2615 =
-      "insert into"
-            + " public.bulk_import_jobs(id,tenant_code,file_name,total_rows,created_rows,skipped_rows,status,error_details,created_by)"
-            + " values(?::uuid,?,?,?,?,?,'COMPLETED',?::jsonb,?)";
-
   public static final String Q_2724 =
       "select p.max_users from public.tenants t left join lateral"
                 + " (select s.package_id from public.tenant_subscriptions s where s.tenant_id=t.id"
@@ -507,12 +458,6 @@ public final class MasterQueryText {
       "select exists(select 1 from public.service_packages where id=? and"
                     + " is_active=true)";
 
-  public static final String Q_3182 =
-      "insert into"
-            + " public.tenants(code,display_name,logo_url,primary_color,default_language,status,package_id,"
-                + "tax_code,admin_email,phone,address,effective_date,expire_date,admin_username,admin_full_name)"
-                + " values(?,?,?,?,?,'PROVISIONING',?,?,?,?,?,?,?,?,?) on conflict (code) do nothing returning id";
-
   public static final String Q_3186 =
       "select duration_months from public.service_packages where id=?";
 
@@ -575,11 +520,6 @@ public final class MasterQueryText {
 
   public static final String Q_3655 =
       "select exists(select 1 from public.service_packages where package_code=?)";
-
-  public static final String Q_3658 =
-      "insert into"
-                + " public.service_packages(package_code,package_name,description,max_users,max_departments,storage_limit_gb,max_form_templates,max_tickets_per_month,max_ai_calls_per_month,max_knowledge_chunks,features_json,cpu_limit_cores,cpu_limit_millicores,ram_limit_mb,price,duration_months,is_active)"
-                + " values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) returning id";
 
   public static final String Q_3673 =
       "select exists(select 1 from public.service_packages where package_code=? and id<>?)";
@@ -650,11 +590,6 @@ public final class MasterQueryText {
   public static final String Q_4504 =
       "select exists(select 1 from public.system_admins where lower(email)=lower(?))";
 
-  public static final String Q_4529 =
-      "insert into"
-                + " public.system_admins(username,password_hash,full_name,email,status,must_change_password)"
-                + " values(?,?,?,?,'ACTIVE',true) returning id";
-
   public static final String Q_4551 =
       "select count(*) from public.system_admins where status='ACTIVE' and id<>?";
 
@@ -673,6 +608,4 @@ public final class MasterQueryText {
   public static final String Q_5898 =
       "select code from public.tenants where package_id=?";
 
-  public static final String Q_6073 =
-      "select code from public.tenants where id=?";
 }

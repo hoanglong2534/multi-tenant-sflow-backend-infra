@@ -1,7 +1,5 @@
 package com.doan.sflow.org.service;
 
-import com.doan.sflow.org.repository.OrgQueryText;
-
 import com.doan.sflow.domain.entity.Department;
 import com.doan.sflow.domain.entity.OrgLevel;
 import com.doan.sflow.domain.entity.Position;
@@ -12,6 +10,15 @@ import com.doan.sflow.domain.entity.TenantAuditLog;
 import com.doan.sflow.domain.entity.TenantSettings;
 import com.doan.sflow.domain.entity.User;
 import com.doan.sflow.domain.entity.UserRole;
+import com.doan.sflow.domain.master.BulkImportJob;
+import com.doan.sflow.domain.master.ContactRequest;
+import com.doan.sflow.domain.master.Invoice;
+import com.doan.sflow.domain.master.ServicePackage;
+import com.doan.sflow.domain.master.SystemAdmin;
+import com.doan.sflow.domain.master.Tenant;
+import com.doan.sflow.domain.master.TenantBackup;
+import com.doan.sflow.domain.master.TenantSchemaUpgrade;
+import com.doan.sflow.domain.master.TenantSubscription;
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.export.XlsxWorkbookWriter;
 import com.doan.sflow.master.repository.MasterQueryRepository;
@@ -19,6 +26,7 @@ import com.doan.sflow.org.repository.MasterJpaQueryText;
 import com.doan.sflow.org.repository.MasterQueryText;
 import com.doan.sflow.org.repository.OrgInfrastructureRepository;
 import com.doan.sflow.org.repository.OrgMasterRepository;
+import com.doan.sflow.org.repository.OrgQueryText;
 import com.doan.sflow.org.repository.TenantBootstrapRepository;
 import com.doan.sflow.org.repository.TenantAuditLogRepository;
 import com.doan.sflow.org.repository.TenantDepartmentRepository;
@@ -319,12 +327,10 @@ public class OrganizationService {
     YearMonth month = YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh"));
     LocalDate monthStart = month.atDay(1);
     Integer limit = masterQuery.scalar(MasterJpaQueryText.Q_326, Integer.class, tenantId);
-    masterQuery.nativeUpdate(MasterQueryText.Q_327, tenantId, monthStart);
-    List<Long> updated = masterQuery.nativeScalars(MasterQueryText.Q_328, Long.class, tenantId, monthStart, limit, limit);
-    Long used = updated.isEmpty() ? masterQuery.scalar(MasterJpaQueryText.Q_331, Long.class, tenantId, monthStart) : updated.getFirst();
+    OrgMasterRepository.AiReservation reservation = orgMaster.reserveAiCall(tenantId, monthStart, limit);
     Map<String, Object> result = new LinkedHashMap<>();
-    result.put("granted", !updated.isEmpty()); result.put("month", month.toString());
-    result.put("used", used == null ? 0L : used); result.put("limit", limit);
+    result.put("granted", reservation.granted()); result.put("month", month.toString());
+    result.put("used", reservation.used()); result.put("limit", limit);
     return result;
   }
 
@@ -332,9 +338,8 @@ public class OrganizationService {
     long tenantId = internalTenantId(tenantCode);
     YearMonth month = parseUsageMonth(requestedMonth);
     LocalDate monthStart = month.atDay(1);
-    masterQuery.nativeUpdate(MasterQueryText.Q_342, tenantId, monthStart);
-    Long used = masterQuery.nativeScalar(MasterQueryText.Q_343, Long.class, tenantId, monthStart);
-    return Map.of("month", month.toString(), "used", used == null ? 0L : used);
+    long used = orgMaster.releaseAiCall(tenantId, monthStart);
+    return Map.of("month", month.toString(), "used", used);
   }
 
   public Map<String, Object> updateKnowledgeChunkUsage(String tenantCode, long count) {
@@ -342,7 +347,7 @@ public class OrganizationService {
     long tenantId = internalTenantId(tenantCode);
     YearMonth month = YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh"));
     LocalDate monthStart = month.atDay(1);
-    masterQuery.nativeUpdate(MasterQueryText.Q_352, tenantId, monthStart, count);
+    masterQuery.execute(MasterJpaQueryText.Q_352, tenantId, monthStart, count);
     return Map.of("month", month.toString(), "count", count);
   }
 
@@ -546,7 +551,12 @@ public class OrganizationService {
     Long recent = masterQuery.scalar(MasterJpaQueryText.Q_563, Long.class, ipAddress);
     if (recent != null && recent >= 3)
       throw error("MSG-17", "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau 10 phút.", HttpStatus.TOO_MANY_REQUESTS);
-    Long id = masterQuery.nativeScalar(MasterQueryText.Q_566, Long.class, company, contact, email, phone, packageId, expectedUsers, message.isBlank() ? null : message, ipAddress);
+    java.time.OffsetDateTime contactNow = java.time.OffsetDateTime.now();
+    Long id = masterQuery.save(ContactRequest.builder()
+        .companyName(company).contactName(contact).email(email).phone(phone)
+        .packageId(packageId).expectedUsers(expectedUsers)
+        .message(message.isBlank() ? null : message).status("NEW").ipAddress(ipAddress)
+        .createdAt(contactNow).updatedAt(contactNow).build()).getId();
     return Map.of("id", id, "accepted", true);
   }
 
@@ -750,29 +760,22 @@ public class OrganizationService {
     String like = q == null ? null : "%" + q.trim() + "%";
     // DB lưu trạng thái chấm dứt là `DELETED`; hợp đồng FE là `TERMINATED`.
     if (statuses != null) statuses = statuses.replace("TERMINATED", "DELETED");
+    List<String> statusList = statuses == null ? List.of() : List.of(statuses.split(","));
+    List<Long> packageIdList =
+        packageIds == null
+            ? List.of()
+            : java.util.Arrays.stream(packageIds.split(",")).map(Long::parseLong).toList();
+    LocalDate expireBefore =
+        filters.get("expireBefore") == null ? null : LocalDate.parse(filters.get("expireBefore"));
+    LocalDate expireBeforeParam = expireBefore == null ? LocalDate.now() : expireBefore;
     String orderBy = tenantOrderBy(filters.get("sort"));
     List<Map<String, Object>> rows =
-        masterQuery.nativeRows(
-            OrgQueryText.Q_26
-                + "coalesce(active_subscription.package_name,p.package_name) as package_name,"
-                + "coalesce(active_subscription.max_users,p.max_users) as max_users,"
-                + OrgQueryText.Q_27
-                + OrgQueryText.Q_28
-                + " s.package_id,s.start_date,s.end_date,p0.package_name,p0.max_users"
-                + OrgQueryText.Q_29
-                + " s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date"
-                + OrgQueryText.Q_30
-                + OrgQueryText.Q_31
-                + " and (?::text is null or t.status=any(string_to_array(?,',')))"
-                + " and (?::text is null or coalesce(active_subscription.package_id,t.package_id)=any(string_to_array(?,',')::bigint[]))"
-                + " and (?::date is null or coalesce(active_subscription.end_date,t.expire_date)<=?::date)"
-                + OrgQueryText.Q_32 + orderBy + " limit ? offset ?",
+        masterQuery.rows(
+            MasterJpaQueryText.Q_26 + " order by " + orderBy + " limit ?8 offset ?9",
             like,
-            like,
-            like,
-            statuses, statuses,
-            packageIds, packageIds,
-            filters.get("expireBefore"), filters.get("expireBefore"),
+            !statusList.isEmpty(), statusList,
+            !packageIdList.isEmpty(), packageIdList,
+            expireBefore != null, expireBeforeParam,
             size,
             page * size);
     rows.replaceAll(row -> {
@@ -781,7 +784,10 @@ public class OrganizationService {
       return item;
     });
     Long total =
-        masterQuery.nativeScalar(MasterQueryText.Q_802, Long.class, like, like, like, statuses, statuses, packageIds, packageIds, filters.get("expireBefore"), filters.get("expireBefore"));
+        masterQuery.scalar(
+            MasterJpaQueryText.Q_802, Long.class,
+            like, !statusList.isEmpty(), statusList, !packageIdList.isEmpty(), packageIdList,
+            expireBefore != null, expireBeforeParam);
     return PageResult.of(
         rows,
         PageMeta.builder()
@@ -805,13 +811,11 @@ public class OrganizationService {
   }
 
   private String tenantOrderBy(String sort) {
-    if (sort == null || sort.isBlank())
-      return "case when t.status='PROVISION_FAILED' then 0 when t.status='EXPIRED' then 1 "
-          + "when t.status='SUSPENDED' then 2 when coalesce(active_subscription.end_date,t.expire_date)<current_date+30 then 3 else 4 end, t.created_at desc";
+    if (sort == null || sort.isBlank()) return MasterJpaQueryText.TENANT_ORDER_PRIORITY;
     String[] parts = sort.split(",", 2);
-    String column = Map.of("tenantCode", "t.code", "tenantName", "t.display_name", "status", "t.status",
-        "createdAt", "t.created_at", "expireDate", "coalesce(active_subscription.end_date,t.expire_date)",
-        "packageName", "coalesce(active_subscription.package_name,p.package_name)").get(parts[0]);
+    String column = Map.of("tenantCode", "t.code", "tenantName", "t.displayName", "status", "t.status",
+        "createdAt", "t.createdAt", "expireDate", MasterJpaQueryText.TENANT_SORT_EXPIRE_DATE,
+        "packageName", MasterJpaQueryText.TENANT_SORT_PACKAGE_NAME).get(parts[0]);
     if (column == null) throw error("MSG-58", "Trường sắp xếp không hợp lệ", HttpStatus.BAD_REQUEST);
     String direction = parts.length == 2 && "asc".equalsIgnoreCase(parts[1]) ? "asc" : "desc";
     if (parts.length == 2 && !Set.of("asc", "desc").contains(parts[1].toLowerCase(Locale.ROOT)))
@@ -1043,7 +1047,7 @@ public class OrganizationService {
     List<Map<String, Object>> result = new ArrayList<>();
     String[] names = {"CREATE_DATABASE", "CREATE_DB_USER", "MIGRATE", "SEED_CATALOG", "CREATE_ADMIN", "ACTIVATE"};
     for (int i = 0; i < names.length; i++) {
-      masterQuery.nativeUpdate(MasterQueryText.Q_1071, tenantId, i + 1, names[i]);
+      masterQuery.execute(MasterJpaQueryText.Q_1071, tenantId, (short) (i + 1), names[i]);
       result.add(provisionStep(i + 1, names[i], "PENDING"));
     }
     return result;
@@ -1339,8 +1343,11 @@ public class OrganizationService {
     java.time.LocalDate end = start.plusMonths(months);
     // FE contract: kỳ tương lai (start sau hôm nay) là PENDING; kỳ bắt đầu ngay là ACTIVE.
     boolean futurePeriod = start.isAfter(java.time.LocalDate.now());
-    Long id =
-        masterQuery.nativeScalar(MasterQueryText.Q_1381, Long.class, tenantId, packageId, start, end, price, futurePeriod ? "PENDING" : "ACTIVE", body.get("note"));
+    java.time.OffsetDateTime subNow = java.time.OffsetDateTime.now();
+    Long id = masterQuery.save(TenantSubscription.builder()
+        .tenantId(tenantId).packageId(packageId).startDate(start).endDate(end).price(price)
+        .status(futurePeriod ? "PENDING" : "ACTIVE").note(Objects.toString(body.get("note"), null))
+        .createdAt(subNow).updatedAt(subNow).build()).getId();
     if (!futurePeriod)
       masterQuery.execute(MasterJpaQueryText.Q_1371, tenantId, id);
     if (!futurePeriod) {
@@ -1537,8 +1544,12 @@ public class OrganizationService {
         "INV-"
             + issueDate.toString().replace("-", "")
             + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
-    Long id =
-        masterQuery.nativeScalar(MasterQueryText.Q_1588, Long.class, tenantId, subscriptionId, number, amount, dueDate, java.sql.Timestamp.valueOf(issueDate.atStartOfDay()));
+    java.time.OffsetDateTime invoiceNow = java.time.OffsetDateTime.now();
+    Long id = masterQuery.save(Invoice.builder()
+        .tenantId(tenantId).subscriptionId(subscriptionId).invoiceNumber(number).amount(amount)
+        .currency("VND").status("PENDING").dueDate(dueDate)
+        .createdAt(issueDate.atStartOfDay(java.time.ZoneId.systemDefault()).toOffsetDateTime())
+        .updatedAt(invoiceNow).build()).getId();
     platformAudit(actor, "INVOICE_CREATE", id, Map.of("invoiceNo", number, "tenantId", tenantId));
     Map<String, Object> mail = sendInvoiceMail(tenantId, number, amount, dueDate.toString());
     return Map.of(
@@ -1728,8 +1739,12 @@ public class OrganizationService {
       byte[] content = zipSnapshot(json);
       String filename = "tenant-" + tenantId + "-" + UUID.randomUUID() + ".zip";
       String checksum = sha256Hex(content);
-      Long id =
-          masterQuery.nativeScalar(MasterQueryText.Q_1789, Long.class, tenantId, filename, filename, (long) content.length, checksum, content, actor, schemaVersion);
+      java.time.OffsetDateTime backupNow = java.time.OffsetDateTime.now();
+      Long id = masterQuery.save(TenantBackup.builder()
+          .tenantId(tenantId).status("SUCCESS").backupType("FULL")
+          .fileKey(filename).fileName(filename).fileSizeBytes((long) content.length)
+          .checksumSha256(checksum).fileContent(content).completedAt(backupNow)
+          .createdByAdminId(actor).schemaVersion(schemaVersion).createdAt(backupNow).build()).getId();
       platformAudit(actor, "BACKUP", id, tenantId, Map.of("fileName", filename, "fileSizeBytes", content.length));
       // Kiểu `BackupRow` của FE (BE-06): camelCase, có startedAt và createdBy.
       Map<String, Object> result = new LinkedHashMap<>();
@@ -2016,7 +2031,11 @@ public class OrganizationService {
       if (tenants.isEmpty()) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
       String code = Objects.toString(tenants.getFirst().get("code"));
       String fromVersion = tenantSchemaVersion("tenant_" + code);
-      masterQuery.nativeUpdate(MasterQueryText.Q_2066, runCode, tenantId, fromVersion, LATEST_TENANT_SCHEMA_VERSION, actor);
+      java.time.OffsetDateTime upgradeNow = java.time.OffsetDateTime.now();
+      masterQuery.save(TenantSchemaUpgrade.builder()
+          .runCode(UUID.fromString(runCode)).tenantId(tenantId).fromVersion(fromVersion)
+          .targetVersion(LATEST_TENANT_SCHEMA_VERSION).status("RUNNING").triggeredByAdminId(actor)
+          .startedAt(upgradeNow).createdAt(upgradeNow).updatedAt(upgradeNow).build());
     }
     TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
       @Override public void afterCommit() { schemaUpgradeWorker.run(runCode, actor); }
@@ -2523,7 +2542,12 @@ public class OrganizationService {
       createUser(row);
       created++;
     }
-    masterQuery.nativeUpdate(MasterQueryText.Q_2615, job, tenant, Objects.toString(body.getOrDefault("fileName", "import.json"), "import.json"), rows.size(), created, skipped, writeFeatures(failures), actor);
+    masterQuery.save(BulkImportJob.builder()
+        .id(job).tenantCode(tenant)
+        .fileName(Objects.toString(body.getOrDefault("fileName", "import.json"), "import.json"))
+        .totalRows(rows.size()).createdRows(created).skippedRows(skipped)
+        .status("COMPLETED").errorDetails(writeFeatures(failures)).createdBy(actor)
+        .createdAt(java.time.OffsetDateTime.now()).build());
     audit(
         actor,
         "USER_IMPORT",
@@ -2993,11 +3017,29 @@ public class OrganizationService {
             masterQuery.scalar(MasterJpaQueryText.Q_3178, Boolean.class, packageId)))
       throw error(
           "MSG-32", "Gói dịch vụ không tồn tại hoặc không hoạt động", HttpStatus.BAD_REQUEST);
-    Long id =
-        masterQuery.nativeScalar(MasterQueryText.Q_3182, Long.class, code, name, body.get("logoUrl"), body.get("primaryColor"), body.getOrDefault("defaultLanguage", "vi"), packageId, taxCode.isBlank() ? null : taxCode, adminEmail, phone.isBlank() ? null : phone, body.get("address"), effectiveDate, effectiveDate.plusMonths(
-                masterQuery.nativeScalar(OrgQueryText.Q_85, Integer.class, packageId)), adminUsername, adminFullName);
-    if (id == null)
-      throw duplicateCode("tenantCode", "Mã doanh nghiệp đã tồn tại");
+    java.time.OffsetDateTime tenantNow = java.time.OffsetDateTime.now();
+    Long id;
+    try {
+      id = masterQuery.save(Tenant.builder()
+          .code(code).displayName(name)
+          .logoUrl(Objects.toString(body.get("logoUrl"), null))
+          .primaryColor(Objects.toString(body.get("primaryColor"), null))
+          .defaultLanguage(language).status("PROVISIONING").packageId(packageId)
+          .taxCode(taxCode.isBlank() ? null : taxCode).adminEmail(adminEmail)
+          .phone(phone.isBlank() ? null : phone)
+          .address(Objects.toString(body.get("address"), null))
+          .effectiveDate(effectiveDate)
+          .expireDate(effectiveDate.plusMonths(
+              masterQuery.nativeScalar(OrgQueryText.Q_85, Integer.class, packageId)))
+          .adminUsername(adminUsername).adminFullName(adminFullName)
+          .createdAt(tenantNow).updatedAt(tenantNow).build()).getId();
+    } catch (org.springframework.dao.DataIntegrityViolationException race) {
+      // Giữ ngữ nghĩa "on conflict (code) do nothing returning id": mã đã bị chiếm
+      // (bấm đúp đồng thời) thì trả 409; lỗi ràng buộc khác vẫn ném nguyên vẹn.
+      if (!masterQuery.rows(MasterJpaQueryText.Q_3266, code).isEmpty())
+        throw duplicateCode("tenantCode", "Mã doanh nghiệp đã tồn tại");
+      throw race;
+    }
     int duration = masterQuery.scalar(MasterJpaQueryText.Q_3186, Integer.class, packageId);
     LocalDate expireDate = effectiveDate.plusMonths(duration);
     masterQuery.execute(MasterJpaQueryText.Q_3092, id, effectiveDate, expireDate, packageId);
@@ -3302,8 +3344,24 @@ public class OrganizationService {
     if (Boolean.TRUE.equals(
         masterQuery.scalar(MasterJpaQueryText.Q_3655, Boolean.class, code))) throw duplicateField("packageCode", "Mã gói đã tồn tại");
     String features = writeFeatures(body.get("features"));
-    Long id =
-        masterQuery.nativeScalar(MasterQueryText.Q_3658, Long.class, code, name, body.get("description"), numberInt(body, "maxUsers"), numberInt(body, "maxDepartments"), numberInt(body, "storageLimitGb"), numberInt(body, "maxFormTemplates"), numberInt(body, "maxTicketsPerMonth"), numberInt(body, "maxAiCallsPerMonth"), numberInt(body, "maxKnowledgeChunks"), features, numberInt(body, "cpuLimitCores"), numberInt(body, "cpuLimitMillicores"), numberInt(body, "ramLimitMb"), new java.math.BigDecimal(body.get("price").toString()), numberInt(body, "durationMonths"), body.getOrDefault("isActive", true));
+    java.time.OffsetDateTime packageNow = java.time.OffsetDateTime.now();
+    Object isActive = body.getOrDefault("isActive", true);
+    Long id = masterQuery.save(ServicePackage.builder()
+        .packageCode(code).packageName(name)
+        .description(Objects.toString(body.get("description"), null))
+        .maxUsers(numberInt(body, "maxUsers")).maxDepartments(numberInt(body, "maxDepartments"))
+        .storageLimitGb(numberInt(body, "storageLimitGb"))
+        .maxFormTemplates(numberInt(body, "maxFormTemplates"))
+        .maxTicketsPerMonth(numberInt(body, "maxTicketsPerMonth"))
+        .maxAiCallsPerMonth(numberInt(body, "maxAiCallsPerMonth"))
+        .maxKnowledgeChunks(numberInt(body, "maxKnowledgeChunks")).featuresJson(features)
+        .cpuLimitCores(numberInt(body, "cpuLimitCores"))
+        .cpuLimitMillicores(numberInt(body, "cpuLimitMillicores"))
+        .ramLimitMb(numberInt(body, "ramLimitMb"))
+        .price(new java.math.BigDecimal(body.get("price").toString()))
+        .durationMonths(numberInt(body, "durationMonths"))
+        .active(isActive instanceof Boolean flag ? flag : Boolean.parseBoolean(isActive.toString()))
+        .createdAt(packageNow).updatedAt(packageNow).build()).getId();
     Map<String, Object> created = packageById(id);
     platformAudit(actor, "PACKAGE_CREATE", id, Map.of("packageCode", code));
     return created;
@@ -4135,8 +4193,10 @@ public class OrganizationService {
     String initial =
         req.get("initialPassword") instanceof String s && !s.isBlank() ? s : randomPassword();
     validateInitialPassword(initial);
-    Long id =
-        masterQuery.nativeScalar(MasterQueryText.Q_4529, Long.class, username, passwordEncoder.encode(initial), name, email);
+    Long id = masterQuery.save(SystemAdmin.builder()
+        .username(username).passwordHash(passwordEncoder.encode(initial))
+        .fullName(name).email(email).status("ACTIVE").mustChangePassword(true)
+        .createdAt(java.time.OffsetDateTime.now()).build()).getId();
     platformAudit(
         actor, "ADMIN_CREATE", Objects.requireNonNull(id), Map.of("username", username));
     boolean mailSent = credentialMailOutbox.enqueuePlatformAdminCredentials(email, name, username, initial, false);
@@ -5664,7 +5724,7 @@ public class OrganizationService {
 
   private void evictRagRuntimeById(long tenantId) {
     try {
-      evictRagRuntime(masterQuery.nativeScalar(MasterQueryText.Q_6073, String.class, tenantId));
+      evictRagRuntime(masterQuery.scalar(MasterJpaQueryText.Q_6073, String.class, tenantId));
     } catch (RuntimeException ignored) {
       // Tenant vừa bị xoá hoặc chưa có — không có đệm để xoá.
     }

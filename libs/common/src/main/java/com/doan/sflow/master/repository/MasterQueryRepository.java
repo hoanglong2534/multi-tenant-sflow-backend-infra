@@ -82,6 +82,14 @@ public class MasterQueryRepository {
         });
   }
 
+  /**
+   * Chạy khối đọc-sửa-ghi trong MỘT transaction master (khoá hàng bằng {@code find(...,
+   * PESSIMISTIC_WRITE)} khi cần ngữ nghĩa atomic của update-returning). Chỉ dành cho tầng repository.
+   */
+  public <T> T inWriteTransaction(java.util.function.Function<EntityManager, T> work) {
+    return write(() -> work.apply(entityManager));
+  }
+
   public void delete(Object entity) {
     write(
         () -> {

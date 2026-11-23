@@ -39,7 +39,8 @@ class HqlValidationTest {
     List<String> failures = new ArrayList<>();
     int total = 0;
     for (Field field : MasterJpaQueryText.class.getDeclaredFields()) {
-      if (field.getType() != String.class) continue;
+      // Chỉ validate truy vấn hoàn chỉnh (Q_*); fragment biểu thức sort/where không chạy độc lập.
+      if (field.getType() != String.class || !field.getName().startsWith("Q_")) continue;
       String hql = (String) field.get(null);
       total++;
       try {
@@ -65,6 +66,46 @@ class HqlValidationTest {
     System.out.println("HQL_TOTAL=" + total + " HQL_FAILED=" + failures.size());
     failures.forEach(f -> System.out.println("HQL_FAIL " + f));
     assertThat(failures).isEmpty();
+  }
+
+  /** Danh sách tenant phải chạy được với mọi biến thể sort và cả hai dạng bộ lọc (rỗng/có giá trị). */
+  @Test
+  void tenantListSortVaFilterChayDuoc() {
+    List<String> orders =
+        List.of(
+            MasterJpaQueryText.TENANT_ORDER_PRIORITY,
+            "t.code asc,t.id desc",
+            "t.displayName desc,t.id desc",
+            "t.status asc,t.id desc",
+            "t.createdAt desc,t.id desc",
+            MasterJpaQueryText.TENANT_SORT_EXPIRE_DATE + " asc,t.id desc",
+            MasterJpaQueryText.TENANT_SORT_PACKAGE_NAME + " desc,t.id desc");
+    for (String order : orders) {
+      String hql = MasterJpaQueryText.Q_26 + " order by " + order + " limit ?8 offset ?9";
+      master.rows(hql, null, false, List.of(), false, List.of(), false, LocalDate.now(), 10, 0);
+      master.rows(
+          hql, "%x%", true, List.of("ACTIVE"), true, List.of(1L), true, LocalDate.now(), 10, 0);
+    }
+    master.scalar(
+        MasterJpaQueryText.Q_802,
+        Long.class,
+        null,
+        false,
+        List.of(),
+        false,
+        List.of(),
+        false,
+        LocalDate.now());
+    master.scalar(
+        MasterJpaQueryText.Q_802,
+        Long.class,
+        "%x%",
+        true,
+        List.of("ACTIVE", "EXPIRED"),
+        true,
+        List.of(1L, 2L),
+        true,
+        LocalDate.now());
   }
 
   private static Object defaultValue(Class<?> type) {

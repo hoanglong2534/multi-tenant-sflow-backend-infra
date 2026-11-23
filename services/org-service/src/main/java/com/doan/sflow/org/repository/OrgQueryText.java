@@ -33,12 +33,6 @@ public final class OrgQueryText {
   public static final String Q_23 = " (?::text is null or p.package_code ilike ? or p.package_name ilike ?) order by";
   public static final String Q_24 = "select count(u) from User u where u.status<>'ANONYMIZED'";
   public static final String Q_25 = "select count(d) from Department d";
-  public static final String Q_26 = "select t.*,coalesce(active_subscription.package_id,t.package_id) as effective_package_id,";
-  public static final String Q_27 = "active_subscription.start_date,active_subscription.end_date from public.tenants t left join";
-  public static final String Q_28 = " public.service_packages p on p.id=t.package_id left join lateral (select";
-  public static final String Q_29 = " from public.tenant_subscriptions s join public.service_packages p0 on p0.id=s.package_id where";
-  public static final String Q_30 = " and (s.end_date is null or s.end_date>=current_date) order by s.start_date desc,s.id desc limit 1)";
-  public static final String Q_31 = " active_subscription on true where (?::text is null or t.code ilike ? or unaccent(lower(t.display_name)) ilike unaccent(lower(?)))";
   public static final String Q_32 = " order by ";
   public static final String Q_33 = "select count(u) from User u where u.status not in ('ANONYMIZED','INACTIVE')";
   public static final String Q_34 = "select version from \"";

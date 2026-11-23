@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS public.tenants (
   admin_full_name VARCHAR(100), admin_username VARCHAR(100), phone VARCHAR(20), address VARCHAR(500),
   db_host VARCHAR(255), db_port INTEGER, db_name VARCHAR(63), db_user VARCHAR(63),
   db_password_encrypted VARCHAR(4000), provisioning_error VARCHAR(4000), schema_version VARCHAR(20),
-  max_knowledge_chunks INTEGER, terminated_at TIMESTAMP WITH TIME ZONE,
+  terminated_at TIMESTAMP WITH TIME ZONE,
   created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

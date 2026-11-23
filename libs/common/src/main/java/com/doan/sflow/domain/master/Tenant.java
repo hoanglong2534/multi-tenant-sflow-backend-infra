@@ -95,9 +95,6 @@ public class Tenant {
   @Column(name = "schema_version")
   private String schemaVersion;
 
-  @Column(name = "max_knowledge_chunks")
-  private Integer maxKnowledgeChunks;
-
   @Column(name = "terminated_at")
   private OffsetDateTime terminatedAt;
 

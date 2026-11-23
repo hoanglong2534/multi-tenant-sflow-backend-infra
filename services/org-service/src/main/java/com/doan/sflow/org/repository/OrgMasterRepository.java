@@ -1,6 +1,8 @@
 package com.doan.sflow.org.repository;
 
+import com.doan.sflow.domain.master.TenantUsage;
 import com.doan.sflow.master.repository.MasterQueryRepository;
+import jakarta.persistence.LockModeType;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -22,6 +24,50 @@ public class OrgMasterRepository {
         "select max(s.endDate) from TenantSubscription s where s.tenantId=?1",
         LocalDate.class,
         tenantId);
+  }
+
+  /** Kết quả giữ chỗ một lượt gọi AI: granted + giá trị bộ đếm trả về cho caller. */
+  public record AiReservation(boolean granted, long used) {}
+
+  /**
+   * Giữ chỗ một lượt gọi AI trong tháng. Khoá hàng bi quan + tăng bộ đếm trong MỘT transaction
+   * master giữ ngữ nghĩa atomic của update-returning cũ kèm kiểm tra hạn mức (limit null = không
+   * giới hạn). Từ chối khi đã chạm hạn mức và trả bộ đếm hiện tại, như nhánh Q_331 cũ.
+   */
+  public AiReservation reserveAiCall(long tenantId, LocalDate monthStart, Integer limit) {
+    query.execute(MasterJpaQueryText.Q_327, tenantId, monthStart);
+    return query.inWriteTransaction(
+        em -> {
+          TenantUsage usage =
+              em.find(
+                  TenantUsage.class,
+                  new TenantUsage.Key(tenantId, monthStart),
+                  LockModeType.PESSIMISTIC_WRITE);
+          long current = usage.getAiCallCount();
+          if (limit != null && current >= limit) return new AiReservation(false, current);
+          usage.setAiCallCount(current + 1);
+          usage.setUpdatedAt(OffsetDateTime.now());
+          em.flush();
+          return new AiReservation(true, current + 1);
+        });
+  }
+
+  /** Nhả một lượt gọi AI (sàn 0), trả bộ đếm sau khi nhả; luôn cập nhật updated_at như SQL cũ. */
+  public long releaseAiCall(long tenantId, LocalDate monthStart) {
+    query.execute(MasterJpaQueryText.Q_342, tenantId, monthStart);
+    return query.inWriteTransaction(
+        em -> {
+          TenantUsage usage =
+              em.find(
+                  TenantUsage.class,
+                  new TenantUsage.Key(tenantId, monthStart),
+                  LockModeType.PESSIMISTIC_WRITE);
+          long next = Math.max(0L, usage.getAiCallCount() - 1);
+          usage.setAiCallCount(next);
+          usage.setUpdatedAt(OffsetDateTime.now());
+          em.flush();
+          return next;
+        });
   }
 
   public boolean tenantExists(long tenantId) {

@@ -52,6 +52,8 @@ public class FormQueryOperationsImpl implements FormQueryOperations {
     Query query = bind(entityManager.createQuery("select " + ROW_SELECT + ROW_FROM + where(filter)
         + " order by " + SORT_COLUMNS.get(filter.getSortKey()) + " " + filter.getSortDirection()),
         params(filter));
+    query.setFirstResult(filter.getPage() * filter.getSize());
+    query.setMaxResults(filter.getSize());
     return (List<Map<String, Object>>) query.getResultList();
   }
 

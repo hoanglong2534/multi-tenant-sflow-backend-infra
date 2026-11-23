@@ -226,7 +226,7 @@ public class FormService {
     String like = q == null ? null : "%" + q.trim() + "%";
     FormListFilter filter =
         new FormListFilter(
-            statuses, selectedCategories, formType, workflowId, like, parts[0], parts[1]);
+            statuses, selectedCategories, formType, workflowId, like, parts[0], parts[1], page, size);
 
     List<Map<String, Object>> data =
         formJpaSupport.findRows(filter).stream().map(this::normalizeFormRow).toList();

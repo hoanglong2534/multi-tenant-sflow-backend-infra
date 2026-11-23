@@ -13,6 +13,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import com.doan.sflow.master.repository.TenantPlanRepository;
+import com.doan.sflow.ticket.repository.CodeSequenceInitializer;
 import com.doan.sflow.ticket.repository.CodeSequenceRepository;
 import com.doan.sflow.ticket.repository.TicketJpaSupport;
 import tools.jackson.databind.ObjectMapper;
@@ -22,6 +23,7 @@ class TicketApplicationServiceFrontendStepsTest {
   void frontendStepsHandlesNullAssignmentMetadata() {
     TicketJpaSupport jpa = mock(TicketJpaSupport.class);
     CodeSequenceRepository codeSequences = mock(CodeSequenceRepository.class);
+    CodeSequenceInitializer codeSequenceInitializer = mock(CodeSequenceInitializer.class);
     TenantPlanRepository tenantPlans = mock(TenantPlanRepository.class);
     ObjectProvider<RagStorageClient> ragStorageClient = mock(ObjectProvider.class);
     when(ragStorageClient.getIfAvailable()).thenReturn(null);
@@ -38,7 +40,12 @@ class TicketApplicationServiceFrontendStepsTest {
 
     TicketApplicationService service =
         new TicketApplicationService(
-            jpa, codeSequences, tenantPlans, new ObjectMapper(), ragStorageClient);
+            jpa,
+            codeSequences,
+            codeSequenceInitializer,
+            tenantPlans,
+            new ObjectMapper(),
+            ragStorageClient);
 
     Map<String, Object> step = service.frontendSteps(1).getFirst();
 

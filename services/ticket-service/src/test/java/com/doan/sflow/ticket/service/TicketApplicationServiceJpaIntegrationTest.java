@@ -18,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 @SpringBootTest
 @Transactional
 @Sql(scripts = "/ticket-test-schema.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
+@Sql(statements = "delete from code_sequences", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 class TicketApplicationServiceJpaIntegrationTest {
 
   @Autowired private TicketApplicationService tickets;
@@ -161,5 +162,39 @@ class TicketApplicationServiceJpaIntegrationTest {
 
     // list/get dùng biểu thức state cũ: mọi trạng thái không ACTIVE đều là ENDED.
     assertThat(delegations.cancel(id, 7)).containsEntry("state", "ENDED");
+  }
+
+  @Test
+  void sinhMaTicketTangDanKhongTrung() {
+    long first = createDraft("Đơn số 1");
+    long second = createDraft("Đơn số 2");
+
+    String firstCode =
+        (String) tickets.submit(first, 7, Map.of("values", Map.of("title", "Đơn số 1"))).get("ticketCode");
+    String secondCode =
+        (String) tickets.submit(second, 7, Map.of("values", Map.of("title", "Đơn số 2"))).get("ticketCode");
+
+    assertThat(firstCode).matches("FORM_TEST-\\d{6}-\\d{4}");
+    assertThat(secondCode).matches("FORM_TEST-\\d{6}-\\d{4}");
+    assertThat(secondCode).isNotEqualTo(firstCode);
+  }
+
+  @Test
+  void queueVanNhanRoleIdDangChuoi() {
+    jdbc.update(
+        "update workflow_steps set assignment_type='ROLE', assignment_value='{\"roleId\":\"1\"}',"
+            + " assignment_strategy='QUEUE' where id=100");
+    long id = createDraft("Đơn hàng đợi");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn hàng đợi")));
+
+    assertThat(tickets.queue(8, 0, 10, null).getData())
+        .extracting(row -> ((Number) row.get("id")).longValue())
+        .contains(id);
+  }
+
+  private long createDraft(String title) {
+    Map<String, Object> created =
+        tickets.create(7, Map.of("formId", 10, "values", Map.of("title", title)));
+    return ((Number) created.get("id")).longValue();
   }
 }

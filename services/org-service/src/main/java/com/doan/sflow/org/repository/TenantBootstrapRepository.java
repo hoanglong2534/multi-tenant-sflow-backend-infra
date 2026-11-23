@@ -138,10 +138,25 @@ public class TenantBootstrapRepository {
           user.setStatus("ACTIVE");
           user.setUpdatedAt(OffsetDateTime.now());
           if (existing.isEmpty()) em.persist(user);
-          em.persist(
-              UserRole.builder()
-                  .id(new UserRole.UserRoleId(user.getId(), roleId))
-                  .build());
+          Long linked =
+              em.createQuery(
+                      "select ur.id.userId from UserRole ur where ur.id.userId=?1 and ur.id.roleId=?2",
+                      Long.class)
+                  .setParameter(1, user.getId())
+                  .setParameter(2, roleId)
+                  .setMaxResults(1)
+                  .getResultStream()
+                  .findFirst()
+                  .orElse(null);
+          if (linked == null) {
+            // @MapsId cần association, không chỉ embedded id; giữ idempotent như câu insert ... on conflict do nothing cũ.
+            em.persist(
+                UserRole.builder()
+                    .id(new UserRole.UserRoleId(user.getId(), roleId))
+                    .user(user)
+                    .role(em.getReference(Role.class, roleId))
+                    .build());
+          }
           return user.getId();
         });
   }

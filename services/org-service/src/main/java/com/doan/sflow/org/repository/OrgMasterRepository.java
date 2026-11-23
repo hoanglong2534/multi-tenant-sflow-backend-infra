@@ -24,6 +24,10 @@ public class OrgMasterRepository {
         tenantId);
   }
 
+  public boolean tenantExists(long tenantId) {
+    return query.scalar("select t.id from Tenant t where t.id=?1", Long.class, tenantId) != null;
+  }
+
   /** Thông số kết nối CSDL riêng của tenant dùng bởi bộ định tuyến datasource. */
   public Map<String, Object> datasource(String code) {
     return query.nativeRow(

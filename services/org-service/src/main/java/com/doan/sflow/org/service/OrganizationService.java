@@ -577,7 +577,7 @@ public class OrganizationService {
     if ("CONVERTED".equals(status)) {
       try { tenantId = Long.valueOf(Objects.toString(request.get("tenantId"), "")); }
       catch (NumberFormatException ex) { throw error("MSG-58", "Cần chọn doanh nghiệp đã tạo", HttpStatus.BAD_REQUEST); }
-      if (!Boolean.TRUE.equals(masterQuery.nativeScalar(MasterQueryText.Q_598, Boolean.class, tenantId))) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
+      if (!orgMaster.tenantExists(tenantId)) throw error("MSG-32", "Không tìm thấy doanh nghiệp", HttpStatus.NOT_FOUND);
     }
     masterQuery.nativeUpdate(MasterQueryText.Q_598, status, note.isBlank() ? null : note, tenantId, id);
     return contactRequest(id);

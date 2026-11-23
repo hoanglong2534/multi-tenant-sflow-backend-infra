@@ -9,6 +9,7 @@ import com.doan.sflow.response.PageMeta;
 import com.doan.sflow.response.PageResult;
 import com.doan.sflow.master.dto.TenantPlan;
 import com.doan.sflow.master.repository.TenantPlanRepository;
+import com.doan.sflow.ticket.repository.CodeSequenceInitializer;
 import com.doan.sflow.ticket.repository.CodeSequenceRepository;
 import com.doan.sflow.ticket.repository.TicketJpaSupport;
 import java.io.IOException;
@@ -36,6 +37,7 @@ public class TicketApplicationService {
 
   private final TicketJpaSupport jpa;
   private final CodeSequenceRepository codeSequences;
+  private final CodeSequenceInitializer codeSequenceInitializer;
   private final TenantPlanRepository tenantPlans;
 
   private final ObjectMapper mapper;
@@ -44,11 +46,13 @@ public class TicketApplicationService {
   public TicketApplicationService(
       TicketJpaSupport jpa,
       CodeSequenceRepository codeSequences,
+      CodeSequenceInitializer codeSequenceInitializer,
       TenantPlanRepository tenantPlans,
       ObjectMapper mapper,
       org.springframework.beans.factory.ObjectProvider<RagStorageClient> ragStorageClient) {
     this.jpa = jpa;
     this.codeSequences = codeSequences;
+    this.codeSequenceInitializer = codeSequenceInitializer;
     this.tenantPlans = tenantPlans;
     this.mapper = mapper;
     this.ragStorageClient = ragStorageClient.getIfAvailable();
@@ -213,34 +217,25 @@ public class TicketApplicationService {
     String code = formCode.trim();
     String month = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMM"));
     String key = code + "-" + month;
-    // Repository khoá hàng tương đương FOR UPDATE; nếu chưa có bản ghi thì tạo mới,
-    // va chạm unique key sẽ được xử lý bằng cách đọc lại chính hàng đó.
-    CodeSequence sequence = codeSequences.findForUpdate(key).orElse(null);
-    if (sequence == null) {
-      OffsetDateTime now = OffsetDateTime.now();
-      try {
-        codeSequences.saveAndFlush(
-            CodeSequence.builder()
-                .seqKey(key)
-                .lastNumber(0)
-                .createdAt(now)
-                .updatedAt(now)
-                .build());
-      } catch (org.springframework.dao.DataIntegrityViolationException ignored) {
-        // Request khác đã tạo hàng này trước đó.
-      }
-      sequence =
-          codeSequences
-              .findForUpdate(key)
-              .orElseThrow(() -> error("MSG-58", "Không khoá được số thứ tự", HttpStatus.CONFLICT));
+    // Tạo hàng trong transaction riêng: va chạm unique chỉ rollback transaction đó,
+    // không đánh dấu rollback-only cho transaction đang gửi đơn.
+    try {
+      codeSequenceInitializer.ensure(key);
+    } catch (org.springframework.dao.DataIntegrityViolationException ignored) {
+      // Request khác đã tạo cùng key trước đó.
     }
-    int next = (sequence.getLastNumber() == null ? 0 : sequence.getLastNumber()) + 1;
-    if (next > 9999)
-      throw error("MSG-116", "Mẫu đơn đã dùng hết 9.999 số thứ tự trong tháng", HttpStatus.UNPROCESSABLE_ENTITY);
-    sequence.setLastNumber(next);
-    sequence.setUpdatedAt(OffsetDateTime.now());
-    codeSequences.saveAndFlush(sequence);
-    return code + "-" + month + "-" + String.format("%04d", next);
+    // JPQL update có điều kiện số cũ: atomic và không cần FOR UPDATE thuần SQL.
+    for (int attempt = 0; attempt < 5; attempt++) {
+      Integer current = codeSequences.lastNumber(key);
+      if (current == null)
+        throw error("MSG-58", "Không khoá được số thứ tự", HttpStatus.CONFLICT);
+      int next = current + 1;
+      if (next > 9999)
+        throw error("MSG-116", "Mẫu đơn đã dùng hết 9.999 số thứ tự trong tháng", HttpStatus.UNPROCESSABLE_ENTITY);
+      if (codeSequences.advance(key, current, next, OffsetDateTime.now()) == 1)
+        return code + "-" + month + "-" + String.format("%04d", next);
+    }
+    throw error("MSG-58", "Không khoá được số thứ tự", HttpStatus.CONFLICT);
   }
 
   private void logEvent(long ticketId, Long stepId, String stepCode, String action, Long actor,
@@ -569,7 +564,13 @@ public class TicketApplicationService {
     } catch (Exception ignored) {
     }
     if (decoded instanceof Map<?, ?> m) decoded = m.get("roleId");
-    return decoded instanceof Number n ? n.longValue() : null;
+    if (decoded instanceof Number n) return n.longValue();
+    // Khớp cast ::bigint của SQL cũ: chấp nhận cả {"roleId":"5"} và assignment_value scalar "5".
+    if (decoded instanceof String s) {
+      try { return Long.valueOf(s.trim()); }
+      catch (NumberFormatException ignored) { return null; }
+    }
+    return null;
   }
 
   @Transactional

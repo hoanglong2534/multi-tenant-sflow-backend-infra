@@ -75,6 +75,28 @@ class FormServiceJpaIntegrationTest {
   }
 
   @Test
+  void listPhanTrangKhongTraToanBoBang() {
+    jdbc.update(
+        "insert into form_templates(id,form_code,category_id,name,status,current_version,version,"
+            + "form_type,created_by,workflow_id,created_at,updated_at) values"
+            + "(101,'FORM_TEST_2',1,'Mẫu thử 2','DRAFT',1,1,'APPROVAL',7,1,"
+            + "current_timestamp,current_timestamp),"
+            + "(102,'FORM_TEST_3',1,'Mẫu thử 3','DRAFT',1,1,'APPROVAL',7,1,"
+            + "current_timestamp,current_timestamp)");
+
+    PageResult<Map<String, Object>> first = service.list(0, 2, null, null, null, null, null, "id,asc");
+    PageResult<Map<String, Object>> second = service.list(1, 2, null, null, null, null, null, "id,asc");
+
+    assertThat(first.getData()).hasSize(2);
+    assertThat(second.getData()).hasSize(1);
+    assertThat(first.getMeta().getTotalElements()).isEqualTo(3);
+    assertThat(second.getMeta().getTotalPages()).isEqualTo(2);
+    assertThat(first.getData())
+        .extracting(row -> ((Number) row.get("id")).longValue())
+        .doesNotContain(((Number) second.getData().getFirst().get("id")).longValue());
+  }
+
+  @Test
   void createReplaceFieldsVaPublishCheckChayDuoc() {
     Map<String, Object> created =
         service.create(Map.of("formName", "Mẫu mới", "formCode", "FORM_NEW"), 7L);

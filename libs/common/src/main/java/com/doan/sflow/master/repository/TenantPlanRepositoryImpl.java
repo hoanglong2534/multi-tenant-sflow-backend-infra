@@ -35,7 +35,8 @@ public class TenantPlanRepositoryImpl implements TenantPlanRepository {
     Tenant tenant = tenants.findByCode(tenantCode).orElse(null);
     if (tenant == null) return TenantPlan.builder().build();
     ServicePackage current = currentPackage(tenant);
-    if (current == null) return TenantPlan.builder().build();
+    // left join cũ trả features_json NULL khi tenant chưa có gói -> coalesce(tickets, true).
+    if (current == null) return TenantPlan.builder().ticketsEnabled(true).build();
     return TenantPlan.builder()
         .packageName(current.getPackageName())
         .maxUsers(current.getMaxUsers())

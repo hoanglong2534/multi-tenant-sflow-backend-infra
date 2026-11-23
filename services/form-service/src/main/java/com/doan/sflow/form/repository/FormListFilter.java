@@ -14,6 +14,8 @@ public class FormListFilter {
   private final String like;
   private final String sortKey;
   private final String sortDirection;
+  private final int page;
+  private final int size;
 
   public FormListFilter(
       Set<String> statuses,
@@ -22,7 +24,9 @@ public class FormListFilter {
       Long workflowId,
       String like,
       String sortKey,
-      String sortDirection) {
+      String sortDirection,
+      int page,
+      int size) {
     this.statuses = statuses;
     this.selectedCategories = selectedCategories;
     this.formType = formType;
@@ -30,5 +34,7 @@ public class FormListFilter {
     this.like = like;
     this.sortKey = sortKey;
     this.sortDirection = sortDirection;
+    this.page = page;
+    this.size = size;
   }
 }

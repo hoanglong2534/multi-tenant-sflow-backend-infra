@@ -3,7 +3,6 @@ package com.doan.sflow.org.service;
 import com.doan.sflow.domain.entity.Department;
 import com.doan.sflow.domain.entity.OrgLevel;
 import com.doan.sflow.domain.entity.Position;
-import com.doan.sflow.domain.entity.PositionRole;
 import com.doan.sflow.domain.entity.Role;
 import com.doan.sflow.domain.entity.RolePermission;
 import com.doan.sflow.domain.entity.TenantAuditLog;
@@ -676,13 +675,13 @@ public class OrganizationService {
             activeFilter != null,
             activeFilter == null ? Boolean.FALSE : activeFilter,
             q != null,
-            q == null ? "" : q,
             like == null ? "" : like,
             like == null ? "" : like,
             size,
             page * size);
     Long total =
-        masterQuery.scalar(MasterJpaQueryText.Q_702, Long.class, activeFilter, activeFilter, q, like, like);
+        masterQuery.scalar(MasterJpaQueryText.Q_702, Long.class, activeFilter, activeFilter, q,
+            like == null ? "" : like, like == null ? "" : like);
     rows.replaceAll(this::packageApiItem);
     return PageResult.of(
         rows,
@@ -915,10 +914,9 @@ public class OrganizationService {
       String previous = TenantContext.current();
       try {
         TenantContext.set(code);
-        Boolean exists = masterQuery.nativeScalar(MasterQueryText.Q_949, Boolean.class);
-        if (!Boolean.TRUE.equals(exists)) return null;
-        List<String> versions = masterQuery.nativeScalars(MasterQueryText.Q_945, String.class);
-        return versions.isEmpty() ? null : versions.getFirst();
+        // Metadata Flyway phải đọc qua EM định tuyến: masterQuery bị gắn vào DB master.
+        if (!infrastructure.flywayTableExists("public")) return null;
+        return infrastructure.latestFlywayVersion("public");
       } catch (Exception ex) {
         log.warn("Could not read tenant schema version for {}: {}", code, ex.getMessage());
         return null;
@@ -986,8 +984,7 @@ public class OrganizationService {
 
   /** Whether the table exists in the database the current TenantContext routes to. */
   private boolean tenantTableExists(String table) {
-    return Boolean.TRUE.equals(
-        masterQuery.nativeScalar(MasterQueryText.Q_1024, Boolean.class, table));
+    return infrastructure.tableExists(table);
   }
 
   private boolean tenantSchemaExists(String tenantCode) {
@@ -1109,7 +1106,7 @@ public class OrganizationService {
       String previous = TenantContext.current();
       try {
         TenantContext.set(code);
-        String currentDb = masterQuery.nativeScalar(MasterQueryText.Q_1155, String.class);
+        String currentDb = infrastructure.currentDatabase();
         return Map.of(
             "tenantId", id,
             "tenantCode", code,
@@ -1690,10 +1687,9 @@ public class OrganizationService {
     String previous = TenantContext.current();
     try {
       if (databasePerTenant) TenantContext.set(code);
-      for (String table :
-          masterQuery.nativeScalars(MasterQueryText.Q_1731, String.class, schema))
-        snapshot.put(table, masterQuery.nativeRows(
-            OrgQueryText.Q_66 + quoteIdentifier(schema) + "." + quoteIdentifier(table)));
+      // Backup phải đọc CSDL tenant (EM định tuyến); masterQuery thấy bảng của DB master.
+      for (String table : infrastructure.baseTables(schema, true))
+        snapshot.put(table, infrastructure.tableRows(schema, table));
     } finally {
       restoreTenantContext(previous);
     }
@@ -1863,8 +1859,7 @@ public class OrganizationService {
         if (databasePerTenant) TenantContext.set(code);
         requiresNew.executeWithoutResult(
             status -> {
-              List<String> tables =
-                  masterQuery.nativeScalars(MasterQueryText.Q_1908, String.class, schema);
+              List<String> tables = infrastructure.baseTables(schema, false);
               Set<String> existingTables = new HashSet<>(tables);
               for (Object table : data.keySet())
                 if (!existingTables.contains(table))
@@ -1880,19 +1875,11 @@ public class OrganizationService {
                       if (raw instanceof Map<?, ?> row) {
                         List<String> columns =
                             row.keySet().stream().map(Object::toString).toList();
-                        String sql =
-                            OrgQueryText.Q_67
-                                + quoteIdentifier(schema)
-                                + "."
-                                + quoteIdentifier(entry.getKey().toString())
-                                + " ("
-                                + columns.stream()
-                                    .map(OrganizationService::quoteIdentifier)
-                                    .collect(java.util.stream.Collectors.joining(","))
-                                + ") values ("
-                                + String.join(",", Collections.nCopies(columns.size(), "?"))
-                                + ")";
-                        masterQuery.nativeUpdate(sql, columns.stream().map(row::get).toArray());
+                        infrastructure.insertRow(
+                            schema,
+                            entry.getKey().toString(),
+                            columns,
+                            columns.stream().map(row::get).toArray());
                       }
             });
       } finally {
@@ -1901,6 +1888,7 @@ public class OrganizationService {
     } catch (BusinessException ex) {
       throw ex;
     } catch (Exception ex) {
+      log.error("Không thể phục hồi vùng dữ liệu tenantId={}", tenantId, ex);
       throw error("MSG-51", "Không thể phục hồi vùng dữ liệu", HttpStatus.SERVICE_UNAVAILABLE);
     }
   }
@@ -3162,10 +3150,6 @@ public class OrganizationService {
             ((Number) limits.get("ram_limit_mb")).intValue(),
             ((Number) limits.get("storage_limit_gb")).intValue());
     masterQuery.execute(MasterJpaQueryText.Q_3308, connection.getHost(), connection.getPort(), connection.getDatabase(), connection.getUsername(), cipher.encrypt(connection.getPassword()), code);
-  }
-
-  private static String quoteIdentifier(String identifier) {
-    return "\"" + identifier.replace("\"", "\"\"") + "\"";
   }
 
   private void restoreTenantContext(String previous) {
@@ -4783,13 +4767,9 @@ public class OrganizationService {
       Long roleId = number(value);
       if (roleId == null) throw error("MSG-58", "defaultRoleIds phải chứa id số", HttpStatus.BAD_REQUEST);
       role(roleId);
-      // `insert ... on conflict do nothing` thay bằng exists + persist(entity) trên mọi DB.
-      if (tenantQuery.exists(OrgQueryText.Q_151, positionId, roleId)) continue;
-      PositionRole link = new PositionRole();
-      link.setId(new PositionRole.PositionRoleId(positionId, roleId));
-      link.setPosition(positionRepository.getReferenceById(positionId));
-      link.setRole(roleRepository.getReferenceById(roleId));
-      tenantQuery.save(link);
+      // Giữ đúng ngữ nghĩa `on conflict do nothing` của prod: check-then-insert có thể trùng khi
+      // hai request cấp cùng một vai trò cho chức danh trong cùng lúc.
+      tenantQuery.nativeUpdate(OrgQueryText.Q_150, positionId, roleId);
     }
     // Vai trò mặc định của chức danh đổi → quyền kế thừa của mọi người giữ chức danh đổi.
     for (Long holder : tenantQuery.scalars(OrgQueryText.Q_152, Long.class, positionId))
@@ -5539,12 +5519,7 @@ public class OrganizationService {
 
   /** Tương đương `insert ... on conflict do nothing` của bảng `user_roles`. */
   private void grantRoleIfAbsent(long userId, long roleId) {
-    if (tenantQuery.exists(OrgQueryText.Q_197, userId, roleId)) return;
-    UserRole link = new UserRole();
-    link.setId(new UserRole.UserRoleId(userId, roleId));
-    link.setUser(userRepository.getReferenceById(userId));
-    link.setRole(roleRepository.getReferenceById(roleId));
-    tenantQuery.save(link);
+    tenantQuery.nativeUpdate(OrgQueryText.Q_196, userId, roleId);
   }
 
   private void replacePermissions(long roleId, Object raw) {

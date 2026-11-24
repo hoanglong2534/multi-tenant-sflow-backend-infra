@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.doan.sflow.exception.BusinessException;
+import com.doan.sflow.org.repository.OrgInfrastructureRepository;
 import com.doan.sflow.response.PageResult;
 import com.doan.sflow.tenancy.TenantContext;
 import jakarta.persistence.EntityManager;
@@ -52,6 +53,7 @@ class OrganizationServiceJpaIntegrationTest {
           "KNOWLEDGE_QUERY");
 
   @Autowired private OrganizationService service;
+  @Autowired private OrgInfrastructureRepository infrastructure;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private EntityManager entityManager;
 
@@ -135,6 +137,22 @@ class OrganizationServiceJpaIntegrationTest {
             .expiresAt(Instant.now().plusSeconds(120))
             .build();
     return new JwtAuthenticationToken(jwt);
+  }
+
+  @Test
+  void insertRowChuyenTimestampIsoTuSnapshot() {
+    infrastructure.insertRow(
+        "public",
+        "tenant_settings",
+        List.of("id", "llm_api_key_encrypted", "updated_at"),
+        new Object[] {2L, "key-2", "2026-11-24T07:35:57.461343Z"});
+
+    assertThat(
+            jdbc.queryForObject(
+                "select llm_api_key_encrypted from tenant_settings where id=2", String.class))
+        .isEqualTo("key-2");
+    assertThat(jdbc.queryForObject("select updated_at from tenant_settings where id=2", Object.class))
+        .isNotNull();
   }
 
   @Test
@@ -291,5 +309,49 @@ class OrganizationServiceJpaIntegrationTest {
     service.deleteInternalLlmKey("acme");
     assertThat(service.internalLlmKey("acme")).containsEntry("encryptedKey", null);
     assertThat(TenantContext.current()).isNull();
+  }
+
+  @Test
+  void metadataTenantChayQuaEntityManagerDinhTuyen() {
+    assertThat(infrastructure.tableExists("users")).isTrue();
+    assertThat(infrastructure.tableExists("khong_ton_tai")).isFalse();
+    assertThat(infrastructure.flywayTableExists("public")).isFalse();
+    assertThat(infrastructure.baseTables("public", true))
+        .anySatisfy(table -> assertThat(table).isEqualToIgnoringCase("users"));
+    assertThat(infrastructure.tableRows("public", "departments"))
+        .anySatisfy(
+            row ->
+                assertThat(row.entrySet())
+                    .anySatisfy(
+                        cell -> assertThat(cell.getKey()).isEqualToIgnoringCase("id")));
+  }
+
+  @Test
+  void xoaDonViChucDanhVaiTroKhongGoyDuLieuCuaNguoiDangBiKhoa() {
+    jdbc.update(
+        "insert into departments(id,name,parent_id,manager_user_id,code,level,level_id,sort_order,created_at)"
+            + " values(103,'Phòng tạm khoá',100,null,'LOCKED-TEAM',2,101,0,current_timestamp)");
+    jdbc.update(
+        "insert into positions(id,name,rank_level,position_code,department_id,created_at)"
+            + " values(102,'Chức danh tạm khoá',1,'POS_LOCKED',103,current_timestamp)");
+    jdbc.update(
+        "insert into roles(id,name,description,is_system,role_code,created_at)"
+            + " values(102,'Vai trò tạm khoá',null,false,'LOCKED_STAFF',current_timestamp)");
+    seedUser(104, "locked-only", "Nhân viên khoá", 103L, 102L, "LOCKED");
+    jdbc.update("insert into user_roles(user_id,role_id) values(104,102)");
+    jdbc.update("insert into position_roles(position_id,role_id) values(102,102)");
+
+    assertThatThrownBy(() -> service.deleteDepartment(103L))
+        .isInstanceOf(BusinessException.class)
+        .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo("MSG-77"));
+    assertThatThrownBy(() -> service.deletePosition(102L))
+        .isInstanceOf(BusinessException.class)
+        .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo("MSG-34"));
+    assertThatThrownBy(() -> service.deleteRole(102L))
+        .isInstanceOf(BusinessException.class)
+        .satisfies(ex -> assertThat(((BusinessException) ex).getCode()).isEqualTo("MSG-34"));
+
+    Map<String, Object> user = service.user(104L);
+    assertThat(user).containsEntry("departmentId", 103L).containsEntry("positionId", 102L);
   }
 }

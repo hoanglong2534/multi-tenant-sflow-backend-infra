@@ -15,7 +15,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Lazy;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.slf4j.Logger;
@@ -87,16 +86,25 @@ public class TenantDataSourceConfiguration {
       @Qualifier("tenantPool") DataSource tenantPool,
       @Value("${sflow.tenancy.schema-prefix:tenant_}") String schemaPrefix,
       @Value("${sflow.tenancy.database-per-tenant:false}") boolean databasePerTenant,
-      @Lazy ObjectProvider<TenantDatasourceProvider> datasourceProvider) {
-    TenantDatasourceProvider provider = databasePerTenant ? datasourceProvider.getIfAvailable() : null;
-    if (provider != null) {
-      log.info("Tenant routing: database-per-tenant={} (each tenant connects to its own PostgreSQL database)",
-          databasePerTenant);
-      return new TenantDatabaseDataSource(tenantPool, provider);
-    }
+      ObjectProvider<TenantDatasourceProvider> datasourceProvider) {
     if (databasePerTenant) {
-      throw new IllegalStateException(
-          "sflow.tenancy.database-per-tenant=true requires a TenantDatasourceProvider");
+      // Provider phải được resolve LAZY. Provider của org-service đọc master qua masterEntityManager;
+      // masterEntityManagerFactory lại phụ thuộc dataSourceScriptDatabaseInitializer của chính
+      // dataSource này (Spring Boot EntityManagerFactoryDependsOnPostProcessor). Resolve ngay ở đây
+      // sẽ tạo vòng lặp bean và service không khởi động được trên production
+      // (SFLOW_DATABASE_PER_TENANT=true).
+      TenantDatasourceProvider lazyProvider =
+          tenantCode -> {
+            TenantDatasourceProvider actual = datasourceProvider.getIfAvailable();
+            if (actual == null)
+              throw new IllegalStateException(
+                  "sflow.tenancy.database-per-tenant=true requires a TenantDatasourceProvider");
+            return actual.datasource(tenantCode);
+          };
+      log.info(
+          "Tenant routing: database-per-tenant=true (each tenant connects to its own PostgreSQL"
+              + " database)");
+      return new TenantDatabaseDataSource(tenantPool, lazyProvider);
     }
     log.info("Tenant routing: schema-per-tenant with prefix '{}'", schemaPrefix);
     return new TenantSchemaDataSource(tenantPool, schemaPrefix);

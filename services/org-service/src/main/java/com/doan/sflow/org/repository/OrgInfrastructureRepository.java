@@ -2,12 +2,22 @@ package com.doan.sflow.org.repository;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.Query;
+import jakarta.persistence.Tuple;
 import java.net.URI;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -107,6 +117,167 @@ public class OrgInfrastructureRepository {
   public String currentDatabase() {
     return String.valueOf(
         entityManager.createNativeQuery("select current_database()").getSingleResult());
+  }
+
+  /**
+   * Kiểm tra bảng trong CSDL tenant hiện tại. Phải đi qua EntityManager định tuyến: dùng master EM
+   * sẽ thấy `public` của DB master và luôn trả `false` cho mọi bảng tenant.
+   */
+  public boolean tableExists(String table) {
+    Object exists =
+        entityManager
+            .createNativeQuery(OrgQueryText.Q_TENANT_TABLE_EXISTS)
+            .setParameter(1, table)
+            .getSingleResult();
+    return Boolean.TRUE.equals(exists);
+  }
+
+  /** Flyway history của CSDL tenant hiện tại (chỉ dùng cho chế độ database-per-tenant). */
+  public boolean flywayTableExists(String schema) {
+    Object exists =
+        entityManager
+            .createNativeQuery(OrgQueryText.Q_TENANT_FLYWAY_TABLE_EXISTS)
+            .setParameter(1, effectiveSchema(schema))
+            .getSingleResult();
+    return Boolean.TRUE.equals(exists);
+  }
+
+  /** Phiên bản Flyway mới nhất thành công của CSDL tenant hiện tại. */
+  public String latestFlywayVersion(String schema) {
+    String safeSchema = effectiveSchema(schema).replace("\"", "\"\"");
+    Object version =
+        entityManager
+            .createNativeQuery(
+                OrgQueryText.Q_TENANT_FLYWAY_LATEST_PREFIX
+                    + safeSchema
+                    + OrgQueryText.Q_TENANT_FLYWAY_LATEST_SUFFIX)
+            .getSingleResult();
+    return version == null ? null : String.valueOf(version);
+  }
+
+  /** Danh sách bảng của tenant phục vụ backup/restore, trên đúng CSDL tenant. */
+  public List<String> baseTables(String schema, boolean ordered) {
+    String sql =
+        ordered
+            ? OrgQueryText.Q_TENANT_BASE_TABLES_ORDERED
+            : OrgQueryText.Q_TENANT_BASE_TABLES;
+    @SuppressWarnings("unchecked")
+    List<String> tables =
+        entityManager
+            .createNativeQuery(sql)
+            .setParameter(1, effectiveSchema(schema))
+            .getResultList();
+    return tables;
+  }
+
+  /** Toàn bộ dòng của một bảng tenant, dạng map giữ nguyên tên cột. */
+  public List<Map<String, Object>> tableRows(String schema, String table) {
+    Query query =
+        entityManager.createNativeQuery(
+            OrgQueryText.Q_66
+                + quoteIdentifier(effectiveSchema(schema))
+                + "."
+                + quoteIdentifier(resolveTableName(schema, table)),
+            Tuple.class);
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (Object item : query.getResultList()) {
+      Tuple tuple = (Tuple) item;
+      Map<String, Object> row = new LinkedHashMap<>();
+      for (var element : tuple.getElements()) row.put(element.getAlias(), tuple.get(element));
+      rows.add(row);
+    }
+    return rows;
+  }
+
+  /**
+   * Chèn một dòng vào CSDL tenant hiện tại (dùng khi phục hồi bản sao). Snapshot JSON biểu diễn
+   * mọi giá trị dạng chuỗi; PostgreSQL không tự cast varchar sang timestamptz/date/numeric nên phải
+   * bind theo kiểu cột thật từ JDBC metadata. Dùng chung kết n/transaction của EntityManager định
+   * tuyến (không mở kết nối riêng).
+   */
+  public void insertRow(String schema, String table, List<String> columns, Object[] values) {
+    String actualTable = resolveTableName(schema, table);
+    String qualified = quoteIdentifier(effectiveSchema(schema)) + "." + quoteIdentifier(actualTable);
+    Map<String, Integer> columnTypes = columnTypes(effectiveSchema(schema), actualTable);
+    // H2 trả tên cột hoa, PostgreSQL trả thường; map theo metadata để identifier được quote đúng.
+    List<String> actualColumns =
+        columns.stream()
+            .map(
+                requested ->
+                    columnTypes.keySet().stream()
+                        .filter(actual -> actual.equalsIgnoreCase(requested))
+                        .findFirst()
+                        .orElse(requested))
+            .toList();
+    String sql =
+        OrgQueryText.Q_67
+            + qualified
+            + " ("
+            + String.join(",", actualColumns.stream().map(OrgInfrastructureRepository::quoteIdentifier).toList())
+            + ") values ("
+            + String.join(",", java.util.Collections.nCopies(values.length, "?"))
+            + ")";
+    session()
+        .doWork(
+            connection -> {
+              try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                for (int i = 0; i < values.length; i++) {
+                  int sqlType = columnTypes.getOrDefault(actualColumns.get(i), Types.OTHER);
+                  Object value = convertSnapshotValue(values[i], sqlType);
+                  // PG JDBC báo timestamptz là Types.TIMESTAMP; snapshot có 'Z' phải bind với
+                  // TIMESTAMP_WITH_TIMEZONE để giữ nguyên instant, không bị shift theo timezone.
+                  int bindType =
+                      value instanceof OffsetDateTime ? Types.TIMESTAMP_WITH_TIMEZONE : sqlType;
+                  if (value == null) statement.setNull(i + 1, bindType);
+                  else statement.setObject(i + 1, value, bindType);
+                }
+                statement.executeUpdate();
+              }
+            });
+  }
+
+  private Map<String, Integer> columnTypes(String schema, String table) {
+    Map<String, Integer> types = new HashMap<>();
+    session()
+        .doReturningWork(
+            connection -> {
+              try (ResultSet columns =
+                  connection.getMetaData().getColumns(null, schema, table, null)) {
+                while (columns.next())
+                  types.put(columns.getString("COLUMN_NAME"), columns.getInt("DATA_TYPE"));
+              }
+              return null;
+            });
+    return types;
+  }
+
+  /** Chuyển chuỗi trong snapshot về kiểu Java tương ứng với kiểu SQL của cột đích. */
+  private static Object convertSnapshotValue(Object value, int sqlType) {
+    if (!(value instanceof String text) || text.isEmpty()) return value;
+    try {
+      return switch (sqlType) {
+        case Types.TIMESTAMP_WITH_TIMEZONE, Types.TIMESTAMP -> parseTimestamp(text);
+        case Types.DATE -> LocalDate.parse(text);
+        case Types.TIME_WITH_TIMEZONE, Types.TIME -> LocalTime.parse(text);
+        case Types.BOOLEAN, Types.BIT -> Boolean.valueOf(text);
+        case Types.BIGINT -> Long.valueOf(text);
+        case Types.INTEGER -> Integer.valueOf(text);
+        case Types.SMALLINT, Types.TINYINT -> Short.valueOf(text);
+        case Types.NUMERIC, Types.DECIMAL -> new java.math.BigDecimal(text);
+        case Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY -> Base64.getDecoder().decode(text);
+        default -> value;
+      };
+    } catch (RuntimeException ex) {
+      throw new IllegalArgumentException(
+          "Không chuyển được giá trị snapshot sang kiểu SQL " + sqlType, ex);
+    }
+  }
+
+  private static Object parseTimestamp(String text) {
+    String normalized = text.replace(' ', 'T');
+    if (normalized.endsWith("Z") || normalized.matches(".*[+-]\\d{2}(:\\d{2})?$"))
+      return OffsetDateTime.parse(normalized);
+    return LocalDateTime.parse(normalized);
   }
 
   public boolean schemaExists(String schema) {
@@ -247,6 +418,32 @@ public class OrgInfrastructureRepository {
         return result.next();
       }
     }
+  }
+
+  /**
+   * `database-per-tenant` dùng schema `public`; trên PostgreSQL đó cũng là current_schema(). H2
+   * (test) đặt tên schema theo tên CSDL nên cần lấy schema hiện tại để metadata/backup chạy được.
+   */
+  private String effectiveSchema(String schema) {
+    if (!"public".equals(schema)) return schema;
+    Object current = entityManager.createNativeQuery("select current_schema()").getSingleResult();
+    String name = current == null ? null : String.valueOf(current);
+    // Trả đúng tên do driver trả về (PostgreSQL: "public", H2: "PUBLIC") để khớp information_schema.
+    return name == null || name.isBlank() ? schema : name;
+  }
+
+  /** Tên bảng thật trong catalog (PostgreSQL thường viết thường, H2 viết hoa). */
+  private String resolveTableName(String schema, String table) {
+    @SuppressWarnings("unchecked")
+    List<String> names =
+        entityManager
+            .createNativeQuery(
+                "select table_name from information_schema.tables"
+                    + " where table_schema=?1 and lower(table_name)=lower(?2)")
+            .setParameter(1, effectiveSchema(schema))
+            .setParameter(2, table)
+            .getResultList();
+    return names.isEmpty() ? table : names.getFirst();
   }
 
   private static String quoteIdentifier(String identifier) {

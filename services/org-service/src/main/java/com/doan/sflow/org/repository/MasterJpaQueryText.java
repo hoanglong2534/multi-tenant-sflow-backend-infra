@@ -20,7 +20,7 @@ public final class MasterJpaQueryText {
 
   public static final String Q_297 =
       "select t.id as id,t.code as tenantCode,t.displayName as tenantName,"
-          + " t.status,coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) as effectiveDate,"
+          + " t.status as status,coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) as effectiveDate,"
           + " coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) as expireDate,t.dbHost as host,t.dbPort as port,"
           + " t.dbName as dbName,t.dbUser as dbUser,t.dbPasswordEncrypted as dbPasswordEncrypted,"
           + " p.packageCode as packageCode,p.packageName as packageName,"
@@ -88,7 +88,7 @@ public final class MasterJpaQueryText {
 
   public static final String Q_655 = "select exists(select 1 from SystemAdmin a where a.id=?1 and a.status='ACTIVE')";
 
-  public static final String Q_752 = "select t.id,t.code,t.displayName as display_name from Tenant t where "
+  public static final String Q_752 = "select t.id as id,t.code as code,t.displayName as display_name from Tenant t where "
           + "coalesce((select s.packageId from TenantSubscription s "
           + "where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') "
           + "and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) "
@@ -107,8 +107,8 @@ public final class MasterJpaQueryText {
   public static final String Q_959 = "select t.dbHost as db_host,t.dbPort as db_port,t.dbName as db_name,t.dbUser as db_user "
           + "from Tenant t where t.code=?1";
 
-  public static final String Q_1021 = "select i.id,i.invoiceNumber as invoice_number,i.amount,i.dueDate as due_date,"
-          + "i.paidAt as paid_at,i.status,i.createdAt as created_at,"
+  public static final String Q_1021 = "select i.id as id,i.invoiceNumber as invoice_number,i.amount as amount,i.dueDate as due_date,"
+          + "i.paidAt as paid_at,i.status as status,i.createdAt as created_at,"
           + "i.subscriptionId as subscription_id,s.startDate as start_date,s.endDate as end_date,"
           + "p.packageName as package_name from Invoice i "
           + "left join TenantSubscription s on s.id=i.subscriptionId "
@@ -128,13 +128,13 @@ public final class MasterJpaQueryText {
           + "t.terminatedAt=case when ?2='DELETED' then offset datetime else t.terminatedAt end,"
           + "t.updatedAt=offset datetime where t.id=?3";
 
-  public static final String Q_1124 = "select p.stepNo as no,p.stepName as name,p.state,p.durationMs as durationMs "
+  public static final String Q_1124 = "select p.stepNo as no,p.stepName as name,p.state as state,p.durationMs as durationMs "
           + "from TenantProvisioningStep p where p.tenantId=?1 order by p.stepNo";
 
-  public static final String Q_1126 = "select m.status,m.attempts,m.lastError as lastError,m.sentAt as sentAt "
+  public static final String Q_1126 = "select m.status as status,m.attempts as attempts,m.lastError as lastError,m.sentAt as sentAt "
           + "from MailOutbox m where m.tenantId=?1 order by m.id desc limit 1";
 
-  public static final String Q_1147 = "select p.stepNo as no,p.stepName as name,p.state,p.durationMs as durationMs "
+  public static final String Q_1147 = "select p.stepNo as no,p.stepName as name,p.state as state,p.durationMs as durationMs "
           + "from TenantProvisioningStep p where p.tenantId=?1 order by p.stepNo";
 
   public static final String Q_1304 = "select u.aiCallCount as ai_call_count,u.knowledgeChunkCount as knowledge_chunk_count "
@@ -171,20 +171,20 @@ public final class MasterJpaQueryText {
           + "s.note as note,s.createdAt as created_at,s.updatedAt as updated_at "
           + "from TenantSubscription s where s.id=?1";
 
-  public static final String Q_1597 = "select t.code,t.displayName as display_name,t.adminEmail as admin_email "
+  public static final String Q_1597 = "select t.code as code,t.displayName as display_name,t.adminEmail as admin_email "
           + "from Tenant t where t.id=?1";
 
   public static final String Q_1669 = "update Invoice i set i.status=?1,"
           + "i.paidAt=case when ?2='PAID' then offset datetime else i.paidAt end,"
           + "i.updatedAt=offset datetime where i.id=?3 and i.status in ('PENDING','FAILED')";
 
-  public static final String Q_1681 = "select i.tenantId as tenant_id,i.status from Invoice i where i.id=?1";
+  public static final String Q_1681 = "select i.tenantId as tenant_id,i.status as status from Invoice i where i.id=?1";
 
   public static final String Q_1716 = "update Tenant t set t.dbHost=null,t.dbPort=null,t.dbName=null,t.dbUser=null,"
           + "t.dbPasswordEncrypted=null,t.updatedAt=offset datetime where t.id=?1";
 
-  public static final String Q_1720 = "select i.id,i.invoiceNumber as invoice_number,i.amount,i.dueDate as due_date,"
-          + "i.paidAt as paid_at,i.status,i.createdAt as created_at,"
+  public static final String Q_1720 = "select i.id as id,i.invoiceNumber as invoice_number,i.amount as amount,i.dueDate as due_date,"
+          + "i.paidAt as paid_at,i.status as status,i.createdAt as created_at,"
           + "i.subscriptionId as subscription_id,i.tenantId as tenant_id,"
           + "t.code as tenant_code,t.displayName as display_name,"
           + "s.startDate as start_date,s.endDate as end_date,p.packageName as package_name "
@@ -192,8 +192,8 @@ public final class MasterJpaQueryText {
           + "left join TenantSubscription s on s.id=i.subscriptionId "
           + "left join ServicePackage p on p.id=s.packageId where i.id=?1";
 
-  public static final String Q_1733 = "select p.id,p.txnRef as txn_ref,p.gatewayTxnNo as gateway_txn_no,p.amount,"
-          + "p.bankCode as bank_code,p.responseCode as response_code,p.status,"
+  public static final String Q_1733 = "select p.id as id,p.txnRef as txn_ref,p.gatewayTxnNo as gateway_txn_no,p.amount as amount,"
+          + "p.bankCode as bank_code,p.responseCode as response_code,p.status as status,"
           + "p.payDate as pay_date,p.createdAt as created_at,p.rawResponse as raw_response "
           + "from PaymentTransaction p where p.invoiceId=?1 order by p.createdAt desc";
 
@@ -230,17 +230,17 @@ public final class MasterJpaQueryText {
 
   public static final String Q_2167 = "select count(b) from TenantBackup b where b.tenantId=?1";
 
-  public static final String Q_2178 = "select t.id,t.code,t.displayName as display_name,t.status from Tenant t order by t.id";
+  public static final String Q_2178 = "select t.id as id,t.code as code,t.displayName as display_name,t.status as status from Tenant t order by t.id";
 
-  public static final String Q_2183 = "select u.id,u.runCode as runCode,u.tenantId as tenantId,"
+  public static final String Q_2183 = "select u.id as id,u.runCode as runCode,u.tenantId as tenantId,"
           + "u.fromVersion as fromVersion,u.targetVersion as targetVersion,"
-          + "u.toVersion as toVersion,u.status,u.failedScript as failedScript,"
+          + "u.toVersion as toVersion,u.status as status,u.failedScript as failedScript,"
           + "u.errorMessage as errorMessage,u.startedAt as startedAt,"
           + "u.finishedAt as finishedAt,u.durationMs as durationMs "
           + "from TenantSchemaUpgrade u where u.tenantId=?1 "
           + "order by u.startedAt desc,u.id desc limit 1";
 
-  public static final String Q_2208 = "select t.id,t.code from Tenant t where t.id=?1";
+  public static final String Q_2208 = "select t.id as id,t.code as code from Tenant t where t.id=?1";
 
   public static final String Q_2217 = "select t.id from Tenant t where t.code=?1";
 
@@ -251,7 +251,7 @@ public final class MasterJpaQueryText {
 
   public static final String Q_2236 = "select t.id from Tenant t where t.code=?1";
 
-  public static final String Q_2249 = "select b.id,b.backupType as backupType,b.status,b.fileName as fileName,"
+  public static final String Q_2249 = "select b.id as id,b.backupType as backupType,b.status as status,b.fileName as fileName,"
           + "b.fileSizeBytes as fileSizeBytes,b.schemaVersion as schemaVersion,"
           + "b.createdAt as startedAt,b.createdByAdminId as createdById,"
           + "a.fullName as createdByName from TenantBackup b "
@@ -269,17 +269,17 @@ public final class MasterJpaQueryText {
 
   public static final String Q_2278 = "update Invoice i set i.status='PROCESSING',i.updatedAt=offset datetime where i.id=?1";
 
-  public static final String Q_2280 = "select l.id,l.createdAt as created_at from PlatformAuditLog l "
+  public static final String Q_2280 = "select l.id as id,l.createdAt as created_at from PlatformAuditLog l "
           + "where l.action='SECURITY_ALERT' "
           + "and l.createdAt>=offset datetime - ?1 day";
 
-  public static final String Q_2287 = "select b.tenantId as tenant_id,t.code,b.createdAt as created_at from TenantBackup b "
+  public static final String Q_2287 = "select b.tenantId as tenant_id,t.code as code,b.createdAt as created_at from TenantBackup b "
           + "join Tenant t on t.id=b.tenantId where b.status='FAILED' "
           + "and b.createdAt>=offset datetime - ?1 day";
 
-  public static final String Q_2313 = "select s.id,row_number() over(order by s.createdAt,s.id) as no,"
+  public static final String Q_2313 = "select s.id as id,row_number() over(order by s.createdAt,s.id) as no,"
           + "p.packageName as packageName,s.startDate as startDate,"
-          + "s.endDate as endDate,s.price,s.status from TenantSubscription s "
+          + "s.endDate as endDate,s.price as price,s.status as status from TenantSubscription s "
           + "join ServicePackage p on p.id=s.packageId where s.tenantId=?1 "
           + "order by s.createdAt desc,s.id desc limit ?2 offset ?3";
 
@@ -307,10 +307,10 @@ public final class MasterJpaQueryText {
           + "i.paidAt=case when cast(?2 as boolean) then coalesce(i.paidAt,offset datetime) else i.paidAt end,"
           + "i.updatedAt=offset datetime where i.id=?3";
 
-  public static final String Q_2529 = "select pt.id,pt.invoiceId as invoice_id,pt.amount,pt.status "
+  public static final String Q_2529 = "select pt.id as id,pt.invoiceId as invoice_id,pt.amount as amount,pt.status as status "
           + "from PaymentTransaction pt where pt.txnRef=?1";
 
-  public static final String Q_2593 = "select pt.status,pt.responseCode as response_code,i.invoiceNumber as invoice_number "
+  public static final String Q_2593 = "select pt.status as status,pt.responseCode as response_code,i.invoiceNumber as invoice_number "
           + "from PaymentTransaction pt join Invoice i on i.id=pt.invoiceId "
           + "where pt.txnRef=?1";
 
@@ -341,7 +341,7 @@ public final class MasterJpaQueryText {
           + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date)"
           + " where t.status='ACTIVE' and s.endDate between current_date and current_date + 30 day order by s.endDate";
 
-  public static final String Q_3030 = "select p.id,p.name from (select p0.id as id,p0.packageName as name from ServicePackage p0) p"
+  public static final String Q_3030 = "select p.id as id,p.name as name from (select p0.id as id,p0.packageName as name from ServicePackage p0) p"
           + " order by p.name";
 
   public static final String Q_3092 = "insert into TenantSubscription (tenantId,packageId,startDate,endDate,price,status,note)"
@@ -357,7 +357,7 @@ public final class MasterJpaQueryText {
 
   public static final String Q_3214 = "update Tenant t set t.status='PROVISION_FAILED',t.provisioningError=?1,t.updatedAt=offset datetime where t.id=?2";
 
-  public static final String Q_3266 = "select t.id,t.status from Tenant t where t.code=?1 order by t.id desc limit 1";
+  public static final String Q_3266 = "select t.id as id,t.status as status from Tenant t where t.code=?1 order by t.id desc limit 1";
 
   public static final String Q_3297 = "update Tenant t set t.dbHost=?1,t.dbPort=?2,t.dbName=?3,t.dbUser=?4,t.dbPasswordEncrypted=?5,"
           + "t.updatedAt=offset datetime where t.code=?6";
@@ -391,7 +391,7 @@ public final class MasterJpaQueryText {
 
   public static final String Q_3579 = "update ServicePackage p set p.active=?1,p.updatedAt=offset datetime where p.id=?2";
 
-  public static final String Q_3589 = "select t.id,t.code,t.dbName from Tenant t where t.status='DELETED'"
+  public static final String Q_3589 = "select t.id as id,t.code as code,t.dbName as db_name from Tenant t where t.status='DELETED'"
           + " and t.terminatedAt is not null"
           + " and t.terminatedAt < offset datetime - 90 day"
           + " and t.dbName is not null";
@@ -425,7 +425,7 @@ public final class MasterJpaQueryText {
           + " order by s.startDate desc,s.id desc limit 1),t.packageId)=p.id) as tenantCount from"
           + " ServicePackage p where p.id=?1";
 
-  public static final String Q_3978 = "select t.code from Tenant t where t.status<>'DELETED' and coalesce((select s.packageId from"
+  public static final String Q_3978 = "select t.code as code from Tenant t where t.status<>'DELETED' and coalesce((select s.packageId from"
           + " TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING')"
           + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date)"
           + " order by s.startDate desc,s.id desc limit 1),t.packageId)=?1";
@@ -456,7 +456,7 @@ public final class MasterJpaQueryText {
 
   public static final String Q_4551 = "select count(a) from SystemAdmin a where a.status='ACTIVE' and a.id<>?1";
 
-  public static final String Q_4579 = "select a.id,a.username,a.fullName as fullName,a.email,a.status,"
+  public static final String Q_4579 = "select a.id as id,a.username as username,a.fullName as fullName,a.email as email,a.status as status,"
           + "a.mustChangePassword as mustChangePassword,"
           + "a.failedLoginAttempts as failedLoginAttempts,a.lockedUntil as lockedUntil,"
           + "a.lastLoginAt as lastLoginAt,a.createdAt as createdAt"
@@ -563,8 +563,8 @@ public final class MasterJpaQueryText {
           + " or lower(t.code) like lower(?12) or lower(t.displayName) like lower(?13))";
 
   public static final String Q_56 =
-      "select i.id as id,i.invoiceNumber as invoice_number,i.amount,i.dueDate as due_date,"
-          + "i.paidAt as paid_at,i.status,i.createdAt as created_at,"
+      "select i.id as id,i.invoiceNumber as invoice_number,i.amount as amount,i.dueDate as due_date,"
+          + "i.paidAt as paid_at,i.status as status,i.createdAt as created_at,"
           + "i.subscriptionId as subscription_id,i.tenantId as tenant_id,"
           + "t.code as tenant_code,t.displayName as display_name,"
           + "s.startDate as start_date,s.endDate as end_date,p.packageName as package_name"
@@ -597,8 +597,8 @@ public final class MasterJpaQueryText {
       + " and (?5=false or u.status=?6)";
 
   public static final String Q_73 =
-      "select i.id as id,i.invoiceNumber as invoiceNo,i.amount,"
-          + "cast(i.createdAt as LocalDate) as issueDate,i.dueDate as dueDate,i.status,"
+      "select i.id as id,i.invoiceNumber as invoiceNo,i.amount as amount,"
+          + "cast(i.createdAt as LocalDate) as issueDate,i.dueDate as dueDate,i.status as status,"
           + "i.paidAt as paidAt,s.id as subscriptionId,s.startDate as startDate,"
           + "s.endDate as endDate,p.packageName as packageName"
           + " from Invoice i left join TenantSubscription s on s.id=i.subscriptionId"

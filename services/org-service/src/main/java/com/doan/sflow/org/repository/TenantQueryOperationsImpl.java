@@ -117,11 +117,6 @@ public class TenantQueryOperationsImpl implements TenantQueryOperations {
     return result.isEmpty() ? null : result.getFirst();
   }
 
-  @Override
-  public int nativeUpdate(String sql, Object... args) {
-    return bind(entityManager.createNativeQuery(sql), args).executeUpdate();
-  }
-
   private Query bind(Query query, Object[] args) {
     for (int i = 0; i < args.length; i++) query.setParameter(i + 1, args[i]);
     return query;

@@ -1,7 +1,10 @@
 package com.doan.sflow.master.repository;
 
 import com.doan.sflow.domain.master.MailOutbox;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Repository;
@@ -9,15 +12,6 @@ import org.springframework.stereotype.Repository;
 /** Hàng đợi thư và tiến độ gửi thư cấp phát — mọi truy cập DB nằm trong repository. */
 @Repository
 public class MailOutboxRepository {
-
-  private static final String CLAIM_COLUMNS =
-      "id,tenant_id,recipient_email,subject,encrypted_body,attempts";
-  private static final String CLAIM_ONE =
-      "update public.mail_outbox set status='SENDING',attempts=attempts+1,"
-          + "available_at=now()+interval '10 minutes' where id=(select id from public.mail_outbox"
-          + " where status='PENDING' and available_at<=now() order by id for update skip locked limit 1)"
-          + " returning "
-          + CLAIM_COLUMNS;
 
   private final MasterQueryRepository query;
 
@@ -48,17 +42,56 @@ public class MailOutboxRepository {
         now);
   }
 
+  /**
+   * Claim thư đến hạn: khoá bi quan hàng nhỏ nhất rồi đổi trạng thái/tăng attempts/đẩy
+   * available_at trong MỘT transaction master. Thay cho câu `update ... returning ... for update
+   * skip locked` của SQL cũ; map trả về giữ nguyên sáu khoá mà {@code CredentialMailOutbox} đọc.
+   */
   public List<Map<String, Object>> claimNext() {
-    return query.nativeRows(CLAIM_ONE);
+    return query.inWriteTransaction(
+        em -> {
+          OffsetDateTime now = OffsetDateTime.now();
+          List<MailOutbox> candidates =
+              em.createQuery(
+                      "select m from MailOutbox m where m.status='PENDING' and m.availableAt<=?1"
+                          + " order by m.id",
+                      MailOutbox.class)
+                  .setParameter(1, now)
+                  .setMaxResults(1)
+                  .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                  .getResultList();
+          if (candidates.isEmpty()) return List.<Map<String, Object>>of();
+          MailOutbox row = candidates.getFirst();
+          if (!"PENDING".equals(row.getStatus())) return List.<Map<String, Object>>of();
+          return List.of(markClaimed(em, row, false, now));
+        });
   }
 
   public List<Map<String, Object>> claim(long id) {
-    return query.nativeRows(
-        "update public.mail_outbox set status='SENDING',attempts=case when status='FAILED' then 1"
-            + " else attempts+1 end,available_at=now()+interval '10 minutes'"
-            + " where id=?1 and status in ('PENDING','FAILED') returning "
-            + CLAIM_COLUMNS,
-        id);
+    return query.inWriteTransaction(
+        em -> {
+          MailOutbox row = em.find(MailOutbox.class, id, LockModeType.PESSIMISTIC_WRITE);
+          if (row == null || !("PENDING".equals(row.getStatus()) || "FAILED".equals(row.getStatus())))
+            return List.<Map<String, Object>>of();
+          return List.of(markClaimed(em, row, "FAILED".equals(row.getStatus()), OffsetDateTime.now()));
+        });
+  }
+
+  /** Ghi nhận đã claim rồi trả bản map giữ nguyên alias cột của câu `returning` cũ. */
+  private static Map<String, Object> markClaimed(
+      EntityManager em, MailOutbox row, boolean resetAttempts, OffsetDateTime now) {
+    row.setStatus("SENDING");
+    row.setAttempts(resetAttempts ? 1 : row.getAttempts() + 1);
+    row.setAvailableAt(now.plusMinutes(10));
+    em.flush();
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("id", row.getId());
+    result.put("tenant_id", row.getTenantId());
+    result.put("recipient_email", row.getRecipientEmail());
+    result.put("subject", row.getSubject());
+    result.put("encrypted_body", row.getEncryptedBody());
+    result.put("attempts", row.getAttempts());
+    return result;
   }
 
   public List<String> status(long id) {

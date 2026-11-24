@@ -40,10 +40,12 @@ public final class OrgQueryText {
   public static final String Q_36 = "order by installed_rank desc limit 1";
   public static final String Q_37 = "select count(u) from User u";
   public static final String Q_38 = "select count(t) from Ticket t";
-  public static final String Q_39 = "select count(*) from knowledge_documents";
+  /** HQL đếm tài liệu RAG qua entity chỉ-đọc (bảng do rag-service tạo lazy). */
+  public static final String Q_39 = "select count(k) from KnowledgeDocument k";
   public static final String Q_40 = "update User u set u.email=?1,u.updatedAt=?2 where u.username=?3";
   public static final String Q_41 = "select count(f) from FormTemplate f";
-  public static final String Q_42 = "select coalesce(sum(file_size),0) from knowledge_files";
+  /** HQL tính tổng dung lượng tệp RAG qua entity chỉ-đọc (bảng do rag-service tạo lazy). */
+  public static final String Q_42 = "select coalesce(sum(k.fileSize),0) from KnowledgeFile k";
   public static final String Q_43 = "select count(t) from Ticket t where t.createdAt>=?1 and t.createdAt<?2";
   public static final String Q_44 = "select * from (";
   public static final String Q_45 = "select s.*,p.package_name,";
@@ -151,7 +153,6 @@ public final class OrgQueryText {
   public static final String Q_147 = " where pr.position.id=?1 order by r.name,r.id";
   public static final String Q_148 = "select p.id as id,p.name as name,p.description as description from Position p where p.id=?1";
   public static final String Q_149 = "delete from PositionRole pr where pr.position.id=?1";
-  public static final String Q_150 = "insert into position_roles(position_id,role_id) values(?1,?2) on conflict do nothing";
   public static final String Q_151 = "select count(pr) from PositionRole pr where pr.id.positionId=?1 and pr.id.roleId=?2";
   public static final String Q_152 = "select u.id from User u where u.position.id=?1";
   public static final String Q_153 = "select count(u) from User u where u.position.id=?1 and u.status='ACTIVE'";
@@ -197,7 +198,6 @@ public final class OrgQueryText {
   public static final String Q_193 = "u.updatedAt as updatedAt from User u where u.status='ANONYMIZED'";
   public static final String Q_194 = " order by u.updatedAt desc,u.id desc";
   public static final String Q_195 = "delete from UserRole ur where ur.id.userId=?1 and ur.id.roleId=?2";
-  public static final String Q_196 = "insert into user_roles(user_id,role_id) values(?1,?2) on conflict do nothing";
   public static final String Q_197 = "select count(ur) from UserRole ur where ur.id.userId=?1 and ur.id.roleId=?2";
   public static final String Q_198 = "delete from RolePermission rp where rp.id.roleId=?1";
   public static final String Q_199 = "select ur.id.userId from UserRole ur where ur.role.id=?1";

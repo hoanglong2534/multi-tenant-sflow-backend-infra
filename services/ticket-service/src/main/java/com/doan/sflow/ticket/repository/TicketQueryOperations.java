@@ -5,11 +5,8 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 
-/** Phần custom của repository ticket: HQL động, projection, khoá hàng và upsert native tối thiểu. */
+/** Phần custom của repository ticket: HQL động, projection và khoá hàng. */
 public interface TicketQueryOperations {
-
-  /** Chọn cú pháp upsert đúng của CSDL mà không đổi luồng tenant. */
-  boolean isPostgreSQL();
 
   List<Map<String, Object>> rows(String hql, Object... args);
 
@@ -35,12 +32,6 @@ public interface TicketQueryOperations {
   long count(String hql, Object... args);
 
   int execute(String hql, Object... args);
-
-  /** Chỉ dùng cho `code_sequences`: upsert + FOR UPDATE như SQL gốc. */
-  int nativeUpdate(String sql, Object... args);
-
-  /** Xem {@link #nativeUpdate(String, Object...)}; trả về kết quả scalar đầu tiên. */
-  <T> T nativeScalar(String sql, Class<T> type, Object... args);
 
   <T> T find(Class<T> type, Object id);
 

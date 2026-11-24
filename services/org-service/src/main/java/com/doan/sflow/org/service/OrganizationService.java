@@ -662,32 +662,23 @@ public class OrganizationService {
     String direction =
         sortParts.length > 1 && "asc".equalsIgnoreCase(sortParts[1]) ? "asc" : "desc";
     Map<String, String> sortCols =
-        Map.of("packageCode", "package_code", "price", "price", "createdAt", "created_at");
+        Map.of("packageCode", "packageCode", "price", "price", "createdAt", "createdAt");
     String col = sortCols.get(sort);
     if (col == null) throw error("MSG-58", "Trường sắp xếp không hợp lệ", HttpStatus.BAD_REQUEST);
     List<Map<String, Object>> rows =
-        masterQuery.nativeRows(
-            OrgQueryText.Q_17
-                + " s.package_id=p.id and s.status in ('ACTIVE','PENDING')"
-                + " and s.start_date<=current_date and (s.end_date is null or s.end_date>=current_date))"
-                + " as \"activeSubscriptionCount\","
-                + OrgQueryText.Q_18
-                + OrgQueryText.Q_19
-                + " s.tenant_id=t.id and s.status in ('ACTIVE','PENDING') and s.start_date<=current_date"
-                + OrgQueryText.Q_20
-                + OrgQueryText.Q_21
-                + OrgQueryText.Q_22
-                + OrgQueryText.Q_23
-                + " p."
+        masterQuery.rows(
+            MasterJpaQueryText.Q_17
+                + " order by p."
                 + col
                 + " "
                 + direction
-                + " limit ? offset ?",
-            activeFilter,
-            activeFilter,
-            q,
-            like,
-            like,
+                + " limit ?6 offset ?7",
+            activeFilter != null,
+            activeFilter == null ? Boolean.FALSE : activeFilter,
+            q != null,
+            q == null ? "" : q,
+            like == null ? "" : like,
+            like == null ? "" : like,
             size,
             page * size);
     Long total =
@@ -984,10 +975,9 @@ public class OrganizationService {
       if (tenantTableExists("tickets"))
         result.put("ticketCount", tenantQuery.count(OrgQueryText.Q_38));
       if (tenantTableExists("knowledge_documents"))
-        // RAG sở hữu bảng này, không có entity trong common: dùng SQL gốc qua EntityManager.
         result.put(
             "documentCount",
-            tenantQuery.nativeScalar(OrgQueryText.Q_39, Long.class));
+            tenantQuery.scalar(OrgQueryText.Q_39, Long.class));
       return result;
     } finally {
       if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
@@ -1228,9 +1218,7 @@ public class OrganizationService {
       used.put("maxDepartments", tenantQuery.count(OrgQueryText.Q_25));
       // RAG owns its tables and creates them lazily; a tenant without knowledge data has none.
       used.put("storageLimitGb", tenantTableExists("knowledge_files")
-          // Bảng do RAG sở hữu, không có entity dùng chung — SQL gốc qua EntityManager.
-          ? safeDivideByGb(tenantQuery.nativeScalar(
-              OrgQueryText.Q_42, Number.class))
+          ? safeDivideByGb(tenantQuery.scalar(OrgQueryText.Q_42, Number.class))
           : 0.0);
       used.put("maxFormTemplates", tenantQuery.count(OrgQueryText.Q_41));
       used.put("maxTicketsPerMonth", tenantQuery.count(
@@ -1265,20 +1253,8 @@ public class OrganizationService {
    */
   public PageResult<Map<String, Object>> tenantSubscriptions(long actor, long id, int page, int size) {
     tenantDetail(actor, id);
-    String sql = OrgQueryText.Q_44
-        + OrgQueryText.Q_45
-        + OrgQueryText.Q_46
-        + " i.id invoice_id,i.invoice_number,i.status invoice_status"
-        + OrgQueryText.Q_47
-        + OrgQueryText.Q_48
-        + OrgQueryText.Q_49
-        + OrgQueryText.Q_50
-        + OrgQueryText.Q_51
-        + OrgQueryText.Q_52
-        + " ) i on true"
-        + OrgQueryText.Q_53
-        + OrgQueryText.Q_54;
-    List<Map<String, Object>> rows = masterQuery.nativeRows(sql, id, size, page * (long) size);
+    List<Map<String, Object>> rows =
+        masterQuery.rows(MasterJpaQueryText.Q_44, id, size, page * (long) size);
     Long total = masterQuery.scalar(MasterJpaQueryText.Q_1315, Long.class, id);
     long count = total == null ? 0 : total;
     return PageResult.of(rows.stream().map(this::subscriptionApiItem).toList(),
@@ -1402,9 +1378,7 @@ public class OrganizationService {
       quotas.put("maxUsers", tenantQuery.count(OrgQueryText.Q_24));
       quotas.put("maxDepartments", tenantQuery.count(OrgQueryText.Q_25));
       quotas.put("storageLimitGb", tenantTableExists("knowledge_files")
-          // Bảng do RAG sở hữu, không có entity dùng chung — SQL gốc qua EntityManager.
-          ? safeDivideByGb(tenantQuery.nativeScalar(
-              OrgQueryText.Q_42, Number.class))
+          ? safeDivideByGb(tenantQuery.scalar(OrgQueryText.Q_42, Number.class))
           : 0.0);
       quotas.put("maxFormTemplates", tenantQuery.count(OrgQueryText.Q_41));
       java.time.ZoneId zone = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
@@ -1463,22 +1437,27 @@ public class OrganizationService {
       throw error("MSG-58", "Bộ lọc hoá đơn không hợp lệ", HttpStatus.BAD_REQUEST);
     }
     String like = q == null || q.isBlank() ? null : "%" + q + "%";
-    String where = OrgQueryText.Q_55
-        + " and (?::bigint is null or i.tenant_id=?::bigint)"
-        + " and (?::boolean is null or (?::boolean=false or (i.status in ('PENDING','PROCESSING') and i.due_date<current_date)))"
-        + " and (?::date is null or i.created_at::date>=?::date) and (?::date is null or i.created_at::date<=?::date)"
-        + " and (?::text is null or i.invoice_number ilike ? or t.code ilike ? or t.display_name ilike ?)";
-    Boolean overdue = filters.containsKey("overdueOnly") ? Boolean.parseBoolean(filters.get("overdueOnly")) : null;
-    Object[] args = {statuses, statuses, statuses, tenantId, tenantId, overdue, overdue, from, from, to, to, like, like, like, like};
-    List<Map<String, Object>> rawRows =
-        masterQuery.nativeRows(
-            OrgQueryText.Q_56
-                + "i.subscription_id,i.tenant_id,t.code tenant_code,t.display_name,"
-                + OrgQueryText.Q_57
-                + OrgQueryText.Q_58
-                + OrgQueryText.Q_59
-                + where + OrgQueryText.Q_60,
-            append(args, size, page * size));
+    List<String> statusList = statuses == null ? List.of() : Arrays.stream(statuses.split(",")).toList();
+    boolean overdueStatus = statusList.size() == 1 && "OVERDUE".equals(statusList.getFirst());
+    boolean overdueOnly = filters.containsKey("overdueOnly") && Boolean.parseBoolean(filters.get("overdueOnly"));
+    // Cờ boolean + list/ngày dummy thay cho `?::type is null` của SQL cũ (Hibernate/PG không resolve
+    // kiểu null khi so sánh với scalar subquery). status=OVERDUE được gom vào cùng cờ quá hạn.
+    Object[] args = {
+        !statusList.isEmpty() && !overdueStatus,
+        statusList.isEmpty() ? List.of("") : statusList,
+        overdueStatus || overdueOnly,
+        tenantId != null,
+        tenantId == null ? 0L : Long.parseLong(tenantId),
+        from != null,
+        from == null ? LocalDate.of(2000, 1, 1) : LocalDate.parse(from),
+        to != null,
+        to == null ? LocalDate.of(2999, 12, 31) : LocalDate.parse(to),
+        like != null,
+        like == null ? "" : like,
+        like == null ? "" : like,
+        like == null ? "" : like
+    };
+    List<Map<String, Object>> rawRows = masterQuery.rows(MasterJpaQueryText.Q_56, append(args, size, page * size));
     List<Map<String, Object>> rows = new ArrayList<>();
     for (Map<String, Object> raw : rawRows) {
       Map<String, Object> period = new LinkedHashMap<>();
@@ -1502,14 +1481,8 @@ public class OrganizationService {
       item.put("tenant", tenant);
       rows.add(item);
     }
-    Long total = masterQuery.nativeScalar(OrgQueryText.Q_61 + where, Long.class, args);
-    Map<String, Object> summary = masterQuery.nativeRow(
-        OrgQueryText.Q_62
-            + OrgQueryText.Q_63
-            + OrgQueryText.Q_64
-            + OrgQueryText.Q_65
-            + " public.tenants t on t.id=i.tenant_id" + where,
-        args);
+    Long total = masterQuery.scalar(MasterJpaQueryText.Q_61, Long.class, args);
+    Map<String, Object> summary = masterQuery.row(MasterJpaQueryText.Q_62, args);
     return PageResult.of(
         rows,
         PageMeta.builder()
@@ -2054,14 +2027,16 @@ public class OrganizationService {
       if (tenantId != null && Long.parseLong(tenantId) < 1) throw new IllegalArgumentException();
       if (status != null && !Set.of("RUNNING", "SUCCESS", "FAILED").contains(status)) throw new IllegalArgumentException();
     } catch (Exception ex) { throw error("MSG-58", "Bộ lọc nâng cấp cấu trúc không hợp lệ", HttpStatus.BAD_REQUEST); }
-    String where = OrgQueryText.Q_68;
-    Object[] args = {runCode, runCode, tenantId, tenantId, status, status};
-    List<Map<String, Object>> rows = masterQuery.nativeRows(
-        OrgQueryText.Q_69
-            + "target_version as \"targetVersion\",to_version as \"toVersion\",status,failed_script as \"failedScript\","
-            + "error_message as \"errorMessage\",started_at as \"startedAt\",finished_at as \"finishedAt\",duration_ms as \"durationMs\" "
-            + OrgQueryText.Q_70 + where + OrgQueryText.Q_71, append(args, size, page * size));
-    Long total = masterQuery.nativeScalar(OrgQueryText.Q_72 + where, Long.class, args);
+    Object[] args = {
+        runCode != null,
+        runCode == null ? java.util.UUID.randomUUID() : java.util.UUID.fromString(runCode),
+        tenantId != null,
+        tenantId == null ? 0L : Long.parseLong(tenantId),
+        status != null,
+        status == null ? "" : status
+    };
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_69, append(args, size, page * size));
+    Long total = masterQuery.scalar(MasterJpaQueryText.Q_72, Long.class, args);
     long count = total == null ? 0 : total;
     return PageResult.of(rows, PageMeta.builder().page(page).size(size).totalElements(count)
         .totalPages((int) Math.ceil(count / (double) size)).sort("id,asc").build());
@@ -2154,10 +2129,13 @@ public class OrganizationService {
     String code = TenantContext.current();
     Long id = masterQuery.scalar(MasterJpaQueryText.Q_2236, Long.class, code);
     List<String> statuses = status == null || status.isBlank() ? List.of() : Arrays.stream(status.split(",")).filter(s -> !s.isBlank()).toList();
-    String statusClause = statuses.isEmpty() ? "" : " and i.status in (" + String.join(",", Collections.nCopies(statuses.size(), "?")) + ")";
-    List<Object> args = new ArrayList<>(); args.add(id); args.addAll(statuses); args.add(size); args.add(page * size);
-    List<Map<String, Object>> rows = masterQuery.nativeRows(
-        OrgQueryText.Q_73 + statusClause + OrgQueryText.Q_74, args.toArray());
+    List<Object> args = new ArrayList<>();
+    args.add(id);
+    args.add(!statuses.isEmpty());
+    args.add(statuses.isEmpty() ? List.of("") : statuses);
+    args.add(size);
+    args.add(page * size);
+    List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_74, args.toArray());
     rows.forEach(r -> {
       r.put("issueDate", apiDate(r.get("issueDate"))); r.put("dueDate", apiDate(r.get("dueDate")));
       Map<String, Object> period = new LinkedHashMap<>();
@@ -2165,8 +2143,11 @@ public class OrganizationService {
       period.put("endDate", apiDate(r.remove("endDate"))); period.put("packageName", r.remove("packageName"));
       r.put("period", period);
     });
-    List<Object> countArgs = new ArrayList<>(); countArgs.add(id); countArgs.addAll(statuses);
-    Long total = masterQuery.nativeScalar(OrgQueryText.Q_75 + statusClause, Long.class, countArgs.toArray());
+    List<Object> countArgs = new ArrayList<>();
+    countArgs.add(id);
+    countArgs.add(!statuses.isEmpty());
+    countArgs.add(statuses.isEmpty() ? List.of("") : statuses);
+    Long total = masterQuery.scalar(MasterJpaQueryText.Q_75, Long.class, countArgs.toArray());
     return Map.of("items", rows, "total", total == null ? 0 : total);
   }
 
@@ -2786,31 +2767,19 @@ public class OrganizationService {
         throw error("MSG-58", "tenantId phải là số", HttpStatus.BAD_REQUEST);
       tenantId = Long.valueOf(rawTenantId);
     }
-    StringBuilder where =
-        new StringBuilder(
-            OrgQueryText.Q_79
-                + " and (?::date is null or l.created_at::date<=?::date)");
-    List<Object> args = new ArrayList<>();
-    Collections.addAll(args, from, from, to, to);
-    if (!actions.isEmpty()) {
-      where
-          .append(" and l.action in (")
-          .append(String.join(",", Collections.nCopies(actions.size(), "?")))
-          .append(")");
-      args.addAll(actions);
-    }
-    where.append(
-        " and (?::bigint is null or case when l.detail->>'tenantId' ~ '^[0-9]+$'"
-            + " then (l.detail->>'tenantId')::bigint end=?::bigint)");
-    Collections.addAll(args, tenantId, tenantId);
+    // Cờ boolean + ngày/list dummy thay cho `?::type is null`; json_value thay cho ->> / regex PG.
+    Object[] args = {
+        from != null,
+        from == null ? LocalDate.of(2000, 1, 1) : LocalDate.parse(from),
+        to != null,
+        to == null ? LocalDate.of(2999, 12, 31) : LocalDate.parse(to),
+        !actions.isEmpty(),
+        actions.isEmpty() ? List.of("") : actions,
+        tenantId != null,
+        tenantId == null ? 0L : tenantId
+    };
     List<Map<String, Object>> rows = new ArrayList<>();
-    List<Map<String, Object>> rawRows = masterQuery.nativeRows(
-        OrgQueryText.Q_80
-            + "a.full_name actor_name,t.id tenant_id,t.code tenant_code,t.display_name tenant_name "
-            + OrgQueryText.Q_81
-            + OrgQueryText.Q_82
-            + where + OrgQueryText.Q_83,
-        append(args.toArray(), size, page * size));
+    List<Map<String, Object>> rawRows = masterQuery.rows(MasterJpaQueryText.Q_80, append(args, size, page * size));
     for (Map<String, Object> raw : rawRows) {
       Map<String, Object> item = new LinkedHashMap<>();
       item.put("id", raw.get("id"));
@@ -2830,8 +2799,7 @@ public class OrganizationService {
       item.put("ipAddress", null);
       rows.add(item);
     }
-    Long total = masterQuery.nativeScalar(
-        OrgQueryText.Q_84 + where, Long.class, args.toArray());
+    Long total = masterQuery.scalar(MasterJpaQueryText.Q_84, Long.class, args);
     return PageResult.of(rows, PageMeta.builder().page(page).size(size)
         .totalElements(total == null ? 0 : total)
         .totalPages((int)Math.ceil((total == null ? 0 : total)/(double)size))
@@ -3030,7 +2998,7 @@ public class OrganizationService {
           .address(Objects.toString(body.get("address"), null))
           .effectiveDate(effectiveDate)
           .expireDate(effectiveDate.plusMonths(
-              masterQuery.nativeScalar(OrgQueryText.Q_85, Integer.class, packageId)))
+              masterQuery.scalar(MasterJpaQueryText.Q_3186, Integer.class, packageId)))
           .adminUsername(adminUsername).adminFullName(adminFullName)
           .createdAt(tenantNow).updatedAt(tenantNow).build()).getId();
     } catch (org.springframework.dao.DataIntegrityViolationException race) {
@@ -4113,35 +4081,18 @@ public class OrganizationService {
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String like = q == null ? null : "%" + q.trim() + "%";
-    String where =
-        OrgQueryText.Q_111
-            + " lower(?) or lower(coalesce(a.full_name,'')) like lower(?) or"
-            + " lower(coalesce(a.email,'')) like lower(?))";
+    Object[] args = {
+        status != null,
+        status == null ? "" : status,
+        q != null,
+        q == null ? "" : q,
+        like == null ? "" : like,
+        like == null ? "" : like,
+        like == null ? "" : like
+    };
     List<Map<String, Object>> data =
-        masterQuery.nativeRows(
-            OrgQueryText.Q_112
-                + " \"lastLoginAt\",a.locked_until as \"lockedUntil\",a.created_at as \"createdAt\""
-                + OrgQueryText.Q_113
-                + where
-                + OrgQueryText.Q_114,
-            status,
-            status,
-            q,
-            like,
-            like,
-            like,
-            size,
-            page * size);
-    Long total =
-        masterQuery.nativeScalar(
-            OrgQueryText.Q_115 + where,
-            Long.class,
-            status,
-            status,
-            q,
-            like,
-            like,
-            like);
+        masterQuery.rows(MasterJpaQueryText.Q_113, append(args, size, page * size));
+    Long total = masterQuery.scalar(MasterJpaQueryText.Q_115, Long.class, args);
     return PageResult.of(
         data,
         PageMeta.builder()
@@ -4832,22 +4783,13 @@ public class OrganizationService {
       Long roleId = number(value);
       if (roleId == null) throw error("MSG-58", "defaultRoleIds phải chứa id số", HttpStatus.BAD_REQUEST);
       role(roleId);
-      if (tenantQuery.isPostgres()) {
-        tenantQuery.nativeUpdate(
-            OrgQueryText.Q_150,
-            positionId,
-            roleId);
-      } else {
-        if (tenantQuery.exists(
-            OrgQueryText.Q_151,
-            positionId,
-            roleId)) continue;
-        PositionRole link = new PositionRole();
-        link.setId(new PositionRole.PositionRoleId(positionId, roleId));
-        link.setPosition(positionRepository.getReferenceById(positionId));
-        link.setRole(roleRepository.getReferenceById(roleId));
-        tenantQuery.save(link);
-      }
+      // `insert ... on conflict do nothing` thay bằng exists + persist(entity) trên mọi DB.
+      if (tenantQuery.exists(OrgQueryText.Q_151, positionId, roleId)) continue;
+      PositionRole link = new PositionRole();
+      link.setId(new PositionRole.PositionRoleId(positionId, roleId));
+      link.setPosition(positionRepository.getReferenceById(positionId));
+      link.setRole(roleRepository.getReferenceById(roleId));
+      tenantQuery.save(link);
     }
     // Vai trò mặc định của chức danh đổi → quyền kế thừa của mọi người giữ chức danh đổi.
     for (Long holder : tenantQuery.scalars(OrgQueryText.Q_152, Long.class, positionId))
@@ -5597,14 +5539,7 @@ public class OrganizationService {
 
   /** Tương đương `insert ... on conflict do nothing` của bảng `user_roles`. */
   private void grantRoleIfAbsent(long userId, long roleId) {
-    if (tenantQuery.isPostgres()) {
-      tenantQuery.nativeUpdate(
-          OrgQueryText.Q_196, userId, roleId);
-      return;
-    }
-    if (tenantQuery.exists(
-        OrgQueryText.Q_197, userId, roleId))
-      return;
+    if (tenantQuery.exists(OrgQueryText.Q_197, userId, roleId)) return;
     UserRole link = new UserRole();
     link.setId(new UserRole.UserRoleId(userId, roleId));
     link.setUser(userRepository.getReferenceById(userId));

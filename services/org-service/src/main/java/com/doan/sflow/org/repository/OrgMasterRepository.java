@@ -76,9 +76,10 @@ public class OrgMasterRepository {
 
   /** Thông số kết nối CSDL riêng của tenant dùng bởi bộ định tuyến datasource. */
   public Map<String, Object> datasource(String code) {
-    return query.nativeRow(
-        "select db_host,db_port,db_name,db_user,db_password_encrypted"
-            + " from public.tenants where code=?1",
+    return query.row(
+        "select t.dbHost as db_host,t.dbPort as db_port,t.dbName as db_name,"
+            + "t.dbUser as db_user,t.dbPasswordEncrypted as db_password_encrypted"
+            + " from Tenant t where t.code=?1",
         code);
   }
 

@@ -36,10 +36,7 @@ public interface TenantQueryOperations {
 
   boolean isPostgres();
 
-  /** Chỉ cho cấu trúc không diễn đạt được bằng HQL (advisory lock, bảng RAG-owned). */
+  /** Chỉ cho cấu trúc không diễn đạt được bằng HQL (PostgreSQL advisory lock). */
   @SuppressWarnings("unchecked")
   <T> T nativeScalar(String sql, Class<T> type, Object... args);
-
-  /** Giữ nguyên ngữ nghĩa {@code on conflict do nothing} của SQL gốc. */
-  int nativeUpdate(String sql, Object... args);
 }

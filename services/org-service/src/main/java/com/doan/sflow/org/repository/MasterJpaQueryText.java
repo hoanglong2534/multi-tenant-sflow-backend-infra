@@ -5,12 +5,17 @@ public final class MasterJpaQueryText {
 
   private MasterJpaQueryText() {}
 
+  /**
+   * `features_json` là VARCHAR trong CSDL master: PG chỉ render json_value sang
+   * jsonb_path_query_first khi expression có kiểu JSON, nên phải cast rõ ràng (H2 tự coerces nên
+   * test H2 không bắt được lỗi này). Áp dụng cho mọi chỗ đọc khoá `ai` của gói dịch vụ.
+   */
   public static final String Q_293 =
       "select t.code as tenantCode from Tenant t join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
           + " where t.status='ACTIVE'"
           + " and (coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) is null or coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate)<=current_date)"
           + " and (coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) is null or coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate)>=current_date)"
-          + " and coalesce(json_value(p.featuresJson, '$.ai' returning boolean), false)"
+          + " and coalesce(json_value(cast(p.featuresJson as Json), '$.ai' returning boolean), false)"
           + " order by t.code";
 
   public static final String Q_297 =
@@ -19,7 +24,7 @@ public final class MasterJpaQueryText {
           + " coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) as expireDate,t.dbHost as host,t.dbPort as port,"
           + " t.dbName as dbName,t.dbUser as dbUser,t.dbPasswordEncrypted as dbPasswordEncrypted,"
           + " p.packageCode as packageCode,p.packageName as packageName,"
-          + " coalesce(json_value(p.featuresJson, '$.ai' returning boolean), false) as aiEnabled,"
+          + " coalesce(json_value(cast(p.featuresJson as Json), '$.ai' returning boolean), false) as aiEnabled,"
           + " p.maxAiCallsPerMonth as maxAiCallsPerMonth,p.maxKnowledgeChunks as maxKnowledgeChunks,"
           + " p.storageLimitGb as storageLimitGb from Tenant t join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
           + " where t.code=?1";
@@ -495,6 +500,154 @@ public final class MasterJpaQueryText {
   public static final String Q_1881 = "select r.fileContent as file_content,r.checksumSha256 as checksum_sha256 from RestoreUpload r where r.id=?1 and r.tenantId=?2 and r.expiresAt>offset datetime";
 
   public static final String Q_1859 = "delete from RestoreUpload r where r.id=?1";
+
+  // ---- Các danh sách master còn lại: thay SQL thuần bằng HQL, giữ nguyên alias khoá JSON ----
+
+  /**
+   * Danh sách gói dịch vụ. Scalar subquery tương quan thay cho hai câu count lồng nhau của SQL cũ;
+   * service nối thêm " order by p.&lt;col&gt; &lt;dir&gt; limit ?6 offset ?7".
+   */
+  public static final String Q_17 =
+      "select p.id as id,p.packageCode as package_code,p.packageName as package_name,"
+          + "p.description as description,p.maxUsers as max_users,p.maxDepartments as max_departments,"
+          + "p.storageLimitGb as storage_limit_gb,p.maxFormTemplates as max_form_templates,"
+          + "p.maxTicketsPerMonth as max_tickets_per_month,p.maxAiCallsPerMonth as max_ai_calls_per_month,"
+          + "p.maxKnowledgeChunks as max_knowledge_chunks,p.featuresJson as features_json,"
+          + "p.cpuLimitCores as cpu_limit_cores,p.cpuLimitMillicores as cpu_limit_millicores,"
+          + "p.ramLimitMb as ram_limit_mb,p.price as price,p.durationMonths as duration_months,"
+          + "p.active as is_active,p.createdAt as created_at,p.updatedAt as updated_at,"
+          + "(select count(s) from TenantSubscription s where s.packageId=p.id"
+          + " and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date"
+          + " and (s.endDate is null or s.endDate>=current_date)) as active_subscription_count,"
+          + "(select count(t) from Tenant t where t.status<>'DELETED' and coalesce((select s.packageId"
+          + " from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING')"
+          + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date)"
+          + " order by s.startDate desc,s.id desc limit 1),t.packageId)=p.id) as tenant_count"
+          + " from ServicePackage p where (?1=false or p.active=?2)"
+          + " and (?3=false or lower(p.packageCode) like lower(?4)"
+          + " or lower(p.packageName) like lower(?5))";
+
+  /** Một kỳ hợp đồng + hoá đơn hiện hành; thay LEFT JOIN LATERAL bằng scalar subquery. */
+  public static final String Q_44 =
+      "select s.id as id,row_number() over (order by s.createdAt,s.id) as period_no,"
+          + "s.packageId as package_id,p.packageName as package_name,"
+          + "s.startDate as start_date,s.endDate as end_date,s.price as price,"
+          + "s.status as status,s.note as note,"
+          + "(select i2.id from Invoice i2 where i2.subscriptionId=s.id and i2.status<>'CANCELLED'"
+          + " order by case when i2.status='PAID' then 0 else 1 end,i2.createdAt desc,i2.id desc limit 1) as invoice_id,"
+          + "(select i2.invoiceNumber from Invoice i2 where i2.subscriptionId=s.id and i2.status<>'CANCELLED'"
+          + " order by case when i2.status='PAID' then 0 else 1 end,i2.createdAt desc,i2.id desc limit 1) as invoice_number,"
+          + "(select i2.status from Invoice i2 where i2.subscriptionId=s.id and i2.status<>'CANCELLED'"
+          + " order by case when i2.status='PAID' then 0 else 1 end,i2.createdAt desc,i2.id desc limit 1) as invoice_status"
+          + " from TenantSubscription s join ServicePackage p on p.id=s.packageId"
+          + " where s.tenantId=?1 order by s.createdAt desc,s.id desc limit ?2 offset ?3";
+
+  /**
+   * Bộ lọc chung của danh sách hoá đơn: ?1 cờ lọc status + ?2 danh sách status, ?3 cờ quá hạn
+   * (status=OVERDUE hoặc overdueOnly=true), ?4 cờ tenant + ?5 tenantId, ?6/?8/?10 cờ lọc ngày
+   * kèm ?7/?9 ngày dummy, ?11 cờ tìm kiếm + ?12–?14 like. Dùng cờ boolean vì PG/H2 không resolve
+   * được kiểu của null trong so sánh với scalar subquery.
+   */
+  private static final String INVOICE_FROM =
+      " from Invoice i join Tenant t on t.id=i.tenantId"
+          + " left join TenantSubscription s on s.id=i.subscriptionId"
+          + " left join ServicePackage p on p.id=s.packageId";
+
+  private static final String INVOICE_WHERE =
+      " where (?1=false or i.status in ?2)"
+          + " and (?3=false or (i.status in ('PENDING','PROCESSING') and i.dueDate<current_date))"
+          + " and (?4=false or i.tenantId=?5)"
+          + " and (?6=false or cast(i.createdAt as LocalDate)>=?7)"
+          + " and (?8=false or cast(i.createdAt as LocalDate)<=?9)"
+          + " and (?10=false or lower(i.invoiceNumber) like lower(?11)"
+          + " or lower(t.code) like lower(?12) or lower(t.displayName) like lower(?13))";
+
+  public static final String Q_56 =
+      "select i.id as id,i.invoiceNumber as invoice_number,i.amount,i.dueDate as due_date,"
+          + "i.paidAt as paid_at,i.status,i.createdAt as created_at,"
+          + "i.subscriptionId as subscription_id,i.tenantId as tenant_id,"
+          + "t.code as tenant_code,t.displayName as display_name,"
+          + "s.startDate as start_date,s.endDate as end_date,p.packageName as package_name"
+          + INVOICE_FROM
+          + INVOICE_WHERE
+          + " order by i.createdAt desc,i.id desc limit ?14 offset ?15";
+
+  public static final String Q_61 = "select count(i)" + INVOICE_FROM + INVOICE_WHERE;
+
+  public static final String Q_62 =
+      "select coalesce(sum(case when i.status='PAID' then i.amount else 0 end),0) as paid_amount,"
+          + "coalesce(sum(case when i.status in ('PENDING','PROCESSING','FAILED') then i.amount else 0 end),0) as unpaid_amount,"
+          + "coalesce(sum(case when i.status in ('PENDING','PROCESSING','FAILED') and i.dueDate<current_date then 1 else 0 end),0) as overdue_count,"
+          + "coalesce(sum(case when i.status='FAILED' then 1 else 0 end),0) as failed_count"
+          + INVOICE_FROM
+          + INVOICE_WHERE;
+
+  public static final String Q_68 =
+      "select u.id as id,u.runCode as runCode,u.tenantId as tenantId,"
+          + "u.fromVersion as fromVersion,u.targetVersion as targetVersion,u.toVersion as toVersion,"
+          + "u.status as status,u.failedScript as failedScript,u.errorMessage as errorMessage,"
+          + "u.startedAt as startedAt,u.finishedAt as finishedAt,u.durationMs as durationMs"
+          + " from TenantSchemaUpgrade u where (?1=false or u.runCode=?2)"
+          + " and (?3=false or u.tenantId=?4) and (?5=false or u.status=?6)";
+
+  public static final String Q_69 = Q_68 + " order by u.id limit ?7 offset ?8";
+
+  public static final String Q_72 = "select count(u) from TenantSchemaUpgrade u"
+      + " where (?1=false or u.runCode=?2) and (?3=false or u.tenantId=?4)"
+      + " and (?5=false or u.status=?6)";
+
+  public static final String Q_73 =
+      "select i.id as id,i.invoiceNumber as invoiceNo,i.amount,"
+          + "cast(i.createdAt as LocalDate) as issueDate,i.dueDate as dueDate,i.status,"
+          + "i.paidAt as paidAt,s.id as subscriptionId,s.startDate as startDate,"
+          + "s.endDate as endDate,p.packageName as packageName"
+          + " from Invoice i left join TenantSubscription s on s.id=i.subscriptionId"
+          + " left join ServicePackage p on p.id=s.packageId"
+          + " where i.tenantId=?1 and (?2=false or i.status in ?3)";
+
+  public static final String Q_74 = Q_73 + " order by i.createdAt desc,i.id desc limit ?4 offset ?5";
+
+  public static final String Q_75 =
+      "select count(i) from Invoice i where i.tenantId=?1 and (?2=false or i.status in ?3)";
+
+  /** Nhật ký kiểm toán nền tảng; detail JSON được đọc bằng json_value thay cho ->> / regex của PG. */
+  private static final String AUDIT_FROM =
+      " from PlatformAuditLog l left join SystemAdmin a on a.id=l.actorAdminId"
+          + " left join Tenant t on t.id=json_value(l.detail,'$.tenantId' returning Long)";
+
+  private static final String AUDIT_WHERE =
+      " where (?1=false or cast(l.createdAt as LocalDate)>=?2)"
+          + " and (?3=false or cast(l.createdAt as LocalDate)<=?4)"
+          + " and (?5=false or l.action in ?6)"
+          + " and (?7=false or json_value(l.detail,'$.tenantId' returning Long)=?8)";
+
+  public static final String Q_80 =
+      "select l.id as id,l.createdAt as created_at,l.actorAdminId as actor_admin_id,"
+          + "a.fullName as actor_name,l.action as action,l.detail as detail,"
+          + "t.id as tenant_id,t.code as tenant_code,t.displayName as tenant_name"
+          + AUDIT_FROM
+          + AUDIT_WHERE
+          + " order by l.createdAt desc,l.id desc limit ?9 offset ?10";
+
+  public static final String Q_84 = "select count(l)" + AUDIT_FROM + AUDIT_WHERE;
+
+  public static final String Q_112 =
+      "select a.id as id,a.username as username,a.fullName as fullName,a.email as email,"
+          + "a.status as status,a.lastLoginAt as lastLoginAt,a.lockedUntil as lockedUntil,"
+          + "a.createdAt as createdAt"
+          + " from SystemAdmin a"
+          + " where (?1=false or a.status=?2)"
+          + " and (?3=false or lower(a.username) like lower(?4)"
+          + " or lower(coalesce(a.fullName,'')) like lower(?5)"
+          + " or lower(coalesce(a.email,'')) like lower(?6))";
+
+  public static final String Q_113 = Q_112 + " order by a.createdAt desc,a.id desc limit ?7 offset ?8";
+
+  public static final String Q_115 = "select count(a) from SystemAdmin a"
+      + " where (?1=false or a.status=?2)"
+      + " and (?3=false or lower(a.username) like lower(?4)"
+      + " or lower(coalesce(a.fullName,'')) like lower(?5)"
+      + " or lower(coalesce(a.email,'')) like lower(?6))";
 
   // ---- Danh sách tenant (sysadmin): scalar subquery tương quan thay lateral active_subscription ----
 

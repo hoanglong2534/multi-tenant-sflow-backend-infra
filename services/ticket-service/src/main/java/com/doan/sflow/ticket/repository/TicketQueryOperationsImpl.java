@@ -7,9 +7,7 @@ import java.sql.Date;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import org.hibernate.Session;
 
 /** Custom repository implementation — EntityManager được Spring Data inject, không phải service. */
 public class TicketQueryOperationsImpl implements TicketQueryOperations {
@@ -18,13 +16,6 @@ public class TicketQueryOperationsImpl implements TicketQueryOperations {
 
   public TicketQueryOperationsImpl(EntityManager em) {
     this.em = em;
-  }
-
-  @Override
-  public boolean isPostgreSQL() {
-    return em.unwrap(Session.class)
-        .doReturningWork(connection ->
-            connection.getMetaData().getDatabaseProductName().toLowerCase(Locale.ROOT).contains("postgresql"));
   }
 
   @Override
@@ -103,17 +94,6 @@ public class TicketQueryOperationsImpl implements TicketQueryOperations {
   @Override
   public int execute(String hql, Object... args) {
     return bind(em.createQuery(hql), args).executeUpdate();
-  }
-
-  @Override
-  public int nativeUpdate(String sql, Object... args) {
-    return bind(em.createNativeQuery(sql), args).executeUpdate();
-  }
-
-  @Override
-  public <T> T nativeScalar(String sql, Class<T> type, Object... args) {
-    Object value = bind(em.createNativeQuery(sql), args).getSingleResult();
-    return value == null ? null : type.cast(value);
   }
 
   @Override

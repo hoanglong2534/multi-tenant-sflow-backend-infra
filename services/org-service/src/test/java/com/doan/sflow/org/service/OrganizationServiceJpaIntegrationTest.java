@@ -53,6 +53,7 @@ class OrganizationServiceJpaIntegrationTest {
           "KNOWLEDGE_QUERY");
 
   @Autowired private OrganizationService service;
+  @Autowired private com.doan.sflow.master.repository.MasterQueryRepository masterQuery;
   @Autowired private OrgInfrastructureRepository infrastructure;
   @Autowired private JdbcTemplate jdbc;
   @Autowired private EntityManager entityManager;
@@ -137,6 +138,20 @@ class OrganizationServiceJpaIntegrationTest {
             .expiresAt(Instant.now().plusSeconds(120))
             .build();
     return new JwtAuthenticationToken(jwt);
+  }
+
+  /** requirePlatformAdmin và setPlatformAdminStatus đọc count(a) — phải dùng Long.class. */
+  @Test
+  void quanTriNenTangChayDuocCountLong() {
+    var a = masterQuery.save(com.doan.sflow.domain.master.SystemAdmin.builder()
+        .username("platform_a").passwordHash("x").fullName("A")
+        .email("a@example.com").status("ACTIVE").createdAt(java.time.OffsetDateTime.now()).build());
+    var b = masterQuery.save(com.doan.sflow.domain.master.SystemAdmin.builder()
+        .username("platform_b").passwordHash("x").fullName("B")
+        .email("b@example.com").status("ACTIVE").createdAt(java.time.OffsetDateTime.now()).build());
+    assertThat(service.platformAdmins(a.getId(), 0, 10, null, null).getData()).isNotEmpty();
+    assertThat(service.setPlatformAdminStatus(a.getId(), b.getId(), "INACTIVE"))
+        .containsEntry("status", "INACTIVE");
   }
 
   @Test

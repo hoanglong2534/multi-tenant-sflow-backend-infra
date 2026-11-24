@@ -1,6 +1,7 @@
 package com.doan.sflow.ticket.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.doan.sflow.response.PageResult;
 import java.time.LocalDate;
@@ -71,6 +72,67 @@ class TicketApplicationServiceJpaIntegrationTest {
             + "can_delegate,created_at,approver_type,assignment_strategy)"
             + " values(100,1,'Bước một','APPROVAL','USER','{\"userId\":8}',1,true,current_timestamp,"
             + "'SPECIFIC_USER','ROUND_ROBIN')");
+  }
+
+  @Autowired private com.doan.sflow.ticket.repository.TicketJpaSupport ticketJpa;
+
+  /** HQL cảnh báo cấu hình dashboard phải join đúng root (TicketStep left join WorkflowStep). */
+  @Test
+  void dashboardConfigWarningsChayDuocHql() {
+    String hql = com.doan.sflow.ticket.repository.TicketQueryText.Q_55
+        + com.doan.sflow.ticket.repository.TicketQueryText.Q_82
+        + com.doan.sflow.ticket.repository.TicketQueryText.Q_83
+        + com.doan.sflow.ticket.repository.TicketQueryText.Q_84
+        + com.doan.sflow.ticket.repository.TicketQueryText.Q_85;
+    assertThat(ticketJpa.rowsLimited(hql, 100, 7L)).isNotNull();
+
+    String missingRule =
+        com.doan.sflow.ticket.repository.TicketQueryText.Q_86
+            + com.doan.sflow.ticket.repository.TicketQueryText.Q_87
+            + " and s.assignmentType in ('ROLE','DEPARTMENT_HEAD','DIRECT_MANAGER','SUBMITTER_DEPT_HEAD')"
+            + com.doan.sflow.ticket.repository.TicketQueryText.Q_88;
+    assertThat(ticketJpa.rows(missingRule)).isNotNull();
+  }
+
+  /** Báo cáo phải chạy được HQL join phòng ban theo đường dẫn entity (u.department.id). */
+  @Test
+  void reportRowsChayDuocHql() {
+    String hql = com.doan.sflow.ticket.repository.TicketQueryText.Q_96
+        + "t.submittedAt as submittedAt,t.completedAt as completedAt,"
+        + "d.id as departmentId,d.name as departmentName,u.fullName as submitterName,"
+        + "f.id as formId,f.formCode as formCode,"
+        + "f.name as formName,c.id as categoryId,c.name as categoryName)"
+        + com.doan.sflow.ticket.repository.TicketQueryText.Q_97
+        + com.doan.sflow.ticket.repository.TicketQueryText.Q_98
+        + com.doan.sflow.ticket.repository.TicketQueryText.Q_99
+        + com.doan.sflow.ticket.repository.TicketQueryText.Q_100
+        + " where 1=1"
+        + com.doan.sflow.ticket.repository.TicketQueryText.Q_101;
+    assertThat(ticketJpa.rows(hql)).isNotNull();
+  }
+
+  /** Form không tồn tại phải trả MSG-32/404, không phải 200 object rỗng làm RAG lỗi parse. */
+  @Test
+  void formCatalogKhongTimThayTra404() {
+    assertThatThrownBy(() -> tickets.formCatalogDetail(99999L, 7L))
+        .isInstanceOf(com.doan.sflow.exception.BusinessException.class)
+        .satisfies(error -> {
+          com.doan.sflow.exception.BusinessException business =
+              (com.doan.sflow.exception.BusinessException) error;
+          assertThat(business.getCode()).isEqualTo("MSG-32");
+          assertThat(business.getStatus()).isEqualTo(org.springframework.http.HttpStatus.NOT_FOUND);
+        });
+  }
+
+  /** Yêu cầu hiệu chỉnh đọc submissionRound (Integer) — trước đây ép Long gây 500. */
+  @Test
+  void requestRevisionKhongLoiKieuScalar() {
+    Map<String, Object> created =
+        tickets.create(7, Map.of("formId", 10, "values", Map.of("title", "Đơn thử")));
+    long id = ((Number) created.get("id")).longValue();
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn thử")));
+    assertThat(tickets.action(id, 8, "REVISION_REQUESTED", "Xin bổ sung"))
+        .containsEntry("status", "REVISION_REQUESTED");
   }
 
   @Test

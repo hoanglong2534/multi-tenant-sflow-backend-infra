@@ -89,12 +89,12 @@ public final class TicketQueryText {
   public static final String Q_79 = "select count(u) from User u where u.status not in ('ANONYMIZED','INACTIVE')";
   public static final String Q_80 = "select count(d) from Department d";
   public static final String Q_81 = "select count(f) from FormTemplate f where f.status='PUBLISHED'";
-  public static final String Q_82 = "coalesce(s.stepName,w.name,'') as stepName) from TicketStep s, Ticket t";
-  public static final String Q_83 = " left join WorkflowStep w on w.id=s.workflowStepId";
+  public static final String Q_82 = "coalesce(s.stepName,w.name,'') as stepName) from TicketStep s left join WorkflowStep w on w.id=s.workflowStepId";
+  public static final String Q_83 = ", Ticket t";
   public static final String Q_84 = " where t.id=s.ticketId and t.status='PENDING' and s.status='PENDING'";
   public static final String Q_85 = " and s.assigneeUserId=?1 and s.createdFrom='ADMIN_FALLBACK' order by t.createdAt";
   public static final String Q_86 = "select distinct new map(w.id as workflowId,w.name as workflowName) from Workflow w, WorkflowStep s";
-  public static final String Q_87 = " where s.workflowId=w.id and w.status='PUBLISHED' and s.stepType='APPROVAL'";
+  public static final String Q_87 = " where s.workflow.id=w.id and w.status='PUBLISHED' and s.stepType='APPROVAL'";
   public static final String Q_88 = " and s.assignmentStrategy is null order by w.name";
   public static final String Q_89 = "select count(l) from OrgLevel l";
   public static final String Q_90 = "select count(p) from Position p";
@@ -105,9 +105,9 @@ public final class TicketQueryText {
   public static final String Q_95 = " where t.status<>'DRAFT'";
   public static final String Q_96 = "select new map(t.id as id,t.ticketCode as ticketCode,t.status as status,";
   public static final String Q_97 = " from Ticket t join User u on u.id=t.submitterId";
-  public static final String Q_98 = " left join Department d on d.id=u.departmentId";
+  public static final String Q_98 = " left join Department d on d.id=u.department.id";
   public static final String Q_99 = " left join FormTemplate f on f.id=t.formId";
-  public static final String Q_100 = " left join FormCategory c on c.id=f.categoryId";
+  public static final String Q_100 = " left join FormCategory c on c.id=f.category.id";
   public static final String Q_101 = " order by case when t.submittedAt is null then 1 else 0 end,t.submittedAt desc,t.id desc";
   public static final String Q_102 = "select new map(f.id as id,f.formCode as formCode,f.name as formName,f.description as description,";
   public static final String Q_103 = "(select count(ff) from FormField ff where ff.form.id=f.id) as fieldCount,";

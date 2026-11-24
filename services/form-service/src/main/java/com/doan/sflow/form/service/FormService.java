@@ -346,6 +346,9 @@ public class FormService {
     long target = ((Number) editable.get("id")).longValue();
     Set<String> keys = new HashSet<>();
     fieldRepository.deleteByFormId(target);
+    // Spring Data xoá theo derived query chỉ xếp DELETE vào hàng đợi; flush ngay để DELETE chạy
+    // trước INSERT khi khôi phục snapshot có cùng field_key (tránh trùng unique constraint).
+    fieldRepository.flush();
     FormTemplate form = templateRepository.getReferenceById(target);
     int order = 0;
     for (Map<String, Object> field : fields) {

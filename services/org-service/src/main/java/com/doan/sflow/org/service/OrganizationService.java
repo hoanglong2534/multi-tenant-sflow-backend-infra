@@ -3437,9 +3437,9 @@ public class OrganizationService {
   }
 
   private int activeSubscriptionCount(long id) {
-    Integer n =
-        masterQuery.scalar(MasterJpaQueryText.Q_3805, Integer.class, id);
-    return n == null ? 0 : n;
+    Long n =
+        masterQuery.scalar(MasterJpaQueryText.Q_3805, Long.class, id);
+    return n == null ? 0 : n.intValue();
   }
 
   private boolean overLimitForAssignedTenants(long id, Map<String, Object> limits) {
@@ -4065,12 +4065,13 @@ public class OrganizationService {
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String like = q == null ? null : "%" + q.trim() + "%";
+    // Q_112/Q_115 có đúng 6 tham số: cờ trạng thái, trạng thái, cờ tìm kiếm, giá trị tìm kiếm,
+    // và hai like (fullName, email). Thêm một like thừa làm lệch cả size/offset gây lỗi 500.
     Object[] args = {
         status != null,
         status == null ? "" : status,
         q != null,
         q == null ? "" : q,
-        like == null ? "" : like,
         like == null ? "" : like,
         like == null ? "" : like
     };
@@ -4152,8 +4153,8 @@ public class OrganizationService {
       throw error("MSG-58", "targetStatus chỉ nhận ACTIVE hoặc INACTIVE", HttpStatus.BAD_REQUEST);
     Map<String, Object> target = platformAdmin(id);
     if ("INACTIVE".equals(status) && "ACTIVE".equals(target.get("status"))) {
-      Integer remaining =
-          masterQuery.scalar(MasterJpaQueryText.Q_4551, Integer.class, id);
+      Long remaining =
+          masterQuery.scalar(MasterJpaQueryText.Q_4551, Long.class, id);
       if (remaining == null || remaining == 0)
         throw error(
             "MSG-71",
@@ -4194,8 +4195,8 @@ public class OrganizationService {
   }
 
   private void requirePlatformAdmin(long actor) {
-    Integer n =
-        masterQuery.scalar(MasterJpaQueryText.Q_4599, Integer.class, actor);
+    Long n =
+        masterQuery.scalar(MasterJpaQueryText.Q_4599, Long.class, actor);
     if (n == null || n == 0)
       throw error(
           "MSG-30",

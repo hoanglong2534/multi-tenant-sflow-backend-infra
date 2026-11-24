@@ -68,6 +68,26 @@ class HqlValidationTest {
     assertThat(failures).isEmpty();
   }
 
+  /** count(*) trả Long trên PostgreSQL/H2: không được đọc vào Integer.class (lỗi 500 MSG-50). */
+  @Test
+  void countQueriesKhongDocBangInteger() throws Exception {
+    String source =
+        java.nio.file.Files.readString(
+            java.nio.file.Path.of("src/main/java/com/doan/sflow/org/service/OrganizationService.java"));
+    List<String> bad = new ArrayList<>();
+    for (Field field : MasterJpaQueryText.class.getDeclaredFields()) {
+      if (field.getType() != String.class || !field.getName().startsWith("Q_")) continue;
+      String hql = (String) field.get(null);
+      if (!hql.stripLeading().toLowerCase().startsWith("select count(")) continue;
+      if (java.util.regex.Pattern.compile(
+              "\\b" + field.getName() + "\\s*,\\s*Integer\\.class")
+          .matcher(source)
+          .find())
+        bad.add(field.getName());
+    }
+    assertThat(bad).isEmpty();
+  }
+
   /** Danh sách tenant phải chạy được với mọi biến thể sort và cả hai dạng bộ lọc (rỗng/có giá trị). */
   @Test
   void tenantListSortVaFilterChayDuoc() {

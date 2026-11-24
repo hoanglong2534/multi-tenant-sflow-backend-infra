@@ -1512,8 +1512,10 @@ public class TicketApplicationService {
   }
 
   private Map<String, Object> requireRow(Map<String, Object> row) {
-    // SQL cũ dùng queryForMap: thiếu bản ghi là lỗi hệ thống, không phải MSG-32/JSON rỗng.
-    if (row == null) throw new EmptyResultDataAccessException(1);
+    // Repository proxy của Spring Data đổi null thành Map rỗng, nên phải kiểm tra cả hai.
+    // Trả MSG-32/404 thay vì 200 với object thiếu khoá (RAG không parse được FormStructure).
+    if (row == null || row.isEmpty())
+      throw error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND);
     return row;
   }
 
@@ -1649,8 +1651,8 @@ public class TicketApplicationService {
       completeStep(step, comment, now);
       skipOtherPending(id, stepId);
     } else if (revision) {
-      Long round = jpa.scalar(
-          TicketQueryText.Q_123, Long.class, id);
+      Integer round = jpa.scalar(
+          TicketQueryText.Q_123, Integer.class, id);
       Map<String, Object> previous =
           jpa.firstRow(
               TicketQueryText.Q_124,

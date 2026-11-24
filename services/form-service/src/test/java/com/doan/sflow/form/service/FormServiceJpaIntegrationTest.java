@@ -46,6 +46,23 @@ class FormServiceJpaIntegrationTest {
             + " values(1,1,'Bước một','APPROVAL',1,'STEP_TEST','[{\"fieldKey\":\"missing\"}]',false,current_timestamp)");
   }
 
+  /** Khôi phục snapshot trùng field_key với bản hiện tại phải xoá rồi flush trước khi chèn. */
+  @Test
+  void restoreSnapshotTrungFieldKeyKhongLoiUnique() {
+    jdbc.update("update form_templates set status='PUBLISHED' where id=100");
+    jdbc.update(
+        "insert into form_versions(form_id,version_number,fields_snapshot,published_at,published_by)"
+            + " values(100,1,?,current_timestamp,7)",
+        "[{\"fieldKey\":\"title\",\"fieldType\":\"TEXT\",\"label\":\"Tiêu đề cũ\","
+            + "\"required\":true,\"sortOrder\":0,\"validationRules\":{},\"options\":[]}]");
+
+    Map<String, Object> restored = service.restore(100, 1);
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> fields = (List<Map<String, Object>>) restored.get("fields");
+    assertThat(fields).extracting(field -> field.get("fieldKey")).containsExactly("title");
+    assertThat(fields.getFirst()).containsEntry("fieldLabel", "Tiêu đề cũ");
+  }
+
   @Test
   void detailTraVeDayDuHopDong() {
     Map<String, Object> detail = service.detail(100);

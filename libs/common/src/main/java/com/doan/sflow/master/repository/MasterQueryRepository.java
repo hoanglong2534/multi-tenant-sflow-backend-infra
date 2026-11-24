@@ -3,10 +3,12 @@ package com.doan.sflow.master.repository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import jakarta.persistence.Tuple;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -127,6 +129,24 @@ public class MasterQueryRepository {
     return result.isEmpty() ? null : result.getFirst();
   }
 
+  /**
+   * Trả về map hàng dạng {@link ArrayList} có thể mutate. Code service được giữ nguyên từ thời
+   * {@code JdbcTemplate.queryForList()} (vốn trả list mutable) nên không được dùng {@code
+   * Stream.toList()} ở đây.
+   */
+  private List<Map<String, Object>> mutableTuples(Query query) {
+    List<?> result = query.getResultList();
+    return result.stream()
+        .map(Tuple.class::cast)
+        .map(
+            tuple -> {
+              Map<String, Object> row = new LinkedHashMap<>();
+              for (var element : tuple.getElements()) row.put(element.getAlias(), tuple.get(element));
+              return row;
+            })
+        .collect(Collectors.toCollection(ArrayList::new));
+  }
+
   @SuppressWarnings("unchecked")
   public <T> List<T> nativeScalars(String sql, Class<T> type, Object... args) {
     Query query = bind(entityManager.createNativeQuery(sql), args);
@@ -137,16 +157,7 @@ public class MasterQueryRepository {
   @SuppressWarnings("unchecked")
   public List<Map<String, Object>> nativeRows(String sql, Object... args) {
     Query query = bind(entityManager.createNativeQuery(sql, Tuple.class), args);
-    List<?> result = query.getResultList();
-    return result.stream()
-        .map(Tuple.class::cast)
-        .map(
-            tuple -> {
-              Map<String, Object> row = new LinkedHashMap<>();
-              for (var element : tuple.getElements()) row.put(element.getAlias(), tuple.get(element));
-              return row;
-            })
-        .toList();
+    return mutableTuples(query);
   }
 
   /** Giữ ngữ nghĩa "on conflict do nothing" của SQL gốc. */
@@ -160,16 +171,7 @@ public class MasterQueryRepository {
   }
 
   private List<Map<String, Object>> tuples(Query query) {
-    List<?> result = query.getResultList();
-    return result.stream()
-        .map(Tuple.class::cast)
-        .map(
-            tuple -> {
-              Map<String, Object> row = new LinkedHashMap<>();
-              for (var element : tuple.getElements()) row.put(element.getAlias(), tuple.get(element));
-              return row;
-            })
-        .toList();
+    return mutableTuples(query);
   }
 
   private Query bind(Query query, Object[] args) {

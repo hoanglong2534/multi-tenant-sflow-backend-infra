@@ -3,9 +3,11 @@ package com.doan.sflow.org.repository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import jakarta.persistence.Tuple;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 /** Custom repository implementation — entity được inject bởi Spring Data, không phải service. */
 public class TenantQueryOperationsImpl implements TenantQueryOperations {
@@ -19,16 +21,7 @@ public class TenantQueryOperationsImpl implements TenantQueryOperations {
   @Override
   public List<Map<String, Object>> rows(String hql, Object... args) {
     Query query = bind(entityManager.createQuery(hql, Tuple.class), args);
-    List<?> result = query.getResultList();
-    return result.stream()
-        .map(Tuple.class::cast)
-        .map(
-            tuple -> {
-              Map<String, Object> row = new LinkedHashMap<>();
-              for (var element : tuple.getElements()) row.put(element.getAlias(), tuple.get(element));
-              return row;
-            })
-        .toList();
+    return mutableTuples(query);
   }
 
   @Override
@@ -36,6 +29,14 @@ public class TenantQueryOperationsImpl implements TenantQueryOperations {
     Query query = bind(entityManager.createQuery(hql, Tuple.class), args);
     query.setMaxResults(limit);
     query.setFirstResult(offset);
+    return mutableTuples(query);
+  }
+
+  /**
+   * Service vẫn mutate list hàng như thời {@code JdbcTemplate.queryForList()}, nên trả {@link
+   * ArrayList} thay vì {@code Stream.toList()} (immutable).
+   */
+  private List<Map<String, Object>> mutableTuples(Query query) {
     List<?> result = query.getResultList();
     return result.stream()
         .map(Tuple.class::cast)
@@ -45,7 +46,7 @@ public class TenantQueryOperationsImpl implements TenantQueryOperations {
               for (var element : tuple.getElements()) row.put(element.getAlias(), tuple.get(element));
               return row;
             })
-        .toList();
+        .collect(Collectors.toCollection(ArrayList::new));
   }
 
   @Override
@@ -115,6 +116,11 @@ public class TenantQueryOperationsImpl implements TenantQueryOperations {
     Query query = bind(entityManager.createNativeQuery(sql), args);
     List<T> result = (List<T>) query.getResultList();
     return result.isEmpty() ? null : result.getFirst();
+  }
+
+  @Override
+  public int nativeUpdate(String sql, Object... args) {
+    return bind(entityManager.createNativeQuery(sql), args).executeUpdate();
   }
 
   private Query bind(Query query, Object[] args) {

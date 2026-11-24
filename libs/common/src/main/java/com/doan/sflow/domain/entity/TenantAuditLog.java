@@ -45,6 +45,7 @@ public class TenantAuditLog {
   @Builder.Default
   private String detail = "{}";
 
+  @JdbcTypeCode(SqlTypes.INET)
   @Column(name = "ip_address", columnDefinition = "inet")
   private String ipAddress;
 

@@ -137,8 +137,8 @@ public final class OrgQueryText {
   public static final String Q_131 = "(select count(c) from Department c where c.parent.id=d.id) as childCount";
   public static final String Q_132 = "select count(d)";
   public static final String Q_133 = " from Department d left join d.orgLevel l where d.id=?1";
-  public static final String Q_134 = "select count(u) from User u where u.department.id=?1 and u.status='ACTIVE'";
-  public static final String Q_135 = "update User u set u.department=null where u.department.id=?1 and u.status<>'ACTIVE'";
+  public static final String Q_134 = "select count(u) from User u where u.department.id=?1 and (u.status is null or u.status<>'ANONYMIZED')";
+  public static final String Q_135 = "update User u set u.department=null where u.department.id=?1 and u.status='ANONYMIZED'";
   public static final String Q_136 = "select u.id as id,u.username as username,u.fullName as full_name,u.email as email,";
   public static final String Q_137 = "u.status as status from User u where u.department.id=?1 order by u.fullName,u.id";
   public static final String Q_138 = "select p.id as id,p.name as name,p.description as description from Position p order by p.name,p.id";
@@ -155,19 +155,19 @@ public final class OrgQueryText {
   public static final String Q_149 = "delete from PositionRole pr where pr.position.id=?1";
   public static final String Q_151 = "select count(pr) from PositionRole pr where pr.id.positionId=?1 and pr.id.roleId=?2";
   public static final String Q_152 = "select u.id from User u where u.position.id=?1";
-  public static final String Q_153 = "select count(u) from User u where u.position.id=?1 and u.status='ACTIVE'";
-  public static final String Q_154 = "update User u set u.position=null where u.position.id=?1 and u.status<>'ACTIVE'";
+  public static final String Q_153 = "select count(u) from User u where u.position.id=?1 and (u.status is null or u.status<>'ANONYMIZED')";
+  public static final String Q_154 = "update User u set u.position=null where u.position.id=?1 and u.status='ANONYMIZED'";
   public static final String Q_155 = "select r.id as id,r.name as name,r.description as description,r.isSystem as is_system from Role r order by r.name";
   public static final String Q_156 = "select r.id from Role r order by ";
   public static final String Q_157 = "select count(r) from Role r";
   public static final String Q_158 = "select r.id as id,r.roleCode as roleCode,r.name as roleName,r.description as description,";
   public static final String Q_159 = "r.isSystem as isSystem,r.createdAt as createdAt from Role r where r.id=?1";
   public static final String Q_160 = "select count(rp) from RolePermission rp where rp.id.roleId=?1";
-  public static final String Q_161 = "select ur.id.userId from UserRole ur where ur.role.id=?1 and ur.user.status='ACTIVE'";
-  public static final String Q_162 = "select u.id from User u, PositionRole pr where pr.role.id=?1 and pr.position.id=u.position.id and u.status='ACTIVE'";
+  public static final String Q_161 = "select ur.id.userId from UserRole ur where ur.role.id=?1 and (ur.user.status is null or ur.user.status<>'ANONYMIZED')";
+  public static final String Q_162 = "select u.id from User u, PositionRole pr where pr.role.id=?1 and pr.position.id=u.position.id and (u.status is null or u.status<>'ANONYMIZED')";
   public static final String Q_163 = "select r.id as id,r.name as name,r.description as description,r.isSystem as is_system from Role r where r.id=?1";
   public static final String Q_164 = "select rp.id.permissionCode from RolePermission rp where rp.id.roleId=?1 order by rp.id.permissionCode";
-  public static final String Q_165 = "select ur from UserRole ur join ur.user u where ur.role.id=?1 and u.status<>'ACTIVE'";
+  public static final String Q_165 = "select ur from UserRole ur join ur.user u where ur.role.id=?1 and u.status='ANONYMIZED'";
   public static final String Q_166 = "delete from PositionRole pr where pr.role.id=?1";
   public static final String Q_167 = " where u.status in ";
   public static final String Q_168 = " and (u.id in (select ur.id.userId from UserRole ur where ur.role.id in ";
@@ -203,6 +203,30 @@ public final class OrgQueryText {
   public static final String Q_199 = "select ur.id.userId from UserRole ur where ur.role.id=?1";
   public static final String Q_200 = "select u.id from User u, PositionRole pr where pr.role.id=?1 and pr.position.id=u.position.id";
   public static final String Q_201 = "select pg_advisory_xact_lock(hashtext('sflow.department-code'), hashtext(lower(?1)))";
+  // Upsert nguyên tử (check-then-insert có thể đụng khoá trùng khi chạy đồng thời).
+  public static final String Q_150 =
+      "insert into position_roles(position_id,role_id) values(?1,?2) on conflict do nothing";
+  public static final String Q_196 =
+      "insert into user_roles(user_id,role_id) values(?1,?2) on conflict do nothing";
+
+  // Metadata/chạy trên CSDL do TenantContext định tuyến — không được gọi qua master EM.
+  public static final String Q_TENANT_TABLE_EXISTS =
+      "select exists(select 1 from information_schema.tables"
+          + " where table_schema=current_schema() and lower(table_name)=lower(?1))";
+  public static final String Q_TENANT_FLYWAY_TABLE_EXISTS =
+      "select exists(select 1 from information_schema.tables"
+          + " where table_schema=?1 and table_name='flyway_schema_history')";
+  public static final String Q_TENANT_FLYWAY_LATEST_PREFIX = "select version from \"";
+  public static final String Q_TENANT_FLYWAY_LATEST_SUFFIX =
+      "\".flyway_schema_history where success=true and version is not null"
+          + " order by installed_rank desc limit 1";
+  public static final String Q_TENANT_BASE_TABLES_ORDERED =
+      "select table_name from information_schema.tables where table_schema=?1"
+          + " and table_type='BASE TABLE' and table_name <> 'flyway_schema_history' order by table_name";
+  public static final String Q_TENANT_BASE_TABLES =
+      "select table_name from information_schema.tables where table_schema=?1"
+          + " and table_type='BASE TABLE' and table_name <> 'flyway_schema_history'";
+
   public static final String Q_CLUSTER_AVAILABLE_EXTENSIONS =
       "select name from pg_available_extensions where name in ('vector', 'unaccent')";
   public static final String Q_CLUSTER_CREATE_EXTENSION_VECTOR =

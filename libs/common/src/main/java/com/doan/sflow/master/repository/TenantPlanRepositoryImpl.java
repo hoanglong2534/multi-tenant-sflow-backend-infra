@@ -47,6 +47,20 @@ public class TenantPlanRepositoryImpl implements TenantPlanRepository {
         .build();
   }
 
+  @Override
+  public TenantPlan findPackageFeaturesByTenantCode(String tenantCode) {
+    Tenant tenant = tenants.findByCode(tenantCode).orElse(null);
+    if (tenant == null || tenant.getPackageId() == null)
+      return TenantPlan.builder().ticketsEnabled(true).build();
+    ServicePackage pkg = packages.findById(tenant.getPackageId()).orElse(null);
+    if (pkg == null) return TenantPlan.builder().ticketsEnabled(true).build();
+    return TenantPlan.builder()
+        .ticketsEnabled(feature(pkg.getFeaturesJson(), "tickets", true))
+        .reportEnabled(feature(pkg.getFeaturesJson(), "report", false))
+        .aiEnabled(feature(pkg.getFeaturesJson(), "ai", false))
+        .build();
+  }
+
   private ServicePackage currentPackage(Tenant tenant) {
     List<TenantSubscription> active =
         subscriptions.findCurrent(tenant.getId(), CURRENT_STATUSES, LocalDate.now());

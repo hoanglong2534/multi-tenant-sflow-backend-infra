@@ -386,7 +386,12 @@ public class FormService {
     List<?> fields = (List<?>) form.get("fields");
     List<Map<String, Object>> missing = missingConditions(id, linkedWorkflow(id));
     boolean hasWorkflow = form.get("workflowId") instanceof Number;
-    boolean publishedWorkflow = "PUBLISHED".equals(form.get("workflowStatus"));
+    // `normalizeFormRow` gộp trạng thái quy trình vào `workflow.status` và xoá khoá phẳng
+    // `workflowStatus`; đọc khoá cũ khiến mẫu đơn mới không bao giờ xuất bản được (BE-98).
+    Object workflowBlock = form.get("workflow");
+    String workflowStatus =
+        workflowBlock instanceof Map<?, ?> workflow ? Objects.toString(workflow.get("status"), null) : null;
+    boolean publishedWorkflow = "PUBLISHED".equals(workflowStatus);
     List<Map<String, Object>> checks = new ArrayList<>();
     checks.add(check(1, !fields.isEmpty(), "Phải có ít nhất một trường"));
     checks.add(check(2, hasWorkflow, "Phải gán quy trình"));

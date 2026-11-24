@@ -192,6 +192,38 @@ class TicketApplicationServiceJpaIntegrationTest {
         .contains(id);
   }
 
+  @Test
+  void buocKhongGiaiDuocNguoiThiGiaoQuanTriDoanhNghiep() {
+    jdbc.update("update users set status='LOCKED' where id=8");
+    jdbc.update(
+        "insert into roles(id,name,role_code,is_system,created_at)"
+            + " values(2,'Quản trị tenant','TENANT_ADMIN',true,current_timestamp)");
+    jdbc.update("insert into user_roles(user_id,role_id) values(9,2)");
+    jdbc.update("insert into role_permissions(role_id,permission_code) values(2,'TICKET_REASSIGN')");
+
+    long id = createDraft("Đơn không có người xử lý");
+    Map<String, Object> submitted =
+        tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn không có người xử lý")));
+
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> steps = (List<Map<String, Object>>) submitted.get("steps");
+    @SuppressWarnings("unchecked")
+    Map<String, Object> assignee = (Map<String, Object>) steps.getFirst().get("assignee");
+    assertThat(assignee).containsEntry("id", 9L);
+    Integer fallback =
+        jdbc.queryForObject(
+            "select count(*) from ticket_steps where ticket_id=? and created_from='ADMIN_FALLBACK'",
+            Integer.class,
+            id);
+    assertThat(fallback).isEqualTo(1);
+
+    // BE-99: ngay cả khi bước không có người giữ, quản trị vẫn phải ghi đè được.
+    jdbc.update("update ticket_steps set assignee_user_id=null where ticket_id=?", id);
+    assertThat(tickets.reassignCandidates(id, 9, null))
+        .extracting(row -> ((Number) row.get("id")).longValue())
+        .contains(7L);
+  }
+
   private long createDraft(String title) {
     Map<String, Object> created =
         tickets.create(7, Map.of("formId", 10, "values", Map.of("title", title)));

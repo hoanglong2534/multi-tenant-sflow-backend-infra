@@ -39,4 +39,7 @@ public interface TenantQueryOperations {
   /** Chỉ cho cấu trúc không diễn đạt được bằng HQL (PostgreSQL advisory lock). */
   @SuppressWarnings("unchecked")
   <T> T nativeScalar(String sql, Class<T> type, Object... args);
+
+  /** Native DML trên CSDL tenant — dùng cho upsert nguyên tử (`on conflict do nothing`). */
+  int nativeUpdate(String sql, Object... args);
 }

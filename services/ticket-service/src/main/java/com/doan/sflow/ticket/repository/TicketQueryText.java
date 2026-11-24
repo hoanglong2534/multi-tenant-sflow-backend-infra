@@ -236,4 +236,15 @@ public final class TicketQueryText {
   public static final String Q_226 = " and exists(select 1 from User x where x.id=?1 and x.status='ACTIVE')";
   public static final String Q_227 = "select count(d) from Delegation d where d.delegatorId=?1 and d.status='ACTIVE'";
   public static final String Q_228 = "select d.delegateId from Delegation d where d.delegatorId=";
+
+  // BE-99: bước không giải được người thì giao quản trị doanh nghiệp (được bảng điều khiển đếm
+  // qua created_from='ADMIN_FALLBACK'); vẫn cho phép ghi đè khi bước chưa có người giữ.
+  public static final String Q_229 =
+      "select u.id from User u where u.status='ACTIVE' and ("
+          + "exists(select 1 from UserRole ur, Role r where ur.user.id=u.id and ur.role.id=r.id"
+          + " and (r.roleCode='TENANT_ADMIN' or r.name='TENANT_ADMIN'))"
+          + " or exists(select 1 from PositionRole pr, User holder, Role r"
+          + " where holder.id=u.id and pr.position.id=holder.position.id and pr.role.id=r.id"
+          + " and (r.roleCode='TENANT_ADMIN' or r.name='TENANT_ADMIN'))) order by u.id";
+  public static final String Q_48_NO_HOLDER = " where u.status='ACTIVE'";
 }

@@ -122,4 +122,16 @@ class FormServiceJpaIntegrationTest {
 
     assertThat(service.publishCheck(100)).hasSize(5);
   }
+
+  @Test
+  void publishCheckDocTrangThaiQuyTrinhTuKhoiWorkflow() {
+    List<Map<String, Object>> checks = service.publishCheck(100);
+
+    assertThat(checks).hasSize(5);
+    // BE-98: workflowStatus bị normalizeFormRow xoá; phải đọc workflow.status.
+    assertThat(checks.get(2))
+        .containsEntry("no", 3)
+        .containsEntry("passed", true);
+    assertThat(checks.get(3)).containsEntry("no", 4).containsEntry("passed", false);
+  }
 }

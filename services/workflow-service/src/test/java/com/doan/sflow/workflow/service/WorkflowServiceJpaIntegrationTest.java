@@ -132,6 +132,18 @@ class WorkflowServiceJpaIntegrationTest {
   }
 
   @Test
+  void diagramTraVeConditionsCuaNode() {
+    Map<String, Object> diagram = service.diagram(1);
+
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> nodes = (List<Map<String, Object>>) diagram.get("nodes");
+    assertThat(nodes).hasSize(1);
+    // FE đọc nodes[].conditions để vẽ điều kiện chuyển bước (contract của bản deploy).
+    assertThat(nodes.getFirst()).containsKey("conditions");
+    assertThat((List<?>) nodes.getFirst().get("conditions")).hasSize(1);
+  }
+
+  @Test
   void candidatesPreviewChayDuocHql() {
     assertThat(
             service.candidatesPreview(

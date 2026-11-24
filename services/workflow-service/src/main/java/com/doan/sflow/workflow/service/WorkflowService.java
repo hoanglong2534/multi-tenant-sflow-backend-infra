@@ -223,6 +223,8 @@ public class WorkflowService {
       node.put("stepOrder", step.get("stepOrder"));
       node.put("assignmentType", step.get("assignmentType"));
       node.put("assignmentValue", decodeJson(step.get("assignmentValue")));
+      // Contract FE /api/workflows/{id}/diagram: mỗi node có `conditions` (đã decode ở stepRows).
+      node.put("conditions", step.get("conditions"));
       nodes.add(node);
       if (previous != null)
         edges.add(Map.of("source", previous.get("id"), "target", node.get("id"), "type", "NEXT"));

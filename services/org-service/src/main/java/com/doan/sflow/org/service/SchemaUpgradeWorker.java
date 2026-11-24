@@ -1,6 +1,7 @@
 package com.doan.sflow.org.service;
 
 import com.doan.sflow.master.repository.SchemaUpgradeRepository;
+import com.doan.sflow.org.repository.OrgInfrastructureRepository;
 import com.doan.sflow.tenancy.TenantContext;
 import com.doan.sflow.tenancy.TenantSchemaMigrationRunner;
 import java.util.List;
@@ -21,6 +22,7 @@ public class SchemaUpgradeWorker {
   private static final Pattern FAILED_SCRIPT = Pattern.compile("(V\\d+__[A-Za-z0-9_.-]+\\.sql)");
 
   private final SchemaUpgradeRepository upgrades;
+  private final OrgInfrastructureRepository infrastructure;
   private final ObjectProvider<TenantSchemaMigrationRunner> migrationRunner;
 
   @Value("${sflow.tenancy.database-per-tenant:false}")
@@ -28,8 +30,10 @@ public class SchemaUpgradeWorker {
 
   public SchemaUpgradeWorker(
       SchemaUpgradeRepository upgrades,
+      OrgInfrastructureRepository infrastructure,
       ObjectProvider<TenantSchemaMigrationRunner> migrationRunner) {
     this.upgrades = upgrades;
+    this.infrastructure = infrastructure;
     this.migrationRunner = migrationRunner;
   }
 
@@ -79,7 +83,9 @@ public class SchemaUpgradeWorker {
       String previous = TenantContext.current();
       try {
         TenantContext.set(tenantCode);
-        if (upgrades.flywayTableExists("public")) return upgrades.latestFlywayVersion("public");
+        // Đọc Flyway history trên CSDL tenant qua EM định tuyến, không phải DB master.
+        if (infrastructure.flywayTableExists("public"))
+          return infrastructure.latestFlywayVersion("public");
       } catch (Exception ex) {
         log.warn("Could not read tenant schema version for {}: {}", tenantCode, ex.getMessage());
       } finally {

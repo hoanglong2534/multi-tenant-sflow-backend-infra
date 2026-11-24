@@ -170,6 +170,16 @@ public class TicketApplicationService {
     for (Map<String, Object> step : steps) {
       String strategy = Objects.toString(step.get("assignment_strategy"), "");
       Long assignee = resolveAssignee(step, actor, id, strategy);
+      String createdFrom = "RULE";
+      // BE-99: không có ứng viên hợp lệ thì giao quản trị doanh nghiệp thay vì để đơn treo không
+      // ai giữ. Nếu vẫn không có (tenant chưa có admin), bước cứ ở lại chờ ghi đè.
+      if (assignee == null) {
+        Long admin = jpa.scalar(TicketQueryText.Q_229, Long.class);
+        if (admin != null && admin != actor) {
+          assignee = admin;
+          createdFrom = "ADMIN_FALLBACK";
+        }
+      }
       Long delegate = assignee == null ? null : activeDelegate(assignee);
       String status = first ? "PENDING" : "WAITING";
       Integer sla = step.get("sla_hours") instanceof Number n ? n.intValue() : null;
@@ -186,7 +196,7 @@ public class TicketApplicationService {
               .stepType(Objects.toString(step.get("step_type"), null))
               .dueDate(noDue || sla == null ? null : now.plusHours(sla))
               .assignedByRule(strategy)
-              .createdFrom("RULE")
+              .createdFrom(createdFrom)
               .startedAt(first ? now : null)
               .build();
       jpa.saveAndFlush(created);
@@ -862,18 +872,21 @@ public class TicketApplicationService {
     if (current.isEmpty())
       throw error("MSG-32", "Không tìm thấy bước đang xử lý", HttpStatus.NOT_FOUND);
     Object holder = current.getFirst().getAssigneeUserId();
-    if (!(holder instanceof Number))
-      throw error("MSG-34", "Bước chưa được giao cho người xử lý", HttpStatus.CONFLICT);
     String like = q == null ? null : "%" + q.toLowerCase(Locale.ROOT) + "%";
     boolean admin = isSystemRoleHolder(actor);
     Set<Long> managed = departmentTree(jpa.list(TicketQueryText.Q_23, Long.class, actor));
     TicketJpaSupport.HqlParams a = new TicketJpaSupport.HqlParams();
+    // BE-99: bước chưa có người giữ vẫn phải cho quản trị ghi đè, nên bỏ điều kiện loại holder.
+    String holderFilter =
+        holder instanceof Number n
+            ? TicketQueryText.Q_48 + a.p(n.longValue())
+            : TicketQueryText.Q_48_NO_HOLDER;
     String hql =
         TicketQueryText.Q_45
             + "d.name as departmentName,p.name as positionName,"
             + TicketQueryText.Q_46
             + TicketQueryText.Q_47
-            + TicketQueryText.Q_48 + a.p(((Number) holder).longValue());
+            + holderFilter;
     if (!admin) {
       if (managed.isEmpty()) return List.of();
       hql += " and u.department.id in " + a.p(managed);

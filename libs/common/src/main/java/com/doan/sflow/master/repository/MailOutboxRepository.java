@@ -51,18 +51,9 @@ public class MailOutboxRepository {
     return query.inWriteTransaction(
         em -> {
           OffsetDateTime now = OffsetDateTime.now();
-          List<MailOutbox> candidates =
-              em.createQuery(
-                      "select m from MailOutbox m where m.status='PENDING' and m.availableAt<=?1"
-                          + " order by m.id",
-                      MailOutbox.class)
-                  .setParameter(1, now)
-                  .setMaxResults(1)
-                  .setLockMode(LockModeType.PESSIMISTIC_WRITE)
-                  .getResultList();
-          if (candidates.isEmpty()) return List.<Map<String, Object>>of();
-          MailOutbox row = candidates.getFirst();
-          if (!"PENDING".equals(row.getStatus())) return List.<Map<String, Object>>of();
+          MailOutbox row = claimOldestPending(em, now);
+          if (row == null || !"PENDING".equals(row.getStatus()))
+            return List.<Map<String, Object>>of();
           return List.of(markClaimed(em, row, false, now));
         });
   }
@@ -75,6 +66,33 @@ public class MailOutboxRepository {
             return List.<Map<String, Object>>of();
           return List.of(markClaimed(em, row, "FAILED".equals(row.getStatus()), OffsetDateTime.now()));
         });
+  }
+
+  /**
+   * PostgreSQL: khoá đúng hàng đầu tiên bằng `for update skip locked` như SQL Production, để hai
+   * lịch scheduler không chờ nhau. H2 (test) dùng pessimistic write của JPA.
+   */
+  private MailOutbox claimOldestPending(EntityManager em, OffsetDateTime now) {
+    if (query.isPostgres()) {
+      @SuppressWarnings("unchecked")
+      List<Long> ids =
+          em.createNativeQuery(
+                  "select id from public.mail_outbox where status='PENDING' and available_at<=?1"
+                      + " order by id for update skip locked limit 1")
+              .setParameter(1, now)
+              .getResultList();
+      return ids.isEmpty() ? null : em.find(MailOutbox.class, ids.getFirst());
+    }
+    List<MailOutbox> candidates =
+        em.createQuery(
+                "select m from MailOutbox m where m.status='PENDING' and m.availableAt<=?1"
+                    + " order by m.id",
+                MailOutbox.class)
+            .setParameter(1, now)
+            .setMaxResults(1)
+            .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+            .getResultList();
+    return candidates.isEmpty() ? null : candidates.getFirst();
   }
 
   /** Ghi nhận đã claim rồi trả bản map giữ nguyên alias cột của câu `returning` cũ. */

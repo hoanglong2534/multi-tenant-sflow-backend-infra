@@ -317,7 +317,9 @@ public class AuthService {
     result.put("isTenantAdmin", isTenantAdmin(id));
     result.put("managedDepartmentIds", jpa.findManagedDepartmentIds(id));
     result.put("actingFor", jpa.findActingFor(id));
-    TenantPlan plan = tenantPlans.findByTenantCode(tenant);
+    // Giữ ngữ nghĩa bản deploy: features lấy từ service_packages của tenants.package_id, không phải
+    // gói trong kỳ thuê bao hiện hành (khác với hàm dùng cho hạn mức ở nơi khác).
+    TenantPlan plan = tenantPlans.findPackageFeaturesByTenantCode(tenant);
     result.put("modules", Map.of(
         "tickets", plan.isTicketsEnabled(),
         "report", plan.isReportEnabled(),

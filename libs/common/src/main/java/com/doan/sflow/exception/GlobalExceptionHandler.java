@@ -3,24 +3,60 @@ package com.doan.sflow.exception;
 import com.doan.sflow.response.ApiError;
 import com.doan.sflow.response.ApiResponse;
 import com.doan.sflow.response.FieldErrorDetail;
+import jakarta.persistence.EntityNotFoundException;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.NoSuchElementException;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.servlet.autoconfigure.MultipartProperties;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
-import org.slf4j.MDC;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
-import org.springframework.dao.OptimisticLockingFailureException;
-import java.time.format.DateTimeParseException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 @Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+  /** Có mặt khi chạy trong service web; trong unit test không có thì dùng mặc định 10 MB. */
+  @Autowired(required = false)
+  private MultipartProperties multipartProperties;
+
+  /** BE-103: findById(...).orElseThrow() không tham số phải là 404 MSG-32, không phải 500. */
+  @ExceptionHandler({NoSuchElementException.class, EntityNotFoundException.class})
+  public ResponseEntity<ApiResponse<Void>> handleMissingEntity(RuntimeException ex) {
+    MDC.put("errorCode", "MSG-32");
+    MDC.put("errorMessage", "Không tìm thấy dữ liệu");
+    ApiError error = ApiError.builder().code("MSG-32").message("Không tìm thấy dữ liệu").build();
+    return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.fail(error));
+  }
+
+  /**
+   * BE-87/BE-88: vượt trần multipart toàn cục là lỗi dữ liệu đầu vào (400 MSG-84), không phải lỗi hệ
+   * thống 500. Các trần riêng của từng ô (avatar 2 MB, tệp đính kèm theo cấu hình trường) vẫn do
+   * service tương ứng kiểm tra trước khi đọc nội dung tệp.
+   */
+  @ExceptionHandler(MaxUploadSizeExceededException.class)
+  public ResponseEntity<ApiResponse<Void>> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
+    String maxSize =
+        multipartProperties == null || multipartProperties.getMaxFileSize() == null
+            ? "10MB"
+            : multipartProperties.getMaxFileSize().toMegabytes() + "MB";
+    String message = "Tệp tải lên vượt quá cỡ tối đa " + maxSize + ". Vui lòng chọn tệp nhỏ hơn.";
+    MDC.put("errorCode", "MSG-84");
+    MDC.put("errorMessage", message);
+    ApiError error = ApiError.builder().code("MSG-84").message(message).build();
+    return ResponseEntity.badRequest().body(ApiResponse.fail(error));
+  }
 
   @ExceptionHandler(BusinessException.class)
   public ResponseEntity<ApiResponse<Void>> handleBusinessException(BusinessException ex) {

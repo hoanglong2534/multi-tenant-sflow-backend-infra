@@ -1,4 +1,9 @@
 spring:
+  servlet:
+    multipart:
+      # BE-88: framework không được chặn tệp 1,5MB trước khi service kịp trả 400 MSG-84.
+      max-file-size: 110MB
+      max-request-size: 120MB
   flyway:
     enabled: true
     baseline-on-migrate: true

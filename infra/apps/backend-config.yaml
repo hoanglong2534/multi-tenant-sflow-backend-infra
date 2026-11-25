@@ -27,6 +27,12 @@ data:
   SFLOW_MAIL_HOST: smtp.zeptomail.com
   SFLOW_MAIL_PORT: "587"
   SFLOW_MAIL_FROM: lienhe@sflow.io.vn
+  # BE-81: public payment page and VNPay sandbox endpoint (secret key lives in sflow-backend-secrets).
+  SFLOW_PAYMENT_PUBLIC_BASE_URL: "https://sflow.io.vn"
+  SFLOW_PAYMENT_VNPAY_URL: "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html"
+  # BE-111: bound provisioning/bootstrap steps so a hung tenant cannot stay RUNNING forever.
+  SFLOW_TENANT_PROVISIONING_STEP_TIMEOUT_SECONDS: "60"
+  SFLOW_TENANT_BOOTSTRAP_TIMEOUT_SECONDS: "30"
   MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info
 # Create Secret sflow-backend-secrets out-of-band before applying the Deployments:
 # kubectl -n sflow-app create secret generic sflow-backend-secrets \

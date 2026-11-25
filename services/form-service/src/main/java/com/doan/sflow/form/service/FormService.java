@@ -144,7 +144,8 @@ public class FormService {
 
   public Map<String, Object> category(long id) {
     Map<String, Object> row = categoryRepository.findCategoryRow(id);
-    if (row == null) throw error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND);
+    if (row == null || row.isEmpty())
+      throw error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND);
     return row;
   }
 
@@ -159,7 +160,10 @@ public class FormService {
             : requestedName.toString().trim();
     if (name.isBlank() || name.length() > 100)
       throw error("MSG-58", "categoryName phải từ 1 đến 100 ký tự", HttpStatus.BAD_REQUEST);
-    FormCategory entity = categoryRepository.findById(id).orElseThrow();
+    FormCategory entity =
+        categoryRepository
+            .findById(id)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy lĩnh vực", HttpStatus.NOT_FOUND));
     entity.setName(name);
     entity.setSortOrder(integer(req.getOrDefault("sortOrder", current.get("sortOrder"))));
     categoryRepository.save(entity);
@@ -176,7 +180,10 @@ public class FormService {
       if (!seen.add(id))
         throw error("MSG-58", "Danh sách lĩnh vực bị trùng ID", HttpStatus.BAD_REQUEST);
       category(id);
-      FormCategory entity = categoryRepository.findById(id).orElseThrow();
+      FormCategory entity =
+        categoryRepository
+            .findById(id)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy lĩnh vực", HttpStatus.NOT_FOUND));
       entity.setSortOrder(integer(item.get("sortOrder")));
       categoryRepository.save(entity);
     }
@@ -309,7 +316,10 @@ public class FormService {
         req.containsKey("formType")
             ? formType(req.get("formType"))
             : String.valueOf(old.get("formType"));
-    FormTemplate entity = templateRepository.findById(target).orElseThrow();
+    FormTemplate entity =
+        templateRepository
+            .findById(target)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy mẫu đơn", HttpStatus.NOT_FOUND));
     entity.setName(name);
     entity.setCategory(categoryId == null ? null : categoryRepository.getReferenceById(categoryId));
     entity.setDescription(req.getOrDefault("description", old.get("description")) == null
@@ -513,13 +523,23 @@ public class FormService {
             .build());
     String code = String.valueOf(form.get("formCode"));
     templateRepository.supersedePublishedForms(code, id, OffsetDateTime.now());
-    FormTemplate entity = templateRepository.findById(id).orElseThrow();
+    FormTemplate entity =
+        templateRepository
+            .findById(id)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy mẫu đơn", HttpStatus.NOT_FOUND));
     entity.setStatus("PUBLISHED");
     entity.setArchiveReason(null);
     entity.setArchivedAt(null);
     entity.setCurrentVersion(version);
     entity.setUpdatedAt(OffsetDateTime.now());
     templateRepository.save(entity);
+    // BE-109: giữ workflow.form_id trỏ tới phiên bản PUBLISHED hiện hành để mọi truy vấn dựa
+    // trên liên kết workflow->form không bị rơi vào phiên bản đã lưu trữ.
+    Long workflowId = linkedWorkflow(id);
+    if (workflowId != null) {
+      workflowRepository.clearFormLinkOnOtherWorkflows(id, workflowId);
+      workflowRepository.setFormLink(id, workflowId);
+    }
     Map<String, Object> result = detail(id);
     audit("FORM_PUBLISH", "FORM", id, Map.of("action", "PUBLISH", "version", version, "actor", actor));
     return result;
@@ -541,18 +561,22 @@ public class FormService {
     String archiveReason = null;
     if (reason != null && !reason.isBlank())
       archiveReason = "SUPERSEDED".equalsIgnoreCase(reason.trim()) ? "SUPERSEDED" : "WITHDRAWN";
-    FormTemplate entity = templateRepository.findById(id).orElseThrow();
+    FormTemplate entity =
+        templateRepository
+            .findById(id)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy mẫu đơn", HttpStatus.NOT_FOUND));
     entity.setStatus("ARCHIVED");
     entity.setArchiveReason(archiveReason);
     entity.setArchivedAt(OffsetDateTime.now());
     entity.setUpdatedAt(OffsetDateTime.now());
     templateRepository.save(entity);
     Map<String, Object> result = detail(id);
-    audit(
-        "FORM_ARCHIVE",
-        "FORM",
-        id,
-        Map.of("action", "ARCHIVE", "reason", archiveReason, "actor", actor));
+    // BE-104: Map.of không chấp nhận giá trị null khi ô lý do được để trống.
+    Map<String, Object> detail = new LinkedHashMap<>();
+    detail.put("action", "ARCHIVE");
+    if (archiveReason != null) detail.put("reason", archiveReason);
+    detail.put("actor", actor);
+    audit("FORM_ARCHIVE", "FORM", id, detail);
     return result;
   }
 
@@ -709,7 +733,8 @@ public class FormService {
   /** Đọc một dòng mẫu đơn dưới dạng Map, dùng chung cho list() và detail(). */
   private Map<String, Object> formRow(long id) {
     Map<String, Object> row = formJpaSupport.findRow(id);
-    if (row == null) throw error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND);
+    if (row == null || row.isEmpty())
+      throw error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND);
     return row;
   }
 
@@ -845,7 +870,10 @@ public class FormService {
   }
 
   private void assignWorkflow(long formId, Long workflowId) {
-    FormTemplate form = templateRepository.findById(formId).orElseThrow();
+    FormTemplate form =
+        templateRepository
+            .findById(formId)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy mẫu đơn", HttpStatus.NOT_FOUND));
     if (workflowId == null) {
       form.setWorkflow(null);
       templateRepository.save(form);
@@ -858,13 +886,14 @@ public class FormService {
             .orElseThrow(() -> error("MSG-32", "Không tìm thấy quy trình", HttpStatus.NOT_FOUND));
     if (!"PUBLISHED".equals(workflow.getStatus()))
       throw error("MSG-81", "Chỉ được gán quy trình đã xuất bản", HttpStatus.UNPROCESSABLE_ENTITY);
-    Long linkedForm = workflow.getFormId();
-    if (templateRepository.existsOtherFormWithWorkflow(workflowId, formId)
-        || linkedForm != null && linkedForm != formId)
-      throw error("MSG-34", "Quy trình đã được gán cho mẫu đơn khác", HttpStatus.CONFLICT);
+    // BE-73: liên kết authoritative là form_templates.workflow_id; một quy trình được dùng
+    // chung bởi nhiều mẫu đơn. Bản nháp mới khi sửa mẫu đã xuất bản cùng form_code nên không
+    // được coi là "mẫu khác" chỉ vì khác khoá dòng (cũng như workflows.form_id legacy).
     form.setWorkflow(workflow);
     templateRepository.save(form);
     // Dual-write for one release: ticket-service still reads workflows.form_id.
+    // Cột legacy này chỉ chứa một khoá, nên với nhiều mẫu dùng chung nó trỏ tới mẫu gán gần nhất;
+    // danh mục tạo đơn phải đọc form_templates.workflow_id (xem báo cáo BE-109).
     workflowRepository.clearFormLinkOnOtherWorkflows(formId, workflowId);
     workflowRepository.setFormLink(formId, workflowId);
   }

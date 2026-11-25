@@ -87,7 +87,7 @@ public class WorkflowService {
   public Map<String, Object> detail(long id) {
     requireWorkflowView();
     Map<String, Object> workflow = jpa.findWorkflowRow(id);
-    if (workflow == null)
+    if (workflow == null || workflow.isEmpty())
       throw error("MSG-32", "Không tìm thấy quy trình hoặc bước", HttpStatus.NOT_FOUND);
     normalizeWorkflowRow(workflow);
     workflow.put("steps", stepRows(id));
@@ -294,7 +294,10 @@ public class WorkflowService {
       throw error("MSG-34", "Hãy ngừng kích hoạt quy trình trước khi sửa", HttpStatus.CONFLICT);
     if (req == null) throw error("MSG-58", "Thiếu nội dung yêu cầu", HttpStatus.BAD_REQUEST);
     Long formId = number(req.containsKey("formId") ? req.get("formId") : w.get("formId"));
-    Workflow workflow = workflowRepository.findById(id).orElseThrow();
+    Workflow workflow =
+        workflowRepository
+            .findById(id)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy quy trình", HttpStatus.NOT_FOUND));
     workflow.setName(Objects.toString(req.getOrDefault("workflowName", req.getOrDefault("name", w.get("workflowName")))));
     Object description = req.getOrDefault("description", w.get("description"));
     workflow.setDescription(description == null ? null : String.valueOf(description));
@@ -351,7 +354,10 @@ public class WorkflowService {
             fields);
       }
     }
-    Workflow workflow = workflowRepository.findById(id).orElseThrow();
+    Workflow workflow =
+        workflowRepository
+            .findById(id)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy quy trình", HttpStatus.NOT_FOUND));
     workflow.setStatus(active ? "PUBLISHED" : "ARCHIVED");
     workflowRepository.save(workflow);
     Map<String, Object> result = detail(id);
@@ -417,7 +423,10 @@ public class WorkflowService {
     String type = raw == null ? null : raw.toString();
     if (type != null && !Set.of("ROUND_ROBIN", "LOAD_BALANCING", "QUEUE", "MANUAL").contains(type))
       throw error("MSG-58", "assignmentRuleType không hợp lệ", HttpStatus.BAD_REQUEST);
-    WorkflowStep step = stepRepository.findByWorkflowIdAndId(workflowId, stepId).orElseThrow();
+    WorkflowStep step =
+        stepRepository
+            .findByWorkflowIdAndId(workflowId, stepId)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy bước quy trình", HttpStatus.NOT_FOUND));
     step.setAssignmentStrategy(type);
     stepRepository.save(step);
     return step(workflowId, stepId);
@@ -428,7 +437,10 @@ public class WorkflowService {
     editable(workflowId);
     step(workflowId, stepId);
     boolean enabled = !Boolean.FALSE.equals(req.get("canDelegate"));
-    WorkflowStep step = stepRepository.findByWorkflowIdAndId(workflowId, stepId).orElseThrow();
+    WorkflowStep step =
+        stepRepository
+            .findByWorkflowIdAndId(workflowId, stepId)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy bước quy trình", HttpStatus.NOT_FOUND));
     step.setCanDelegate(enabled);
     stepRepository.save(step);
     return step(workflowId, stepId);
@@ -478,7 +490,10 @@ public class WorkflowService {
     Object conditions = req.get("conditions");
     if (!(conditions instanceof List<?>))
       throw error("MSG-58", "conditions phải là mảng", HttpStatus.BAD_REQUEST);
-    WorkflowStep step = stepRepository.findByWorkflowIdAndId(workflowId, stepId).orElseThrow();
+    WorkflowStep step =
+        stepRepository
+            .findByWorkflowIdAndId(workflowId, stepId)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy bước quy trình", HttpStatus.NOT_FOUND));
     step.setConditions(json(conditions));
     stepRepository.save(step);
     return step(workflowId, stepId);
@@ -625,7 +640,10 @@ public class WorkflowService {
     if (!Set.of("APPROVAL", "INFO").contains(type)
         || !Set.of("DEPARTMENT_MANAGER", "RANK_THRESHOLD", "SPECIFIC_USER", "SPECIFIC_ROLE", "DEPARTMENT_POOL").contains(approverType))
       throw error("MSG-58", "Loại bước hoặc phân công không hợp lệ", HttpStatus.BAD_REQUEST);
-    WorkflowStep step = stepRepository.findByWorkflowIdAndId(workflowId, stepId).orElseThrow();
+    WorkflowStep step =
+        stepRepository
+            .findByWorkflowIdAndId(workflowId, stepId)
+            .orElseThrow(() -> error("MSG-32", "Không tìm thấy bước quy trình", HttpStatus.NOT_FOUND));
     step.setName(Objects.toString(req.getOrDefault("stepName", req.getOrDefault("name", old.get("stepName")))));
     step.setStepType(type);
     step.setAssignmentType(Objects.toString(a));

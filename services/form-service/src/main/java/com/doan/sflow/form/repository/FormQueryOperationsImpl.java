@@ -2,6 +2,7 @@ package com.doan.sflow.form.repository;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
+import com.doan.sflow.util.QueryResultSupport;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -74,7 +75,7 @@ public class FormQueryOperationsImpl implements FormQueryOperations {
                 entityManager.createQuery("select " + ROW_SELECT + ROW_FROM + " where f.id = :id"),
                 Map.of("id", id))
             .getResultList();
-    return rows.isEmpty() ? null : rows.getFirst();
+    return QueryResultSupport.firstRow(rows);
   }
 
   private String where(FormListFilter filter) {

@@ -1,7 +1,9 @@
 package com.doan.sflow.form.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.response.PageResult;
 import java.util.List;
 import java.util.Map;
@@ -150,5 +152,61 @@ class FormServiceJpaIntegrationTest {
         .containsEntry("no", 3)
         .containsEntry("passed", true);
     assertThat(checks.get(3)).containsEntry("no", 4).containsEntry("passed", false);
+  }
+
+  /** BE-104: ô lý do để trống là hợp lệ; Map.of(reason=null) từng đẩy ra 500. */
+  @Test
+  void archiveKhongCoLyDoVanThanhCong() {
+    Map<String, Object> archived = service.archive(100, null, 7L);
+
+    assertThat(archived).containsEntry("status", "ARCHIVED");
+    assertThat(jdbc.queryForObject("select archive_reason from form_templates where id=100", String.class))
+        .isNull();
+  }
+
+  /** BE-73: giao diện luôn gửi workflowId khi sửa mẫu đã xuất bản. */
+  @Test
+  void suaFormDaXuatBanKemWorkflowIdTaoDraftMoi() {
+    jdbc.update("update form_templates set status='PUBLISHED' where id=100");
+
+    Map<String, Object> result = service.update(100, Map.of("name", "Mẫu thử sửa", "workflowId", 1));
+
+    long newId = ((Number) result.get("id")).longValue();
+    assertThat(result).containsEntry("redirectedFromId", 100L).containsEntry("formCode", "FORM_TEST");
+    assertThat(newId).isNotEqualTo(100L);
+    assertThat(jdbc.queryForObject("select status from form_templates where id=100", String.class))
+        .isEqualTo("PUBLISHED");
+    assertThat(jdbc.queryForObject("select status from form_templates where id=?", String.class, newId))
+        .isEqualTo("DRAFT");
+    assertThat(jdbc.queryForObject("select workflow_id from form_templates where id=?", Long.class, newId))
+        .isEqualTo(1L);
+  }
+
+  /** BE-73: một quy trình đã xuất bản được dùng chung bởi nhiều mẫu đơn. */
+  @Test
+  void haiFormDungChungQuyTrinh() {
+    jdbc.update(
+        "insert into form_templates(id,form_code,category_id,name,status,current_version,version,"
+            + "form_type,created_by,created_at,updated_at) values"
+            + "(101,'FORM_TEST_2',1,'Mẫu thử 2','DRAFT',1,1,'APPROVAL',7,"
+            + "current_timestamp,current_timestamp)");
+
+    Map<String, Object> result = service.update(101, Map.of("workflowId", 1));
+
+    assertThat(((Number) result.get("id")).longValue()).isEqualTo(101L);
+    List<Long> linked =
+        jdbc.query(
+            "select id from form_templates where workflow_id=1 order by id",
+            (rs, row) -> rs.getLong(1));
+    assertThat(linked).containsExactly(100L, 101L);
+  }
+
+  /** BE-103: repository custom trả null/Map rỗng thì chi tiết phải là 404 MSG-32. */
+  @Test
+  void detailKhongTimThayTra404Msg32() {
+    assertThatThrownBy(() -> service.detail(9999))
+        .isInstanceOf(BusinessException.class)
+        .extracting(ex -> ((BusinessException) ex).getCode())
+        .isEqualTo("MSG-32");
   }
 }

@@ -156,4 +156,20 @@ class WorkflowServiceJpaIntegrationTest {
                 1, Map.of("approverType", "DEPARTMENT_POOL", "handlingDepartmentId", 1)))
         .hasSize(2);
   }
+
+  /** BE-73: liên kết authoritative là form_templates.workflow_id, nhiều mẫu dùng chung một quy trình. */
+  @Test
+  void nhieuFormDungChungQuyTrinh() {
+    jdbc.update(
+        "insert into form_templates(id,form_code,name,status,current_version,version,form_type,created_by,"
+            + "workflow_id,created_at,updated_at) values(11,'FORM_TEST_2','Mẫu thử 2','DRAFT',1,1,"
+            + "'APPROVAL',7,1,current_timestamp,current_timestamp)");
+
+    Map<String, Object> detail = service.detail(1);
+
+    assertThat(((Number) detail.get("formCount")).intValue()).isEqualTo(2);
+    assertThat(service.forms(1))
+        .extracting(row -> row.get("formCode"))
+        .containsExactlyInAnyOrder("FORM_TEST", "FORM_TEST_2");
+  }
 }

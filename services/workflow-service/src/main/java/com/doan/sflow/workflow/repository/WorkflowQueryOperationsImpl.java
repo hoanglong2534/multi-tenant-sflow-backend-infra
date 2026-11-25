@@ -1,5 +1,6 @@
 package com.doan.sflow.workflow.repository;
 
+import com.doan.sflow.util.QueryResultSupport;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.Query;
 import jakarta.persistence.TypedQuery;
@@ -119,7 +120,7 @@ public class WorkflowQueryOperationsImpl implements WorkflowQueryOperations {
                             + " where w.id = :id"),
                     Map.of("id", id))
                 .getResultList();
-    return rows.isEmpty() ? null : rows.getFirst();
+    return QueryResultSupport.firstRow(rows);
   }
 
   @Override

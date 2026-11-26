@@ -3,16 +3,23 @@ package com.doan.sflow.ticket.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.response.PageResult;
+import com.doan.sflow.ticket.repository.TicketQueryText;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Kiểm tra các truy vấn HQL thay thế SQL tenant của ticket-service. */
@@ -284,6 +291,280 @@ class TicketApplicationServiceJpaIntegrationTest {
     assertThat(tickets.reassignCandidates(id, 9, null))
         .extracting(row -> ((Number) row.get("id")).longValue())
         .contains(7L);
+  }
+
+  /** BE-108: q phải chạy được trên mọi danh sách và tìm được cả mã lẫn tiêu đề trong data JSON. */
+  @Test
+  void searchQTrenMoiDanhSachTimTheoMaVaTieuDe() {
+    long id = createDraft("QA tiêu đề tìm kiếm");
+    String code =
+        (String)
+            tickets
+                .submit(id, 7, Map.of("values", Map.of("title", "QA tiêu đề tìm kiếm")))
+                .get("ticketCode");
+    String byTitle = "qa tiêu đề";
+    String byCode = code.toLowerCase(Locale.ROOT);
+
+    assertThat(ids(tickets.list(0, 10, null, byTitle, null, Map.of(), 7))).contains(id);
+    assertThat(ids(tickets.mine(7, 0, 10, null, byCode, null, Map.of()))).contains(id);
+    assertThat(ids(tickets.related(7, 0, 10, null, byTitle, null, Map.of()))).contains(id);
+    assertThat(ids(tickets.assigned(8, 0, 10, null, byTitle, null, Map.of()))).contains(id);
+    assertThat(
+            ids(tickets.department(8, 0, 10, null, byCode, null, "submittedAt,desc", Map.of())))
+        .contains(id);
+  }
+
+  /** BE-76: thông báo gửi đơn phải nêu mã đơn thật và trạng thái PENDING, không phải "#id ... nháp". */
+  @Test
+  void thongBaoLucGuiCoMaVaTrangThai() {
+    long id = createDraft("QA thông báo");
+    String code =
+        (String)
+            tickets.submit(id, 7, Map.of("values", Map.of("title", "QA thông báo"))).get("ticketCode");
+
+    assertThat(tickets.notifications(8, 0, 10, List.of("TICKET_ASSIGNED"), false).getData())
+        .anySatisfy(
+            notification -> {
+              String title = (String) notification.get("title");
+              assertThat(title).contains(code, "đang chờ xử lý");
+              assertThat(title).doesNotContain("nháp", "#" + id);
+            });
+  }
+
+  /** BE-109: nhiều form PUBLISHED dùng chung một workflow phải cùng hiện trong danh mục tạo đơn. */
+  @Test
+  @SuppressWarnings("unchecked")
+  void formCatalogChoPhepNhieuFormCungWorkflow() {
+    // workflows.form_id legacy vẫn trỏ tới form 10; liên kết authoritative là f.workflow.id.
+    jdbc.update(
+        "insert into form_templates(id,form_code,name,status,current_version,version,form_type,created_by,"
+            + "workflow_id,created_at,updated_at) values(15,'QA-SHARED','Mẫu dùng chung','PUBLISHED',1,1,"
+            + "'APPROVAL',7,1,current_timestamp,current_timestamp)");
+
+    List<Long> catalogIds =
+        tickets.formCatalog(7, null, null).stream()
+            .flatMap(group -> ((List<Map<String, Object>>) group.get("forms")).stream())
+            .map(form -> ((Number) form.get("id")).longValue())
+            .toList();
+    assertThat(catalogIds).contains(10L, 15L);
+    assertThat(tickets.formCatalogDetail(10, 7)).containsEntry("formCode", "FORM_TEST");
+    assertThat(tickets.formCatalogDetail(15, 7)).containsEntry("formCode", "QA-SHARED");
+  }
+
+  /** BE-105: options.forms[] của báo cáo phải có categoryId để nhóm theo lĩnh vực. */
+  @Test
+  void reportOptionsFormsCoCategoryId() {
+    jdbc.update("insert into form_categories(id,name,sort_order) values(1,'Lĩnh vực thử',1)");
+    jdbc.update("update form_templates set category_id=1 where id=10");
+
+    List<Map<String, Object>> forms = ticketJpa.rows(TicketQueryText.Q_93 + TicketQueryText.Q_94);
+    assertThat(forms).isNotEmpty();
+    assertThat(forms.getFirst()).containsKey("categoryId");
+    assertThat(((Number) forms.getFirst().get("categoryId")).longValue()).isEqualTo(1L);
+  }
+
+  /** BE-90: endpoint approve truyền "APPROVED" nhưng timeline phải ghi "APPROVE". */
+  @Test
+  void timelineGhiDungApproveKhiEndpointTruyenApproved() {
+    long id = createDraft("QA duyệt");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "QA duyệt")));
+    tickets.action(id, 8, "APPROVED", "Đồng ý");
+
+    assertThat(tickets.timeline(id, 8))
+        .extracting(row -> row.get("action"))
+        .contains("SUBMIT", "APPROVE")
+        .doesNotContain("REQUEST_REVISION");
+  }
+
+  /** BE-74: bước sau không được giữ người ngay lúc gửi, và phải loại người vừa xử lý bước trước. */
+  @Test
+  void buocSauChiDuocGiaoNguoiKhiToiLuot() {
+    jdbc.update(
+        "insert into workflow_steps(id,workflow_id,name,step_type,assignment_type,assignment_value,"
+            + "step_order,can_delegate,created_at,approver_type,assignment_strategy,sla_hours)"
+            + " values(101,1,'Bước hai','TASK','ROLE','{\"roleId\":1}',2,true,current_timestamp,"
+            + "'SPECIFIC_ROLE','ROUND_ROBIN',2)");
+    long id = createDraft("QA hai bước");
+    Map<String, Object> submitted =
+        tickets.submit(id, 7, Map.of("values", Map.of("title", "QA hai bước")));
+
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> steps = (List<Map<String, Object>>) submitted.get("steps");
+    assertThat(steps).hasSize(2);
+    assertThat(steps.get(1)).containsEntry("status", "WAITING");
+    assertThat(steps.get(1).get("assignee")).isNull();
+    assertThat(steps.get(1).get("dueDate")).isNull();
+
+    tickets.action(id, 8, "APPROVED", "Đồng ý");
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> after = (List<Map<String, Object>>) tickets.get(id, 7).get("steps");
+    assertThat(after.get(1)).containsEntry("status", "IN_PROGRESS");
+    assertThat(after.get(1).get("assignee")).isNotNull();
+    assertThat(map(after.get(1).get("assignee"))).containsEntry("id", 9L);
+    assertThat(after.get(1).get("dueDate")).isNotNull();
+  }
+
+  /** BE-74: uỷ quyền tạo SAU khi gửi chỉ được áp khi bước sau mở ra. */
+  @Test
+  void uyQuyenSauKhiGuiChiApDungKhiBuocSauToiLuot() {
+    jdbc.update(
+        "insert into users(id,username,full_name,department_id,position_id,status,created_at,updated_at)"
+            + " values(10,'deputy','Người nhận uỷ quyền sau',1,1,'ACTIVE',current_timestamp,current_timestamp)");
+    jdbc.update("insert into user_roles(user_id,role_id) values(10,1)");
+    jdbc.update(
+        "insert into workflow_steps(id,workflow_id,name,step_type,assignment_type,assignment_value,"
+            + "step_order,can_delegate,created_at,approver_type)"
+            + " values(101,1,'Bước hai','APPROVAL','USER','{\"userId\":9}',2,true,current_timestamp,"
+            + "'SPECIFIC_USER')");
+    long id = createDraft("QA uỷ quyền muộn");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "QA uỷ quyền muộn")));
+
+    LocalDate today = LocalDate.now();
+    delegations.create(
+        9,
+        Map.of(
+            "toUserId", 10,
+            "fromDate", today.toString(),
+            "toDate", today.plusDays(2).toString(),
+            "reason", "Ủy quyền sau khi gửi"));
+    tickets.action(id, 8, "APPROVED", "Đồng ý");
+
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> steps = (List<Map<String, Object>>) tickets.get(id, 7).get("steps");
+    assertThat(map(steps.get(1).get("assignee"))).containsEntry("id", 10L);
+    assertThat(map(steps.get(1).get("delegatedFrom"))).containsEntry("id", 9L);
+  }
+
+  /** BE-75: huỷ uỷ quyền phải trả bước đang chờ về người uỷ quyền. */
+  @Test
+  void huyUyQuyenTraBuocDangChoVeNguoiUyQuyen() {
+    LocalDate today = LocalDate.now();
+    long delegationId =
+        ((Number)
+                delegations
+                    .create(
+                        8,
+                        Map.of(
+                            "toUserId", 9,
+                            "fromDate", today.toString(),
+                            "toDate", today.plusDays(2).toString(),
+                            "reason", "Ủy quyền thử"))
+                    .get("id"))
+            .longValue();
+    long id = createDraft("QA huỷ uỷ quyền");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "QA huỷ uỷ quyền")));
+    assertThat(currentAssignee(id)).isEqualTo(9L);
+
+    assertThat(delegations.cancel(delegationId, 8)).containsEntry("state", "ENDED");
+    assertThat(currentAssignee(id)).isEqualTo(8L);
+  }
+
+  /** BE-107: allowedActions phải khớp trạng thái, quyền và người gửi. */
+  @Test
+  void allowedActionsKhopEndpoint() {
+    long draft = createDraft("QA nháp");
+    assertThat(actions(tickets.get(draft, 7)))
+        .contains("ADD_ATTACHMENT")
+        .doesNotContain("RESUBMIT", "RECALL");
+
+    long id = createDraft("QA hành động");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "QA hành động")));
+    assertThat(actions(tickets.get(id, 7)))
+        .contains("RECALL")
+        .doesNotContain("RESUBMIT", "ADD_ATTACHMENT");
+    assertThat(actions(tickets.get(id, 8)))
+        .contains("APPROVE", "REJECT", "REQUEST_REVISION")
+        .doesNotContain("RECALL", "CLAIM", "RELEASE");
+
+    tickets.action(id, 8, "REVISION_REQUESTED", "Xin bổ sung");
+    assertThat(actions(tickets.get(id, 7))).contains("RESUBMIT", "ADD_ATTACHMENT");
+    assertThat(actions(tickets.get(id, 8))).doesNotContain("RESUBMIT", "ADD_ATTACHMENT");
+
+    long recalled = createDraft("QA thu hồi");
+    tickets.submit(recalled, 7, Map.of("values", Map.of("title", "QA thu hồi")));
+    tickets.recall(recalled, 7);
+    assertThat(actions(tickets.get(recalled, 7)))
+        .contains("ADD_ATTACHMENT")
+        .doesNotContain("RESUBMIT", "RECALL");
+  }
+
+  /** BE-107: người trong nhóm hàng đợi phải thấy CLAIM, rồi RELEASE sau khi nhận việc. */
+  @Test
+  void allowedActionsClaimReleaseChoHangDoi() {
+    jdbc.update(
+        "update workflow_steps set name='Hàng đợi',step_type='TASK',assignment_type='ROLE',"
+            + "assignment_value='{\"roleId\":1}',assignment_strategy='QUEUE' where id=100");
+    long id = createDraft("QA hàng đợi");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "QA hàng đợi")));
+
+    assertThat(actions(tickets.get(id, 8))).contains("CLAIM").doesNotContain("RELEASE");
+    tickets.claim(id, 8);
+    assertThat(actions(tickets.get(id, 8))).contains("RELEASE").doesNotContain("CLAIM");
+  }
+
+  /** BE-88: cấu hình maxSizeMb/allowedExtensions của trường FILE phải trả 400 MSG-84. */
+  @Test
+  void attachmentVuotCauHinhTra400Msg84() {
+    jdbc.update(
+        "update form_fields set field_type='FILE',"
+            + " validation_rules='{\"maxSizeMb\":1,\"allowedExtensions\":[\"pdf\"]}' where id=1");
+    long id = createDraft("QA tệp");
+
+    byte[] tooBig = new byte[1024 * 1024 + 200];
+    byte[] header = "%PDF-".getBytes(StandardCharsets.US_ASCII);
+    System.arraycopy(header, 0, tooBig, 0, header.length);
+    MockMultipartFile pdf = new MockMultipartFile("file", "lon.pdf", "application/pdf", tooBig);
+    assertThatThrownBy(() -> tickets.attach(id, 7, "title", pdf))
+        .isInstanceOf(BusinessException.class)
+        .satisfies(TicketApplicationServiceJpaIntegrationTest::assertMsg84);
+
+    MockMultipartFile txt =
+        new MockMultipartFile("file", "khongduoc.txt", "text/plain", "nội dung".getBytes(StandardCharsets.UTF_8));
+    assertThatThrownBy(() -> tickets.attach(id, 7, "title", txt))
+        .isInstanceOf(BusinessException.class)
+        .satisfies(TicketApplicationServiceJpaIntegrationTest::assertMsg84);
+  }
+
+  /** BE-88: jsonb/PGobject đọc ra object không phải String vẫn phải parse được validation_rules. */
+  @Test
+  void decodeJsonChapNhanPgojectLike() {
+    Object pgObject =
+        new Object() {
+          @Override
+          public String toString() {
+            return "{\"maxSizeMb\":1,\"allowedExtensions\":[\"pdf\"]}";
+          }
+        };
+    Object decoded = ReflectionTestUtils.invokeMethod(tickets, "decodeJson", pgObject);
+    assertThat(decoded).isInstanceOf(Map.class);
+    assertThat(map(decoded)).containsEntry("maxSizeMb", 1);
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> map(Object value) {
+    return (Map<String, Object>) value;
+  }
+
+  @SuppressWarnings("unchecked")
+  private List<String> actions(Map<String, Object> detail) {
+    return (List<String>) detail.get("allowedActions");
+  }
+
+  private List<Long> ids(PageResult<Map<String, Object>> page) {
+    return page.getData().stream().map(row -> ((Number) row.get("id")).longValue()).toList();
+  }
+
+  private Long currentAssignee(long ticketId) {
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> steps = (List<Map<String, Object>>) tickets.get(ticketId, 7).get("steps");
+    Object assignee = steps.getFirst().get("assignee");
+    return assignee instanceof Map<?, ?> map && map.get("id") instanceof Number n ? n.longValue() : null;
+  }
+
+  private static void assertMsg84(Throwable error) {
+    BusinessException business = (BusinessException) error;
+    assertThat(business.getCode()).isEqualTo("MSG-84");
+    assertThat(business.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
   }
 
   private long createDraft(String title) {

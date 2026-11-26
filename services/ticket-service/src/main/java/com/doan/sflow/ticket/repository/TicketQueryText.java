@@ -100,7 +100,7 @@ public final class TicketQueryText {
   public static final String Q_90 = "select count(p) from Position p";
   public static final String Q_91 = "select count(w) from Workflow w where w.status='PUBLISHED'";
   public static final String Q_92 = "select new map(c.id as id,c.name as name) from FormCategory c order by c.sortOrder,c.name";
-  public static final String Q_93 = "select new map(f.formCode as formCode,f.name as formName,f.id as formId) from FormTemplate f";
+  public static final String Q_93 = "select new map(f.formCode as formCode,f.name as formName,f.id as formId,f.category.id as categoryId) from FormTemplate f";
   public static final String Q_94 = " where f.status='PUBLISHED' order by f.name";
   public static final String Q_95 = " where t.status<>'DRAFT'";
   public static final String Q_96 = "select new map(t.id as id,t.ticketCode as ticketCode,t.status as status,";
@@ -117,7 +117,7 @@ public final class TicketQueryText {
   public static final String Q_107 = "(select count(t) from Ticket t where t.formId=f.id and t.submitterId=";
   public static final String Q_108 = " from FormTemplate f left join FormCategory fc on fc.id=f.category.id";
   public static final String Q_109 = " where f.status='PUBLISHED' and exists(select 1 from Workflow w";
-  public static final String Q_110 = " where w.formId=f.id and w.status='PUBLISHED')";
+  public static final String Q_110 = " where f.workflow.id=w.id and w.status='PUBLISHED')";
   public static final String Q_111 = " order by f.name,f.id";
   public static final String Q_112 = "select count(t) from Ticket t where t.status<>'DRAFT' and t.submittedAt>=?1";
   public static final String Q_113 = "select new map(f.id as id,f.formCode as formCode,f.name as formName,";

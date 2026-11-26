@@ -1,5 +1,6 @@
 package com.doan.sflow.ticket.repository;
 
+import com.doan.sflow.util.QueryResultSupport;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.Query;
@@ -47,7 +48,8 @@ public class TicketQueryOperationsImpl implements TicketQueryOperations {
   @Override
   public Map<String, Object> firstRow(String hql, Object... args) {
     List<Map<String, Object>> rows = rowsLimited(hql, 1, args);
-    return rows.isEmpty() ? null : rows.getFirst();
+    // BE-103: Spring Data có thể trả Map rỗng thay vì null cho projection new map(...).
+    return QueryResultSupport.firstRow(rows);
   }
 
   @Override

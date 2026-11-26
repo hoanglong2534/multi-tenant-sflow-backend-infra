@@ -167,29 +167,38 @@ public class TicketApplicationService {
     jpa.flush();
     OffsetDateTime now = OffsetDateTime.now();
     boolean first = true;
+    Long firstAssignee = null;
+    Long firstDelegate = null;
     for (Map<String, Object> step : steps) {
       String strategy = Objects.toString(step.get("assignment_strategy"), "");
-      Long assignee = resolveAssignee(step, actor, id, strategy);
+      // BE-74: chỉ bước tới lượt mới chọn người. Các bước sau giữ WAITING, chưa có người giữ,
+      // để phép loại "đã xử lý" và uỷ quyền mới được áp dụng đúng vào lúc bước đó mở ra.
+      Long assignee = null;
+      Long delegate = null;
       String createdFrom = "RULE";
-      // BE-99: không có ứng viên hợp lệ thì giao quản trị doanh nghiệp thay vì để đơn treo không
-      // ai giữ. Nếu vẫn không có (tenant chưa có admin), bước cứ ở lại chờ ghi đè.
-      if (assignee == null) {
-        Long admin = jpa.scalar(TicketQueryText.Q_229, Long.class);
-        if (admin != null && admin != actor) {
-          assignee = admin;
-          createdFrom = "ADMIN_FALLBACK";
+      if (first) {
+        assignee = resolveAssignee(step, actor, id, strategy);
+        // BE-99: không có ứng viên hợp lệ thì giao quản trị doanh nghiệp thay vì để đơn treo không
+        // ai giữ. Nếu vẫn không có (tenant chưa có admin), bước cứ ở lại chờ ghi đè.
+        if (assignee == null) {
+          Long admin = jpa.scalar(TicketQueryText.Q_229, Long.class);
+          if (admin != null && admin != actor) {
+            assignee = admin;
+            createdFrom = "ADMIN_FALLBACK";
+          }
         }
+        delegate = assignee == null ? null : activeDelegate(assignee);
       }
-      Long delegate = assignee == null ? null : activeDelegate(assignee);
       String status = first ? "PENDING" : "WAITING";
       Integer sla = step.get("sla_hours") instanceof Number n ? n.intValue() : null;
-      boolean noDue = !"PENDING".equals(status) || assignee == null;
+      boolean noDue = !first || assignee == null;
       TicketStep created =
           TicketStep.builder()
               .ticketId(id)
               .workflowStepId(((Number) step.get("id")).longValue())
               .assigneeUserId(delegate == null ? assignee : delegate)
-              .delegatedFromUserId(delegate)
+              // BE-75: lưu người bị uỷ quyền (assignee gốc) để huỷ uỷ quyền trả việc lại được.
+              .delegatedFromUserId(delegate == null ? null : assignee)
               .status(status)
               .stepOrder((Integer) step.get("step_order"))
               .stepName(Objects.toString(step.get("name"), null))
@@ -200,8 +209,10 @@ public class TicketApplicationService {
               .startedAt(first ? now : null)
               .build();
       jpa.saveAndFlush(created);
-      if (first && assignee != null)
-        notifyUser(delegate == null ? assignee : delegate, "TICKET_ASSIGNED", "có bước mới chờ bạn xử lý", id);
+      if (first) {
+        firstAssignee = assignee;
+        firstDelegate = delegate;
+      }
       first = false;
     }
     String code =
@@ -215,6 +226,13 @@ public class TicketApplicationService {
     ticketEntity.setCurrentVersion(ticketEntity.getCurrentVersion() + 1);
     ticketEntity.setUpdatedAt(now);
     ticketEntity.setCompletedAt(null);
+    // BE-76: thông báo phải được ghi sau khi mã đơn/trạng thái đã có trên entity.
+    if (firstAssignee != null)
+      notifyUser(
+          firstDelegate == null ? firstAssignee : firstDelegate,
+          "TICKET_ASSIGNED",
+          "có bước mới chờ bạn xử lý",
+          id);
     String submitAction = "RECALLED".equals(ticket.get("status")) ? "RESUBMIT" : "SUBMIT";
     logEvent(id, null, null, submitAction, actor, null, null, "PENDING", null, null, null);
     return detail(id, actor, true);
@@ -611,19 +629,15 @@ public class TicketApplicationService {
       throw error(
           "MSG-84", "Định dạng hoặc nội dung tệp không được chấp nhận", HttpStatus.BAD_REQUEST);
     long maxBytes = 10L * 1024 * 1024;
+    // BE-88: validation_rules là jsonb trên PostgreSQL (đọc ra PGobject), decodeJson ép qua
+    // toString nên vẫn ra Map; cấu hình của từng trường phải được áp dụng trước trần chung.
     Object rules = decodeJson(fields.getFirst().get("validation_rules"));
     if (rules instanceof Map<?, ?> m) {
-      Object max = m.get("maxSizeMb");
-      if (max instanceof Number n && n.longValue() > 0)
-        maxBytes = Math.min(n.longValue() * 1024 * 1024, 100L * 1024 * 1024);
-      Object exts = m.get("allowedExtensions");
-      if (exts instanceof List<?> list) {
-        Set<String> configured = new HashSet<>();
-        list.forEach(
-            x -> configured.add(x.toString().replaceFirst("^\\.", "").toLowerCase(Locale.ROOT)));
-        if (!configured.isEmpty() && !configured.contains(extension))
-          throw error("MSG-84", "Đuôi tệp không nằm trong cấu hình trường", HttpStatus.BAD_REQUEST);
-      }
+      long configuredMax = configuredMaxSizeMb(m.get("maxSizeMb"));
+      if (configuredMax > 0) maxBytes = Math.min(configuredMax, 100L * 1024 * 1024);
+      Set<String> configured = configuredExtensions(m.get("allowedExtensions"));
+      if (!configured.isEmpty() && !configured.contains(extension))
+        throw error("MSG-84", "Đuôi tệp không nằm trong cấu hình trường", HttpStatus.BAD_REQUEST);
     }
     if (file.getSize() > maxBytes)
       throw error(
@@ -1642,8 +1656,10 @@ public class TicketApplicationService {
     long stepId = step.getId();
     String stepName = Objects.toString(step.getStepName(), "Bước xử lý");
     OffsetDateTime now = OffsetDateTime.now();
+    // BE-90: endpoint duyệt truyền "APPROVED", service/test cũ truyền "APPROVE".
+    String normalizedAction = "APPROVE".equals(action) ? "APPROVED" : action;
     String ticketStatus;
-    boolean revision = "REVISION_REQUESTED".equals(action);
+    boolean revision = "REVISION_REQUESTED".equals(normalizedAction);
     int revisions = ticket.getRevisionCount();
     Long nextAssignee = null;
     if (revision && revisions >= 3) {
@@ -1672,7 +1688,7 @@ public class TicketApplicationService {
       ticketStatus = "REVISION_REQUESTED";
       step.setComment(comment);
       step.setActionAt(now);
-    } else if ("REJECTED".equals(action)) {
+    } else if ("REJECTED".equals(normalizedAction)) {
       ticketStatus = "REJECTED";
       completeStep(step, comment, now);
       skipOtherPending(id, stepId);
@@ -1687,22 +1703,8 @@ public class TicketApplicationService {
       } else {
         ticketStatus = "PENDING";
         TicketStep following = next.getFirst();
-        long followingId = following.getId();
-        if (following.getAssigneeUserId() == null && following.getWorkflowStepId() != null) {
-          WorkflowStep nextDef = jpa.find(WorkflowStep.class, following.getWorkflowStepId());
-          if (nextDef != null) {
-            Map<String, Object> def = workflowDefinitionMap(nextDef);
-            Long followingAssignee = resolveAssignee(def, ticket.getSubmitterId(), id,
-                Objects.toString(def.get("assignment_strategy"), ""));
-            if (followingAssignee != null) {
-              Long delegate = activeDelegate(followingAssignee);
-              following.setAssigneeUserId(delegate == null ? followingAssignee : delegate);
-              following.setDelegatedFromUserId(delegate);
-            }
-          }
-        }
-        following.setStatus("PENDING");
-        following.setStartedAt(now);
+        // BE-74: bước sau chỉ được giải người khi nó trở thành bước hiện tại.
+        activateNextStep(following, ticket.getSubmitterId(), id, now);
         nextAssignee = following.getAssigneeUserId();
       }
     }
@@ -1716,7 +1718,12 @@ public class TicketApplicationService {
     }
     ticket.setUpdatedAt(now);
     String logAction =
-        "APPROVE".equals(action) ? "APPROVE" : "REJECTED".equals(action) ? "REJECT" : "REQUEST_REVISION";
+        switch (normalizedAction) {
+          case "APPROVED" -> "APPROVE";
+          case "REJECTED" -> "REJECT";
+          case "REVISION_REQUESTED" -> "REQUEST_REVISION";
+          default -> normalizedAction;
+        };
     logEvent(id, stepId, stepName, logAction, actor, null, nextAssignee, ticketStatus, comment, "PENDING", stepName);
     long submitter = ticket.getSubmitterId();
     if (!"PENDING".equals(ticketStatus)) {
@@ -1727,6 +1734,45 @@ public class TicketApplicationService {
       notifyUser(nextAssignee, "TICKET_ASSIGNED", "có bước tiếp theo chờ bạn xử lý", id);
     }
     return detail(id, actor, false);
+  }
+
+  /** Mở bước kế tiếp: giải người ở thời điểm tới lượt, áp uỷ quyền đang hiệu lực và tính SLA. */
+  private void activateNextStep(
+      TicketStep step, long submitter, long ticketId, OffsetDateTime now) {
+    step.setStatus("PENDING");
+    step.setStartedAt(now);
+    Long workflowStepId = step.getWorkflowStepId();
+    if (workflowStepId == null) {
+      return;
+    }
+    WorkflowStep definition = jpa.find(WorkflowStep.class, workflowStepId);
+    if (definition == null) {
+      return;
+    }
+    String strategy = Objects.toString(definition.getAssignmentStrategy(), "");
+    if (step.getAssigneeUserId() == null && !Set.of("QUEUE", "MANUAL").contains(strategy)) {
+      Long assignee =
+          resolveAssignee(
+              workflowDefinitionMap(definition), submitter, ticketId, strategy);
+      String createdFrom = "RULE";
+      // BE-99: vẫn dùng quản trị doanh nghiệp làm phương án cuối khi không có ứng viên hợp lệ.
+      if (assignee == null) {
+        Long admin = jpa.scalar(TicketQueryText.Q_229, Long.class);
+        if (admin != null && admin != submitter) {
+          assignee = admin;
+          createdFrom = "ADMIN_FALLBACK";
+        }
+      }
+      if (assignee != null) {
+        Long delegate = activeDelegate(assignee);
+        step.setAssigneeUserId(delegate == null ? assignee : delegate);
+        // BE-75: delegatedFrom là assignee gốc, không phải người nhận uỷ quyền.
+        step.setDelegatedFromUserId(delegate == null ? null : assignee);
+        step.setCreatedFrom(createdFrom);
+      }
+    }
+    Integer sla = definition.getSlaHours();
+    step.setDueDate(step.getAssigneeUserId() == null || sla == null ? null : now.plusHours(sla));
   }
 
   private void completeStep(TicketStep step, String comment, OffsetDateTime now) {
@@ -1875,8 +1921,8 @@ public class TicketApplicationService {
   }
 
   /**
-   * BE-74: giải nhóm ứng viên rồi loại người gửi, người bị khoá và người đã xử lý đơn. Với bước
-   * chưa tới lượt ta vẫn lưu nhóm đã chọn nhưng trạng thái `WAITING`, nên không tự hoàn tất.
+   * BE-74: giải nhóm ứng viên rồi loại người gửi, người bị khoá và người đã xử lý đơn. Chỉ được
+   * gọi khi bước thực sự tới lượt; bước chưa tới lượt giữ `WAITING` và chưa có người giữ.
    */
   private Long resolveAssignee(Map<String, Object> step, long submitter, long ticketId, String strategy) {
     if (Set.of("QUEUE", "MANUAL").contains(strategy)) return null;
@@ -2193,8 +2239,47 @@ public class TicketApplicationService {
 
   private Object decodeJson(Object raw) {
     if (raw == null) return Map.of();
-    try { return raw instanceof String s ? mapper.readValue(s, Object.class) : mapper.readValue(raw.toString(), Object.class); }
+    if (raw instanceof Map<?, ?> || raw instanceof List<?>) return raw;
+    // BE-88: jsonb columns may arrive as PGobject; toString() is usually the JSON value,
+    // but handle getValue() explicitly to avoid silent parse failures that drop field rules.
+    if (raw.getClass().getName().equals("org.postgresql.util.PGobject")) {
+      try {
+        Object value = raw.getClass().getMethod("getValue").invoke(raw);
+        raw = value == null ? "" : value;
+      } catch (Exception ignored) {
+        // fall through to toString()
+      }
+    }
+    String text = raw instanceof String s ? s : raw.toString();
+    try { return mapper.readValue(text, Object.class); }
     catch (Exception ignored) { return Map.of(); }
+  }
+
+  private long configuredMaxSizeMb(Object raw) {
+    if (raw instanceof Number n) return n.longValue() * 1024 * 1024;
+    if (raw instanceof String s) {
+      try {
+        long mb = Long.parseLong(s.trim());
+        return mb > 0 ? mb * 1024 * 1024 : 0;
+      } catch (NumberFormatException ignored) {
+      }
+    }
+    return 0;
+  }
+
+  private Set<String> configuredExtensions(Object raw) {
+    Set<String> result = new HashSet<>();
+    if (raw instanceof List<?> list) {
+      list.forEach(x -> addExtension(result, Objects.toString(x, "")));
+    } else if (raw instanceof String s) {
+      for (String part : s.split(",")) addExtension(result, part);
+    }
+    return result;
+  }
+
+  private void addExtension(Set<String> target, String raw) {
+    String value = raw.trim().replaceFirst("^\\.", "").toLowerCase(Locale.ROOT);
+    if (!value.isEmpty()) target.add(value);
   }
 
   private String priority(Object raw) {
@@ -2207,21 +2292,68 @@ public class TicketApplicationService {
   private List<String> allowedActions(Map<String, Object> t, Map<String, Object> current, long actor) {
     List<String> actions = new ArrayList<>();
     String status = Objects.toString(t.get("status"), "");
-    if ("PENDING".equals(status) && current != null) {
-      Object assignee = current.get("assignee");
-      if (assignee instanceof Map<?, ?> assigneeMap
-          && assigneeMap.get("id") instanceof Number assignedTo
-          && assignedTo.longValue() == actor) {
-        if (hasPermission(actor, "TICKET_APPROVE"))
-          actions.addAll(List.of("APPROVE", "REJECT", "REQUEST_REVISION"));
-        else if (hasPermission(actor, "TICKET_PROCESS")) actions.add("APPROVE");
-        if (hasPermission(actor, "TICKET_FORWARD")) actions.add("FORWARD");
-        if (hasPermission(actor, "TICKET_REASSIGN")) actions.add("REASSIGN");
+    boolean owner = ((Number) t.get("submitterId")).longValue() == actor;
+    long ticketId = ((Number) t.get("id")).longValue();
+    if ("PENDING".equals(status)) {
+      // BE-107: khớp recall() — chỉ người gửi, và chỉ khi chưa bước nào được xử lý.
+      if (owner && noStepActed(ticketId)) actions.add("RECALL");
+      if (current != null) {
+        Object assignee = current.get("assignee");
+        boolean holder =
+            assignee instanceof Map<?, ?> assigneeMap
+                && assigneeMap.get("id") instanceof Number assignedTo
+                && assignedTo.longValue() == actor;
+        if (holder) {
+          String permission =
+              "TASK".equals(current.get("stepType")) ? "TICKET_PROCESS" : "TICKET_APPROVE";
+          if (hasPermission(actor, permission))
+            actions.addAll(List.of("APPROVE", "REJECT", "REQUEST_REVISION"));
+          if (hasPermission(actor, "TICKET_FORWARD")) actions.add("FORWARD");
+          if (hasPermission(actor, "TICKET_REASSIGN")) actions.add("REASSIGN");
+          if (canRelease(current, actor)) actions.add("RELEASE");
+        } else if (assignee == null && canClaim(current, actor)) {
+          actions.add("CLAIM");
+        }
       }
     }
-    if ("DRAFT".equals(status) || "REVISION_REQUESTED".equals(status)) actions.add("RESUBMIT");
-    if (("PENDING".equals(status) && ((Number) t.get("submitterId")).longValue() == actor) || "DRAFT".equals(status)) actions.add("ADD_ATTACHMENT");
+    // BE-107: resubmit() chỉ chấp nhận người gửi và chỉ ở trạng thái yêu cầu hiệu chỉnh.
+    if ("REVISION_REQUESTED".equals(status) && owner) actions.add("RESUBMIT");
+    // attach() cho phép DRAFT/REVISION_REQUESTED/RECALLED và kiểm TICKET_CREATE.
+    if (Set.of("DRAFT", "REVISION_REQUESTED", "RECALLED").contains(status)
+        && owner
+        && hasPermission(actor, "TICKET_CREATE")) {
+      actions.add("ADD_ATTACHMENT");
+    }
     return actions.stream().distinct().toList();
+  }
+
+  private boolean noStepActed(long ticketId) {
+    Long acted = jpa.scalar(TicketQueryText.Q_121, Long.class, ticketId);
+    return acted == null || acted == 0;
+  }
+
+  private TicketStep stepOf(Map<String, Object> current) {
+    Object id = current.get("id");
+    return id instanceof Number n ? jpa.find(TicketStep.class, n.longValue()) : null;
+  }
+
+  private boolean canClaim(Map<String, Object> current, long actor) {
+    if (!hasPermission(actor, "TICKET_PROCESS")) return false;
+    TicketStep step = stepOf(current);
+    if (step == null || step.getAssigneeUserId() != null || step.getWorkflowStepId() == null)
+      return false;
+    WorkflowStep definition = jpa.find(WorkflowStep.class, step.getWorkflowStepId());
+    return definition != null
+        && "QUEUE".equals(definition.getAssignmentStrategy())
+        && eligibleQueueCandidate(definition, actor);
+  }
+
+  private boolean canRelease(Map<String, Object> current, long actor) {
+    TicketStep step = stepOf(current);
+    if (step == null || step.getWorkflowStepId() == null || step.getActionAt() != null)
+      return false;
+    WorkflowStep definition = jpa.find(WorkflowStep.class, step.getWorkflowStepId());
+    return definition != null && "QUEUE".equals(definition.getAssignmentStrategy());
   }
 
   public Map<String, Object> get(long id, long actor) {
@@ -2383,11 +2515,14 @@ public class TicketApplicationService {
   }
 
   private String searchFilter(TicketJpaSupport.HqlParams a, String q, boolean includeData) {
-    if (q == null) return "";
-    String like = "%" + q.toLowerCase(Locale.ROOT) + "%";
+    if (q == null || q.isBlank()) return "";
+    String like = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
+    // BE-108: tìm theo mã đơn, id và nội dung tiêu đề trong JSON. Dùng concat thay vì
+    // cast(jsonb as varchar): PostgreSQL không có cast trực tiếp jsonb -> varchar trong khi
+    // concat(any, '') luôn trả về text, còn H2 vẫn chạy được cùng HQL này.
     String clause = " and (lower(coalesce(t.ticketCode,'')) like " + a.p(like)
         + " or cast(t.id as string) like " + a.p(like);
-    if (includeData) clause += " or lower(t.data) like " + a.p(like);
+    if (includeData) clause += " or lower(concat(t.data,'')) like " + a.p(like);
     return clause + ")";
   }
 

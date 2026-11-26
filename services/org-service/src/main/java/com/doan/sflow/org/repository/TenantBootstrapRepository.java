@@ -13,6 +13,11 @@ import jakarta.persistence.EntityManagerFactory;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -35,14 +40,17 @@ public class TenantBootstrapRepository {
   private final DataSource tenantPool;
   private final boolean databasePerTenant;
   private final ObjectProvider<TenantDatasourceProvider> datasourceProvider;
+  private final long bootstrapTimeoutSeconds;
 
   public TenantBootstrapRepository(
       @Qualifier("tenantPool") DataSource tenantPool,
       @Value("${sflow.tenancy.database-per-tenant:false}") boolean databasePerTenant,
-      ObjectProvider<TenantDatasourceProvider> datasourceProvider) {
+      ObjectProvider<TenantDatasourceProvider> datasourceProvider,
+      @Value("${sflow.tenant.bootstrap-timeout-seconds:30}") long bootstrapTimeoutSeconds) {
     this.tenantPool = tenantPool;
     this.databasePerTenant = databasePerTenant;
     this.datasourceProvider = datasourceProvider;
+    this.bootstrapTimeoutSeconds = bootstrapTimeoutSeconds;
   }
 
   public void seedCatalog(String code, String tenantName, List<String> adminPermissions,
@@ -196,16 +204,46 @@ public class TenantBootstrapRepository {
               .build());
   }
 
+  /**
+   * BE-111: EMF creation, metadata scanning and the transaction all run on a daemon worker with a
+   * hard deadline. A hung JDBC connection or Hibernate bootstrap can no longer leave a provisioning
+   * step in RUNNING forever; the caller gets a RuntimeException that is recorded as PROVISION_FAILED.
+   */
   private <T> T inTenant(String code, java.util.function.Function<EntityManager, T> work) {
-    LocalContainerEntityManagerFactoryBean factory = entityManagerFactory(code);
+    ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
+      Thread thread = new Thread(runnable, "tenant-bootstrap-" + code);
+      thread.setDaemon(true);
+      return thread;
+    });
+    Future<T> future = executor.submit(() -> {
+      LocalContainerEntityManagerFactoryBean factory = entityManagerFactory(code);
+      try {
+        EntityManagerFactory emf = factory.getObject();
+        if (emf == null) throw new IllegalStateException("Tenant EntityManagerFactory is unavailable");
+        EntityManager em = SharedEntityManagerCreator.createSharedEntityManager(emf);
+        TransactionTemplate transaction = new TransactionTemplate(new JpaTransactionManager(emf));
+        return transaction.execute(status -> work.apply(em));
+      } finally {
+        factory.destroy();
+      }
+    });
     try {
-      EntityManagerFactory emf = factory.getObject();
-      if (emf == null) throw new IllegalStateException("Tenant EntityManagerFactory is unavailable");
-      EntityManager em = SharedEntityManagerCreator.createSharedEntityManager(emf);
-      TransactionTemplate transaction = new TransactionTemplate(new JpaTransactionManager(emf));
-      return transaction.execute(status -> work.apply(em));
+      return future.get(bootstrapTimeoutSeconds, TimeUnit.SECONDS);
+    } catch (TimeoutException ex) {
+      future.cancel(true);
+      throw new IllegalStateException(
+          "Tenant bootstrap timed out for " + code + " after " + bootstrapTimeoutSeconds + "s", ex);
+    } catch (java.util.concurrent.ExecutionException ex) {
+      Throwable cause = ex.getCause();
+      if (cause instanceof RuntimeException runtime) throw runtime;
+      if (cause instanceof Error error) throw error;
+      throw new IllegalStateException("Tenant bootstrap failed for " + code, cause);
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      future.cancel(true);
+      throw new IllegalStateException("Tenant bootstrap interrupted for " + code, ex);
     } finally {
-      factory.destroy();
+      executor.shutdownNow();
     }
   }
 

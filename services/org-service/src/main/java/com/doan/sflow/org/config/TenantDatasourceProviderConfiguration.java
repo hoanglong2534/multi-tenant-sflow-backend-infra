@@ -28,7 +28,7 @@ public class TenantDatasourceProviderConfiguration {
       @Value("${SFLOW_DB_PORT:5432}") int defaultPort) {
     TenantSecretCipher cipher = new TenantSecretCipher(appAesKeyBase64);
     return tenantCode -> {
-      Map<String, Object> row = master.datasource(tenantCode);
+      Map<String, Object> row = master.datasource(tenantCode).orElse(null);
       if (row == null) return null;
       Object host = row.get("db_host");
       Object port = row.get("db_port");

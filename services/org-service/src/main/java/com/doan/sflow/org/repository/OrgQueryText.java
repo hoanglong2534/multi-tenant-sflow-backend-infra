@@ -133,7 +133,7 @@ public final class OrgQueryText {
   public static final String Q_127 = " left join User dm on dm.id=d.deputyManagerUserId";
   public static final String Q_128 = " order by d.name,d.id";
   public static final String Q_129 = " from Department d left join d.orgLevel l left join d.parent p";
-  public static final String Q_130 = "(select count(u) from User u where u.department.id=d.id and u.status='ACTIVE') as memberCount,";
+  public static final String Q_130 = "(select count(u) from User u where u.department.id=d.id and (u.status is null or u.status<>'ANONYMIZED')) as memberCount,";
   public static final String Q_131 = "(select count(c) from Department c where c.parent.id=d.id) as childCount";
   public static final String Q_132 = "select count(d)";
   public static final String Q_133 = " from Department d left join d.orgLevel l where d.id=?1";
@@ -147,7 +147,7 @@ public final class OrgQueryText {
   public static final String Q_141 = "select p.id from Position p";
   public static final String Q_142 = "select count(p) from Position p";
   public static final String Q_143 = "select p.id as id,p.positionCode as positionCode,p.name as positionName,";
-  public static final String Q_144 = "(select count(u) from User u where u.position.id=p.id and u.status='ACTIVE') as holderCount";
+  public static final String Q_144 = "(select count(u) from User u where u.position.id=p.id and (u.status is null or u.status<>'ANONYMIZED')) as holderCount";
   public static final String Q_145 = " from Position p left join p.department d where p.id=?1";
   public static final String Q_146 = "select r.id as id,r.name as roleName from PositionRole pr join pr.role r";
   public static final String Q_147 = " where pr.position.id=?1 order by r.name,r.id";

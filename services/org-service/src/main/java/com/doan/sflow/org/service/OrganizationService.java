@@ -41,6 +41,7 @@ import com.doan.sflow.response.FieldErrorDetail;
 import com.doan.sflow.tenancy.TenantContext;
 import com.doan.sflow.tenancy.TenantSchemaMigrationRunner;
 import com.doan.sflow.tenancy.TenantSecretCipher;
+import com.doan.sflow.util.QueryResultSupport;
 import lombok.extern.slf4j.Slf4j;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -77,7 +78,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.beans.factory.annotation.Qualifier;
+import java.util.concurrent.Callable;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
@@ -162,6 +169,9 @@ public class OrganizationService {
   @Value("${sflow.payment.vnpay-secret:}")
   private String vnpaySecret;
 
+  @Value("${sflow.payment.link-secret:}")
+  private String paymentLinkSecret;
+
   @Value("${sflow.payment.vnpay-tmn-code:}")
   private String vnpayTmnCode;
 
@@ -185,6 +195,9 @@ public class OrganizationService {
 
   @Value("${SFLOW_DB_PORT:5432}")
   private int defaultDbPort;
+
+  @Value("${sflow.tenant.provisioning-step-timeout-seconds:60}")
+  private long provisioningStepTimeoutSeconds;
 
   public OrganizationService(
       MasterQueryRepository masterQuery,
@@ -820,7 +833,7 @@ public class OrganizationService {
       // Bảng `users` nằm trong CSDL riêng của tenant — bể định tuyến chỉ tới đúng khi có ngữ cảnh.
       TenantContext.set(code);
       return tenantQuery.count(
-          OrgQueryText.Q_33);
+          OrgQueryText.Q_24);
     } catch (RuntimeException ex) {
       log.warn("Could not read user count for tenant {}", code, ex);
       return null;
@@ -969,7 +982,7 @@ public class OrganizationService {
       // The tenant schema is migrated piecewise, and the RAG tables only exist after
       // rag-service has run its own lazy migrations, so every count is guarded.
       if (tenantTableExists("users"))
-        result.put("userCount", tenantQuery.count(OrgQueryText.Q_37));
+        result.put("userCount", tenantQuery.count(OrgQueryText.Q_24));
       if (tenantTableExists("tickets"))
         result.put("ticketCount", tenantQuery.count(OrgQueryText.Q_38));
       if (tenantTableExists("knowledge_documents"))
@@ -1152,7 +1165,7 @@ public class OrganizationService {
       Map<String, Object> usage = new LinkedHashMap<>();
       // A tenant mid-provisioning may not have every table yet; report what exists.
       usage.put("users", tenantTableExists("users")
-          ? tenantQuery.count(OrgQueryText.Q_37) : 0L);
+          ? tenantQuery.count(OrgQueryText.Q_24) : 0L);
       usage.put("departments", tenantTableExists("departments")
           ? tenantQuery.count(OrgQueryText.Q_25) : 0L);
       usage.put("forms", tenantTableExists("form_templates")
@@ -1279,6 +1292,10 @@ public class OrganizationService {
   public Map<String, Object> createSubscription(
       long actor, long tenantId, Map<String, Object> body) {
     Map<String, Object> tenant = tenantDetail(actor, tenantId);
+    // BE-102: a terminated tenant is a final state — no new contract period may be opened.
+    String tenantStatus = Objects.toString(tenant.get("status"), "");
+    if (Set.of("TERMINATED", "DELETED").contains(tenantStatus))
+      throw error("MSG-34", "Doanh nghiệp đã chấm dứt", HttpStatus.CONFLICT);
     String kind = Objects.toString(body.getOrDefault("kind", "RENEW"));
     if (!Set.of("RENEW", "CHANGE_PACKAGE").contains(kind))
       throw error("MSG-58", "Loại kỳ hợp đồng không hợp lệ", HttpStatus.BAD_REQUEST);
@@ -1515,19 +1532,27 @@ public class OrganizationService {
             + issueDate.toString().replace("-", "")
             + UUID.randomUUID().toString().substring(0, 8).toUpperCase(Locale.ROOT);
     java.time.OffsetDateTime invoiceNow = java.time.OffsetDateTime.now();
-    Long id = masterQuery.save(Invoice.builder()
-        .tenantId(tenantId).subscriptionId(subscriptionId).invoiceNumber(number).amount(amount)
-        .currency("VND").status("PENDING").dueDate(dueDate)
-        .createdAt(issueDate.atStartOfDay(java.time.ZoneId.systemDefault()).toOffsetDateTime())
-        .updatedAt(invoiceNow).build()).getId();
-    platformAudit(actor, "INVOICE_CREATE", id, Map.of("invoiceNo", number, "tenantId", tenantId));
-    Map<String, Object> mail = sendInvoiceMail(tenantId, number, amount, dueDate.toString());
-    return Map.of(
-        "id", id,
-        "invoiceNo", number,
-        "status", "PENDING",
-        "mailSent", mail.get("mailSent"),
-        "mailTo", mail.get("mailTo"));
+    // BE-81: invoice row, audit row, signed link and the queued mail must commit together —
+    // a signing/mail failure must not leave a paid-looking invoice behind.
+    return masterQuery.inWriteTransaction(
+        em -> {
+          Invoice invoice = Invoice.builder()
+              .tenantId(tenantId).subscriptionId(subscriptionId).invoiceNumber(number).amount(amount)
+              .currency("VND").status("PENDING").dueDate(dueDate)
+              .createdAt(issueDate.atStartOfDay(java.time.ZoneId.systemDefault()).toOffsetDateTime())
+              .updatedAt(invoiceNow).build();
+          em.persist(invoice);
+          em.flush();
+          Long id = invoice.getId();
+          platformAudit(actor, "INVOICE_CREATE", id, Map.of("invoiceNo", number, "tenantId", tenantId));
+          Map<String, Object> mail = sendInvoiceMail(tenantId, number, amount, dueDate.toString());
+          return Map.of(
+              "id", id,
+              "invoiceNo", number,
+              "status", "PENDING",
+              "mailSent", mail.get("mailSent"),
+              "mailTo", mail.get("mailTo"));
+        });
   }
 
   /** Xếp thư hoá đơn MAIL-08 vào hàng đợi cho quản trị doanh nghiệp; trả `{mailSent, mailTo}` (BE-26). */
@@ -1729,6 +1754,9 @@ public class OrganizationService {
       createdBy.put("fullName", Objects.toString(orgMaster.systemAdminFullName(actor), "System Admin"));
       result.put("createdBy", createdBy);
       return result;
+    } catch (BusinessException ex) {
+      // BE-06: preserve explicit validation/authorization errors instead of masking them as 503.
+      throw ex;
     } catch (Exception ex) {
       throw error("MSG-51", "Không tạo được bản sao lưu", HttpStatus.SERVICE_UNAVAILABLE);
     }
@@ -2220,9 +2248,8 @@ public class OrganizationService {
   }
 
   public Map<String, Object> publicInvoice(String number) {
-    Map<String, Object> row = orgMaster.publicInvoice(number);
-    if (row == null) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
-    return row;
+    return Optional.ofNullable(orgMaster.publicInvoice(number))
+        .orElseThrow(() -> error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND));
   }
 
 
@@ -2295,12 +2322,24 @@ public class OrganizationService {
     return hmac(value);
   }
 
+  /** BE-81: public pay-link signing. No VNPay required; fall back to VNPay secret for compat. */
+  private String paymentSigningKey() {
+    String key = paymentLinkSecret == null ? "" : paymentLinkSecret.trim();
+    if (key.isEmpty()) key = vnpaySecret == null ? "" : vnpaySecret.trim();
+    if (key.isEmpty())
+      throw error(
+          "MSG-58",
+          "Chưa cấu hình khoá ký liên kết thanh toán (SFLOW_PAYMENT_LINK_SECRET hoặc SFLOW_PAYMENT_VNPAY_SECRET)",
+          HttpStatus.SERVICE_UNAVAILABLE);
+    return key;
+  }
+
   private String signSha256(String value) {
     try {
       Mac mac = Mac.getInstance("HmacSHA256");
       mac.init(
           new SecretKeySpec(
-              Objects.toString(vnpaySecret, "").getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+              paymentSigningKey().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
       byte[] bytes = mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
       StringBuilder out = new StringBuilder();
       for (byte b : bytes) out.append(String.format("%02x", b));
@@ -2355,12 +2394,23 @@ public class OrganizationService {
             .collect(java.util.stream.Collectors.joining("&")));
   }
 
+  /** VNPay gateway signing - requires VNPay secret only. */
+  private String vnpaySigningKey() {
+    String key = vnpaySecret == null ? "" : vnpaySecret.trim();
+    if (key.isEmpty())
+      throw error(
+          "MSG-58",
+          "Chưa cấu hình VNPay (SFLOW_PAYMENT_VNPAY_SECRET). Hệ thống hiện không dùng VNPay.",
+          HttpStatus.SERVICE_UNAVAILABLE);
+    return key;
+  }
+
   private String hmac(String value) {
     try {
       Mac mac = Mac.getInstance("HmacSHA512");
       mac.init(
           new SecretKeySpec(
-              Objects.toString(vnpaySecret, "").getBytes(StandardCharsets.UTF_8), "HmacSHA512"));
+              vnpaySigningKey().getBytes(StandardCharsets.UTF_8), "HmacSHA512"));
       byte[] bytes = mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
       StringBuilder out = new StringBuilder();
       for (byte b : bytes) out.append(String.format("%02x", b));
@@ -2428,8 +2478,12 @@ public class OrganizationService {
     List<List<?>> roleSheet = new ArrayList<>();
     roleSheet.add(List.of("roleCode"));
     roles.forEach(code -> roleSheet.add(List.of(code)));
-    return XlsxWorkbookWriter.write(new LinkedHashMap<>(Map.of(
-        "Nhan vien", sheet, "Phong ban", catalogue, "Vai tro", roleSheet)));
+    // BE-84: Map.of has an unspecified iteration order; the importer reads the first sheet.
+    Map<String, List<List<?>>> sheets = new LinkedHashMap<>();
+    sheets.put("Nhan vien", sheet);
+    sheets.put("Phong ban", catalogue);
+    sheets.put("Vai tro", roleSheet);
+    return XlsxWorkbookWriter.write(sheets);
   }
 
   public Map<String, Object> importPreview(long actor, Map<String, Object> body) {
@@ -2780,7 +2834,8 @@ public class OrganizationService {
       item.put("tenant", tid == null ? null : Map.of("id", tid,
           "tenantCode", raw.get("tenant_code"), "tenantName", raw.get("tenant_name"), "deleted", false));
       Object detail = raw.get("detail");
-      Map<?, ?> detailMap = detail instanceof Map<?, ?> map ? map : Map.of();
+      // BE-10: `detail` is stored as a JSON string, not a Map — parse it for the flat links.
+      Map<?, ?> detailMap = parseAuditDetail(detail);
       item.put("targetType", detailMap.get("targetType"));
       item.put("targetId", Objects.toString(detailMap.get("targetId"), null));
       item.put("detail", detail == null ? null : detail.toString());
@@ -3055,7 +3110,10 @@ public class OrganizationService {
       TenantSecretCipher cipher = secretCipher;
       if (cipher == null)
         throw new IllegalStateException("SFLOW_APP_AES_KEY_BASE64 is required to provision tenant databases");
-      provisionTenantDatabase(code, cipher);
+      runProvisioningStep("CREATE_DATABASE", () -> {
+        provisionTenantDatabase(code, cipher);
+        return null;
+      });
       markProvisionStep(tenantId, 1, "DONE");
       markProvisionStep(tenantId, 2, "DONE");
 
@@ -3065,7 +3123,10 @@ public class OrganizationService {
       if (runner == null) throw new IllegalStateException("Tenant schema migration runner is unavailable");
       // Database-per-tenant: database riêng đã tạo ở bước 1, nhưng schema tenant_ptit trong
       // database sflow chưa tồn tại — phải provision schema trước khi Flyway chạy migrations.
-      runner.provisionTenantSchema(code);
+      runProvisioningStep("MIGRATE", () -> {
+        runner.provisionTenantSchema(code);
+        return null;
+      });
       String schemaVersion = tenantSchemaVersion(code);
       if (schemaVersion != null)
         requiresNew.executeWithoutResult(status -> masterQuery.execute(MasterJpaQueryText.Q_3162, schemaVersion, tenantId));
@@ -3078,16 +3139,19 @@ public class OrganizationService {
 
       failedStep = 5;
       markProvisionStep(tenantId, 5, "RUNNING");
-      String previous = TenantContext.current();
-      try {
-        TenantContext.set(code);
-        Long roleId = bootstrap.adminRoleId(code);
-        Long departmentId = bootstrap.rootDepartmentId(code);
-        bootstrap.createAdmin(code, username, passwordEncoder.encode(initialPassword), fullName,
-            email, language, departmentId, roleId);
-      } finally {
-        if (previous == null) TenantContext.clear(); else TenantContext.set(previous);
-      }
+      runProvisioningStep("CREATE_ADMIN", () -> {
+        String previous = TenantContext.current();
+        try {
+          TenantContext.set(code);
+          Long roleId = bootstrap.adminRoleId(code);
+          Long departmentId = bootstrap.rootDepartmentId(code);
+          bootstrap.createAdmin(code, username, passwordEncoder.encode(initialPassword), fullName,
+              email, language, departmentId, roleId);
+        } finally {
+          restoreTenantContext(previous);
+        }
+        return null;
+      });
       markProvisionStep(tenantId, 5, "DONE");
       failedStep = 6;
       markProvisionStep(tenantId, 6, "RUNNING");
@@ -3194,15 +3258,58 @@ public class OrganizationService {
   }
 
 
-  private void seedTenantCatalog(String code, String tenantName) {
-    String previous = TenantContext.current();
+  /**
+   * BE-111: every provisioning step gets a hard deadline. The work runs on a daemon thread so a
+   * hung JDBC/Hibernate call cannot keep the single provisioning executor or the JVM alive.
+   */
+  private <T> T runProvisioningStep(String step, Callable<T> work) {
+    String tenant = TenantContext.current();
+    ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
+      Thread thread = new Thread(runnable, "tenant-provision-" + step);
+      thread.setDaemon(true);
+      return thread;
+    });
+    Future<T> future = executor.submit(() -> {
+      String workerPrevious = TenantContext.current();
+      try {
+        if (tenant == null) TenantContext.clear(); else TenantContext.set(tenant);
+        return work.call();
+      } finally {
+        restoreTenantContext(workerPrevious);
+      }
+    });
     try {
-      TenantContext.set(code);
-      bootstrap.seedCatalog(code, tenantName, TENANT_ADMIN_PERMISSIONS, MANAGER_PERMISSIONS,
-          STAFF_PERMISSIONS);
+      return future.get(provisioningStepTimeoutSeconds, TimeUnit.SECONDS);
+    } catch (TimeoutException ex) {
+      future.cancel(true);
+      throw new IllegalStateException(
+          step + " timed out after " + provisioningStepTimeoutSeconds + "s", ex);
+    } catch (java.util.concurrent.ExecutionException ex) {
+      Throwable cause = ex.getCause();
+      if (cause instanceof RuntimeException runtime) throw runtime;
+      if (cause instanceof Error error) throw error;
+      throw new IllegalStateException(step + " failed", cause);
+    } catch (InterruptedException ex) {
+      Thread.currentThread().interrupt();
+      future.cancel(true);
+      throw new IllegalStateException(step + " interrupted", ex);
     } finally {
-      restoreTenantContext(previous);
+      executor.shutdownNow();
     }
+  }
+
+  private void seedTenantCatalog(String code, String tenantName) {
+    runProvisioningStep("SEED_CATALOG", () -> {
+      String previous = TenantContext.current();
+      try {
+        TenantContext.set(code);
+        bootstrap.seedCatalog(code, tenantName, TENANT_ADMIN_PERMISSIONS, MANAGER_PERMISSIONS,
+            STAFF_PERMISSIONS);
+      } finally {
+        restoreTenantContext(previous);
+      }
+      return null;
+    });
   }
 
   private void markProvisionStep(long tenantId, int no, String state) {
@@ -3381,12 +3488,22 @@ public class OrganizationService {
   }
 
   private Map<String, Object> packageApiItem(Map<String, Object> row) {
+    return mapPackageApiItem(row);
+  }
+
+  static Map<String, Object> mapPackageApiItem(Map<String, Object> row) {
     Map<String, Object> result = new LinkedHashMap<>();
     row.forEach(
         (key, value) -> {
-          if (!"features_json".equals(key)) result.put(toCamelCase(key), value);
+          // BE-101: accept both the SQL aliases used by the list query and the JPA aliases used by
+          // the detail query so both endpoints expose the same contract.
+          if (!"features_json".equals(key) && !"featuresJson".equals(key))
+            result.put(toCamelCase(key), value);
         });
-    result.put("features", parseFeatures(row.get("features_json")));
+    Object features = row.containsKey("features_json") ? row.get("features_json") : row.get("featuresJson");
+    result.put("features", parseFeatures(features));
+    if (!result.containsKey("isActive"))
+      result.put("isActive", row.containsKey("is_active") ? row.get("is_active") : row.get("active"));
     result.putIfAbsent("maxKnowledgeChunks", null);
     return result;
   }
@@ -3423,7 +3540,7 @@ public class OrganizationService {
     return text.length() >= 10 ? text.substring(0, 10) : text;
   }
 
-  private String toCamelCase(String snakeCase) {
+  private static String toCamelCase(String snakeCase) {
     StringBuilder result = new StringBuilder(snakeCase.length());
     boolean uppercaseNext = false;
     for (char character : snakeCase.toCharArray()) {
@@ -3449,7 +3566,7 @@ public class OrganizationService {
       String previous = TenantContext.current();
       try {
         TenantContext.set(Objects.toString(tenant.get("code")));
-        int users = (int) tenantQuery.count(OrgQueryText.Q_86);
+        int users = (int) tenantQuery.count(OrgQueryText.Q_24);
         int departments = (int) tenantQuery.count(OrgQueryText.Q_25);
         Integer maxUsers = numberInt(limits, "maxUsers");
         Integer maxDepartments = numberInt(limits, "maxDepartments");
@@ -3464,7 +3581,7 @@ public class OrganizationService {
   }
 
   /** Parses features_json; missing module keys default like /api/t/me does (tickets=true, report/ai=false). */
-  private Map<String, Object> parseFeatures(Object raw) {
+  private static Map<String, Object> parseFeatures(Object raw) {
     Map<String, Object> parsed;
     try {
       parsed = new com.fasterxml.jackson.databind.ObjectMapper()
@@ -3970,13 +4087,19 @@ public class OrganizationService {
           assistantSection("chatSessions", "Phiên hỏi đáp trợ lý"),
           assistantSection("chatMessages", "Tin nhắn hỏi đáp")));
     Map<String, Object> result = new LinkedHashMap<>();
-    result.put("identity", Map.of("username", Objects.toString(profile.get("username"), ""),
-        "fullName", Objects.toString(profile.get("fullName"), ""),
-        "gender", profile.get("gender"), "dob", profile.get("dob")));
+    // BE-92: gender / dob / department / position are nullable profile columns — Map.of would NPE.
+    Map<String, Object> identity = new LinkedHashMap<>();
+    identity.put("username", Objects.toString(profile.get("username"), ""));
+    identity.put("fullName", Objects.toString(profile.get("fullName"), ""));
+    identity.put("gender", profile.get("gender"));
+    identity.put("dob", profile.get("dob"));
+    result.put("identity", identity);
     result.put("contact", Map.of("email", Objects.toString(profile.get("email"), ""),
         "phone", profile.get("phone") == null ? "" : profile.get("phone")));
-    result.put("organization", Map.of("departmentName", profile.get("deptName"),
-        "positionName", profile.get("positionName")));
+    Map<String, Object> organization = new LinkedHashMap<>();
+    organization.put("departmentName", profile.get("deptName"));
+    organization.put("positionName", profile.get("positionName"));
+    result.put("organization", organization);
     result.put("roles", rolesOfUser(id).stream()
         .map(r -> Objects.toString(r.get("roleName"), "")).toList());
     result.put("tickets", tickets);
@@ -4262,6 +4385,19 @@ public class OrganizationService {
     return null;
   }
 
+  /** BE-10: audit detail is a JSON string on the master DB; tolerate already-parsed maps too. */
+  private Map<?, ?> parseAuditDetail(Object detail) {
+    if (detail instanceof Map<?, ?> map) return map;
+    if (!(detail instanceof String text) || text.isBlank()) return Map.of();
+    try {
+      Map<?, ?> parsed = objectMapper.readValue(text, Map.class);
+      return parsed == null ? Map.of() : parsed;
+    } catch (Exception ex) {
+      log.debug("Platform audit detail is not valid JSON; leaving target fields empty");
+      return Map.of();
+    }
+  }
+
   public List<Map<String, Object>> orgLevels() {
     return tenantQuery.rows(
         OrgQueryText.Q_116
@@ -4320,7 +4456,7 @@ public class OrganizationService {
           "orderedIds phải chứa chính xác một lần tất cả cấp tổ chức",
           HttpStatus.BAD_REQUEST);
     for (int i = 0; i < ids.size(); i++) {
-      OrgLevel level = orgLevelRepository.findById(ids.get(i)).orElseThrow();
+      OrgLevel level = orgLevelRepository.findById(ids.get(i)).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND));
       level.setLevelOrder(i + 1);
       orgLevelRepository.save(level);
     }
@@ -4469,15 +4605,19 @@ public class OrganizationService {
     requireOrgPermission("ORG_EDIT");
     if (request == null)
       throw error("MSG-58", "Nội dung đơn vị là bắt buộc", HttpStatus.BAD_REQUEST);
-    String name = required(request, request.containsKey("deptName") ? "deptName" : "name");
-    // Mã đơn vị duy nhất trong doanh nghiệp — trùng trả 409 kèm ô lỗi (BE-54).
-    String deptCode = (String) request.getOrDefault("deptCode", request.get("code"));
-    if (deptCode != null && !deptCode.isBlank()) {
-      lockDepartmentCode(deptCode.trim());
-      if (departmentRepository.existsByCodeIgnoreCase(deptCode.trim()))
-        throw duplicateCode("deptCode", "Mã đơn vị đã tồn tại");
-    }
+    // BE-110: validate before deriving the level so null/blank fields cannot corrupt the tree.
+    Object rawName = request.containsKey("deptName") ? request.get("deptName") : request.get("name");
+    Object rawCode = request.containsKey("deptCode") ? request.get("deptCode") : request.get("code");
     Long parent = number(request.get("parentId"));
+    boolean rootAllowed = departmentRepository.countByParentIsNull() == 0;
+    DepartmentInput input =
+        validateDepartmentInput(rawName, rawCode, request.get("levelId"), parent, rootAllowed);
+    String name = input.name();
+    String deptCode = input.code();
+    // Mã đơn vị duy nhất trong doanh nghiệp — trùng trả 409 kèm ô lỗi (BE-54).
+    lockDepartmentCode(deptCode);
+    if (departmentRepository.existsByCodeIgnoreCase(deptCode))
+      throw duplicateCode("deptCode", "Mã đơn vị đã tồn tại");
     int level = 1;
     if (parent != null) {
       Map<String, Object> p = department(parent);
@@ -4490,15 +4630,15 @@ public class OrganizationService {
     OrgLevel levelEntity =
         orgLevelRepository.findByLevelOrder(departmentLevel).orElseThrow(() ->
             error("MSG-76", "Chưa cấu hình cấp tổ chức tương ứng", HttpStatus.UNPROCESSABLE_ENTITY));
-    if (request.get("levelId") instanceof Number requested && requested.longValue() != levelEntity.getId())
+    if (input.levelId().longValue() != levelEntity.getId())
       throw error(
           "MSG-76",
           "Cấp của đơn vị phải liền sau cấp của đơn vị cha",
           HttpStatus.UNPROCESSABLE_ENTITY);
     Department entity = new Department();
     entity.setName(name);
-    entity.setParent(parent == null ? null : departmentRepository.findById(parent).orElseThrow());
-    entity.setCode((String) request.getOrDefault("deptCode", request.get("code")));
+    entity.setParent(parent == null ? null : departmentRepository.findById(parent).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND)));
+    entity.setCode(deptCode);
     entity.setLevel(departmentLevel);
     entity.setOrgLevel(levelEntity);
     entity.setDescription((String) request.get("description"));
@@ -4529,13 +4669,25 @@ public class OrganizationService {
     if (request == null)
       throw error("MSG-58", "Nội dung đơn vị là bắt buộc", HttpStatus.BAD_REQUEST);
     Map<String, Object> old = department(id);
-    String name =
-        Objects.toString(
-            request.getOrDefault("deptName", request.getOrDefault("name", old.get("deptName"))));
+    // BE-110: an explicitly null field is an error, not a request to clear the column.
+    Object rawName =
+        request.containsKey("deptName")
+            ? request.get("deptName")
+            : request.containsKey("name") ? request.get("name") : old.get("deptName");
+    Object rawCode =
+        request.containsKey("deptCode")
+            ? request.get("deptCode")
+            : request.containsKey("code") ? request.get("code") : old.get("deptCode");
+    Object rawLevelId =
+        request.containsKey("levelId") ? request.get("levelId") : old.get("levelId");
     Long parent =
         request.containsKey("parentId")
             ? number(request.get("parentId"))
             : (old.get("parentId") instanceof Number n ? n.longValue() : null);
+    boolean rootAllowed = old.get("parentId") == null;
+    DepartmentInput input =
+        validateDepartmentInput(rawName, rawCode, rawLevelId, parent, rootAllowed);
+    String name = input.name();
     if (parent != null && (parent == id || isDescendant(parent, id)))
       throw error(
           "MSG-75",
@@ -4549,12 +4701,15 @@ public class OrganizationService {
     OrgLevel levelEntity =
         orgLevelRepository.findByLevelOrder(level).orElseThrow(() ->
             error("MSG-76", "Chưa cấu hình cấp tổ chức tương ứng", HttpStatus.UNPROCESSABLE_ENTITY));
-    Object code =
-        request.getOrDefault("deptCode", request.getOrDefault("code", old.get("deptCode")));
-    Department entity = departmentRepository.findById(id).orElseThrow();
+    if (input.levelId().longValue() != levelEntity.getId())
+      throw error(
+          "MSG-76",
+          "Cấp của đơn vị phải liền sau cấp của đơn vị cha",
+          HttpStatus.UNPROCESSABLE_ENTITY);
+    Department entity = departmentRepository.findById(id).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND));
     entity.setName(name);
-    entity.setParent(parent == null ? null : departmentRepository.findById(parent).orElseThrow());
-    entity.setCode(code == null ? null : code.toString());
+    entity.setParent(parent == null ? null : departmentRepository.findById(parent).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND)));
+    entity.setCode(input.code());
     entity.setLevel(level);
     entity.setOrgLevel(levelEntity);
     entity.setDescription(
@@ -4590,8 +4745,8 @@ public class OrganizationService {
     Map<Long, Long> oldParentByDepartment = new HashMap<>();
     for (Department all : departmentRepository.findAll())
       oldParentByDepartment.put(all.getId(), all.getParent() == null ? null : all.getParent().getId());
-    Department entity = departmentRepository.findById(id).orElseThrow();
-    entity.setParent(parent == null ? null : departmentRepository.findById(parent).orElseThrow());
+    Department entity = departmentRepository.findById(id).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND));
+    entity.setParent(parent == null ? null : departmentRepository.findById(parent).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND)));
     departmentRepository.save(entity);
     for (Department node : subtree) {
       // SQL cũ dùng depth trong cây (root = 0) và join org_levels: thiếu cấp thì bỏ qua node đó.
@@ -4748,7 +4903,7 @@ public class OrganizationService {
     if (rank < 1 || rank > 99) throw error("MSG-58", "rankLevel phải từ 1 đến 99", HttpStatus.BAD_REQUEST);
     Object department = req.containsKey("departmentId") ? number(req.get("departmentId")) :
         old.get("department") == null ? null : ((Map<?, ?>) old.get("department")).get("id");
-    Position entity = positionRepository.findById(id).orElseThrow();
+    Position entity = positionRepository.findById(id).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND));
     entity.setName(Objects.toString(req.getOrDefault("positionName", old.get("positionName"))));
     entity.setRankLevel(rank);
     entity.setDepartment(department == null ? null : departmentRepository.getReferenceById(((Number) department).longValue()));
@@ -4901,7 +5056,7 @@ public class OrganizationService {
   @Transactional
   public Map<String, Object> updateRole(long id, Map<String, Object> req) {
     Map<String, Object> old = role(id);
-    Role entity = roleRepository.findById(id).orElseThrow();
+    Role entity = roleRepository.findById(id).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND));
     entity.setName(Objects.toString(req.getOrDefault("roleName", req.getOrDefault("name", old.get("name")))));
     entity.setDescription((String) req.getOrDefault("description", old.get("description")));
     roleRepository.save(entity);
@@ -5359,7 +5514,7 @@ public class OrganizationService {
     Object dob = req.containsKey("dob") ? req.get("dob") : req.get("birthDate");
     if (dob == null) dob = old.get("dob");
     Object oldPositionId = old.get("positionId");
-    User entity = userRepository.findById(id).orElseThrow();
+    User entity = userRepository.findById(id).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND));
     entity.setFullName(Objects.toString(req.getOrDefault("fullName", old.get("fullName")), null));
     entity.setEmail(stringOrNull(req.getOrDefault("email", old.get("email"))));
     entity.setPhone(stringOrNull(req.getOrDefault("phone", old.get("phone"))));
@@ -5393,7 +5548,7 @@ public class OrganizationService {
     user(id);
     if (!Set.of("ACTIVE", "LOCKED", "ANONYMIZED").contains(status))
       throw error("MSG-58", "Trạng thái không hợp lệ", HttpStatus.BAD_REQUEST);
-    User entity = userRepository.findById(id).orElseThrow();
+    User entity = userRepository.findById(id).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND));
     if ("ANONYMIZED".equals(status)) {
       cancelUserDelegations(id);
       entity.setUsername("anon-" + id);
@@ -5431,7 +5586,7 @@ public class OrganizationService {
     } else {
       initial = UUID.randomUUID() + "!A1";
     }
-    User entity = userRepository.findById(id).orElseThrow();
+    User entity = userRepository.findById(id).orElseThrow(() -> error("MSG-32", "Không tìm thấy dữ liệu", HttpStatus.NOT_FOUND));
     entity.setPasswordHash(passwordEncoder.encode(initial));
     entity.setMustChangePassword(mustChange);
     entity.setFailedLoginAttempts(0);
@@ -5589,6 +5744,52 @@ public class OrganizationService {
 
   private Long number(Object n) {
     return n == null ? null : ((Number) n).longValue();
+  }
+
+  record DepartmentInput(String name, String code, Long levelId) {}
+
+  /**
+   * BE-110: direct API calls must not be able to wipe a department's code/name/level or silently
+   * create a second root. All invalid fields are returned together as 400 MSG-58 with field keys.
+   *
+   * @param rootAllowed whether this department may legitimately have no parent
+   */
+  static DepartmentInput validateDepartmentInput(
+      Object name, Object code, Object levelId, Long parentId, boolean rootAllowed) {
+    List<FieldErrorDetail> errors = new ArrayList<>();
+    String textName = departmentText(name);
+    if (textName.isEmpty()) errors.add(fieldError("deptName", "Tên đơn vị là bắt buộc"));
+    else if (textName.length() < 3 || textName.length() > 200)
+      errors.add(fieldError("deptName", "Tên đơn vị phải có từ 3 đến 200 ký tự"));
+    String textCode = departmentText(code);
+    if (textCode.isEmpty()) errors.add(fieldError("deptCode", "Mã đơn vị là bắt buộc"));
+    Long level = departmentId(levelId);
+    if (level == null) errors.add(fieldError("levelId", "Cấp tổ chức là bắt buộc"));
+    if (parentId == null && !rootAllowed)
+      errors.add(fieldError("parentId", "Chỉ đơn vị gốc được không có đơn vị cha"));
+    if (!errors.isEmpty())
+      throw new BusinessException(
+          "MSG-58", "Dữ liệu đơn vị không hợp lệ", HttpStatus.BAD_REQUEST, errors);
+    return new DepartmentInput(textName, textCode, level);
+  }
+
+  private static String departmentText(Object value) {
+    return value == null ? "" : value.toString().trim();
+  }
+
+  private static Long departmentId(Object value) {
+    if (value instanceof Number number) return number.longValue();
+    String text = departmentText(value);
+    if (text.isEmpty()) return null;
+    try {
+      return Long.valueOf(text);
+    } catch (NumberFormatException ex) {
+      return null;
+    }
+  }
+
+  private static FieldErrorDetail fieldError(String key, String message) {
+    return FieldErrorDetail.builder().key(key).message(message).build();
   }
 
   private double safeDivideByGb(Number bytes) {

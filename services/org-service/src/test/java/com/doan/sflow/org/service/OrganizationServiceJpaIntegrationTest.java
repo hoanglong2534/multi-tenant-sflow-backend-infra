@@ -8,14 +8,19 @@ import com.doan.sflow.org.repository.OrgInfrastructureRepository;
 import com.doan.sflow.response.PageResult;
 import com.doan.sflow.tenancy.TenantContext;
 import jakarta.persistence.EntityManager;
+import java.io.ByteArrayInputStream;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -229,7 +234,8 @@ class OrganizationServiceJpaIntegrationTest {
 
     Map<String, Object> created =
         service.createDepartment(
-            Map.of("deptName", "Phòng kinh doanh", "deptCode", "SALES", "parentId", 100L));
+            Map.of("deptName", "Phòng kinh doanh", "deptCode", "SALES", "parentId", 100L,
+                "levelId", 101L));
     long createdId = ((Number) created.get("id")).longValue();
     assertThat(created).containsEntry("deptName", "Phòng kinh doanh").containsEntry("level", 2);
 
@@ -253,15 +259,59 @@ class OrganizationServiceJpaIntegrationTest {
 
   @Test
   void moveDepartmentGiNguyenDepthCuaToanSubtree() {
-    Map<String, Object> newRoot =
-        service.createDepartment(Map.of("deptName", "Phòng mới", "deptCode", "NEW"));
-    long newRootId = ((Number) newRoot.get("id")).longValue();
+    // BE-110: the fixture already has one root; a second root must not be creatable.
+    long newRootId = 100L;
 
     service.moveDepartment(101L, Map.of("parentId", newRootId));
 
     assertThat(service.department(newRootId)).containsEntry("level", 1);
     assertThat(service.department(101L)).containsEntry("level", 2);
     assertThat(service.department(102L)).containsEntry("level", 3);
+  }
+
+  @Test
+  void capNhatDonViVoRiengKhongDuocXoaCacTruongBatBuoc() {
+    Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("deptCode", null);
+    payload.put("deptName", null);
+    payload.put("levelId", null);
+    payload.put("parentId", null);
+
+    assertThatThrownBy(() -> service.updateDepartment(101L, payload))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> {
+              assertThat(ex.getCode()).isEqualTo("MSG-58");
+              assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+              assertThat(ex.getFields())
+                  .extracting("key")
+                  .containsExactlyInAnyOrder("deptCode", "deptName", "levelId", "parentId");
+            });
+    assertThat(service.department(101L))
+        .containsEntry("deptCode", "TECH")
+        .containsEntry("deptName", "Phòng kỹ thuật")
+        .containsEntry("parentId", 100L);
+  }
+
+  @Test
+  void hoaDonKhongTimThayTra404ThayVi200Rong() {
+    assertThatThrownBy(() -> service.publicInvoice("INV-MISSING"))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> {
+              assertThat(ex.getCode()).isEqualTo("MSG-32");
+              assertThat(ex.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+            });
+  }
+
+  @Test
+  void mauNhapXlsxCoTrangNhanVienDauTien() throws Exception {
+    TenantContext.set("acme");
+    byte[] template = service.importTemplate(100L);
+    try (Workbook workbook = new XSSFWorkbook(new ByteArrayInputStream(template))) {
+      assertThat(workbook.getNumberOfSheets()).isGreaterThanOrEqualTo(1);
+      assertThat(workbook.getSheetName(0)).isEqualTo("Nhan vien");
+    }
   }
 
   @Test

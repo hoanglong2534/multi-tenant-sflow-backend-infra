@@ -2,11 +2,13 @@ package com.doan.sflow.org.repository;
 
 import com.doan.sflow.domain.master.TenantUsage;
 import com.doan.sflow.master.repository.MasterQueryRepository;
+import com.doan.sflow.util.QueryResultSupport;
 import jakarta.persistence.LockModeType;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.springframework.stereotype.Repository;
 
 /** Truy vấn master có kiểu rõ ràng cho OrganizationService, không để JDBC lọt ra service. */
@@ -75,12 +77,14 @@ public class OrgMasterRepository {
   }
 
   /** Thông số kết nối CSDL riêng của tenant dùng bởi bộ định tuyến datasource. */
-  public Map<String, Object> datasource(String code) {
-    return query.row(
-        "select t.dbHost as db_host,t.dbPort as db_port,t.dbName as db_name,"
-            + "t.dbUser as db_user,t.dbPasswordEncrypted as db_password_encrypted"
-            + " from Tenant t where t.code=?1",
-        code);
+  public Optional<Map<String, Object>> datasource(String code) {
+    return Optional.ofNullable(
+        QueryResultSupport.firstRow(
+            query.rows(
+                "select t.dbHost as db_host,t.dbPort as db_port,t.dbName as db_name,"
+                    + "t.dbUser as db_user,t.dbPasswordEncrypted as db_password_encrypted"
+                    + " from Tenant t where t.code=?1",
+                code)));
   }
 
   public String systemAdminFullName(long adminId) {
@@ -108,7 +112,7 @@ public class OrgMasterRepository {
                 + "i.paidAt as paidAt,t.code as tenantCode from Invoice i"
                 + " join Tenant t on t.id=i.tenantId where i.invoiceNumber=?1",
             number);
-    return rows.isEmpty() ? null : rows.getFirst();
+    return QueryResultSupport.firstRow(rows);
   }
 
   /** Hóa đơn ở dạng phẳng cho trang thanh toán công khai, kèm trạng thái quá hạn xử lý. */
@@ -124,8 +128,8 @@ public class OrgMasterRepository {
                 + " left join ServicePackage p on p.id=s.packageId"
                 + " where i.invoiceNumber=?1",
             number);
-    if (rows.isEmpty()) return null;
-    Map<String, Object> row = rows.getFirst();
+    Map<String, Object> row = QueryResultSupport.firstRow(rows);
+    if (row == null) return null;
     long invoiceId = ((Number) row.get("id")).longValue();
     OffsetDateTime lastAttempt =
         query.scalar(

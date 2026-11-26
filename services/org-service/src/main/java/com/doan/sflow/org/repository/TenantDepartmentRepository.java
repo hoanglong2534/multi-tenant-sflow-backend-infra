@@ -19,5 +19,7 @@ public interface TenantDepartmentRepository extends JpaRepository<Department, Lo
 
   long countByParentId(Long parentId);
 
+  long countByParentIsNull();
+
   long countByOrgLevelId(Long orgLevelId);
 }

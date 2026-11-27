@@ -70,6 +70,8 @@ sflow:
   org:
     master-migration:
       enabled: ${SFLOW_ORG_MASTER_MIGRATION_ENABLED:false}
+      username: ${SFLOW_ORG_MASTER_MIGRATION_USERNAME:}
+      password: ${SFLOW_ORG_MASTER_MIGRATION_PASSWORD:}
   tenancy:
     schema-prefix: tenant_
     tenant-claim: tenant

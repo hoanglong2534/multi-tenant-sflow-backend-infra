@@ -56,6 +56,7 @@ spec:
           ports: [{ name: http, containerPort: 8082 }]
           env:
             - { name: SERVER_PORT, value: "8082" }
+            - { name: SFLOW_ORG_MASTER_MIGRATION_ENABLED, value: "true" }
             - { name: SFLOW_ORG_DB_USERNAME, value: sflow_org_app }
             - { name: SFLOW_ORG_DB_PASSWORD, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_ORG_DB_PASSWORD } } }
             - { name: SFLOW_JWT_SECRET_BASE64, valueFrom: { secretKeyRef: { name: sflow-backend-secrets, key: SFLOW_JWT_SECRET_BASE64 } } }

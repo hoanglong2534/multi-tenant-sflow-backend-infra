@@ -31,7 +31,7 @@ public final class OrgQueryText {
   public static final String Q_21 = " limit 1),t.package_id)=p.id) as \"tenantCount\" from";
   public static final String Q_22 = " public.service_packages p where (?::boolean is null or p.is_active=?) and";
   public static final String Q_23 = " (?::text is null or p.package_code ilike ? or p.package_name ilike ?) order by";
-  public static final String Q_24 = "select count(u) from User u where u.status<>'ANONYMIZED'";
+  public static final String Q_24 = "select count(u) from User u where u.status not in ('ANONYMIZED','INACTIVE')";
   public static final String Q_25 = "select count(d) from Department d";
   public static final String Q_32 = " order by ";
   public static final String Q_33 = "select count(u) from User u where u.status not in ('ANONYMIZED','INACTIVE')";
@@ -81,7 +81,7 @@ public final class OrgQueryText {
   public static final String Q_75 = "select count(*) from public.invoices i where i.tenant_id=?";
   public static final String Q_76 = "select d.code from Department d where d.code is not null order by d.code";
   public static final String Q_77 = "select r.roleCode from Role r order by r.roleCode";
-  public static final String Q_78 = "select count(u) from User u where u.status='ACTIVE'";
+  public static final String Q_78 = "select count(u) from User u where u.status not in ('ANONYMIZED','INACTIVE')";
   public static final String Q_79 = " where (?::date is null or l.created_at::date>=?::date)";
   public static final String Q_80 = "select l.id,l.actor_admin_id,l.action,l.detail,l.created_at,";
   public static final String Q_81 = "from public.platform_audit_logs l left join public.system_admins a on a.id=l.actor_admin_id ";
@@ -89,7 +89,7 @@ public final class OrgQueryText {
   public static final String Q_83 = " order by l.created_at desc,l.id desc limit ? offset ?";
   public static final String Q_84 = "select count(*) from public.platform_audit_logs l";
   public static final String Q_85 = "select duration_months from public.service_packages where id=?";
-  public static final String Q_86 = "select count(u) from User u where u.status <> 'ANONYMIZED'";
+  public static final String Q_86 = "select count(u) from User u where u.status not in ('ANONYMIZED','INACTIVE')";
   public static final String Q_87 = "(l.actorUserId in (select u.id from User u where lower(u.fullName) like lower(?";
   public static final String Q_88 = " where ";
   public static final String Q_89 = "select l.id as id,l.actorUserId as actorUserId,l.action as action,";

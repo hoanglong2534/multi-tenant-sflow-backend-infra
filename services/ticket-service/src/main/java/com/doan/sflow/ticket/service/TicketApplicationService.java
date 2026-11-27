@@ -180,7 +180,8 @@ public class TicketApplicationService {
         assignee = resolveAssignee(step, actor, id, strategy);
         // BE-99: không có ứng viên hợp lệ thì giao quản trị doanh nghiệp thay vì để đơn treo không
         // ai giữ. Nếu vẫn không có (tenant chưa có admin), bước cứ ở lại chờ ghi đè.
-        if (assignee == null) {
+        // BE-113: QUEUE/MANUAL phải giữ bước chưa giao để vào hàng đợi / giao tay.
+        if (assignee == null && !Set.of("QUEUE", "MANUAL").contains(strategy)) {
           Long admin = jpa.scalar(TicketQueryText.Q_229, Long.class);
           if (admin != null && admin != actor) {
             assignee = admin;
@@ -403,6 +404,66 @@ public class TicketApplicationService {
                 + TicketQueryText.Q_17 + where + TicketQueryText.Q_18,
             a.values());
     return Map.of("items", rows, "count", rows.size());
+  }
+
+  /** BE-114: xuất đúng tab đang xem và bộ lọc thành tệp xlsx (EP-08-13), giữ nguyên path. */
+  @SuppressWarnings("unchecked")
+  public byte[] exportTickets(
+      long actor, String scope, String statuses, String q, String sort, Map<String, String> filters) {
+    if (!hasPermission(actor, "REPORT_EXPORT"))
+      throw error("MSG-30", "Thiếu quyền REPORT_EXPORT", HttpStatus.FORBIDDEN);
+    Map<String, String> f = new LinkedHashMap<>(filters == null ? Map.of() : filters);
+    String departmentId = f.remove("departmentId");
+    List<Map<String, Object>> rows = new ArrayList<>();
+    long total;
+    int page = 0;
+    while (true) {
+      PageResult<Map<String, Object>> chunk =
+          switch (Objects.toString(scope, "all")) {
+            case "mine" -> mine(actor, page, 100, statuses, q, sort, f);
+            case "assigned" -> assigned(actor, page, 100, statuses, q, sort, f);
+            case "related" -> related(actor, page, 100, statuses, q, sort, f);
+            case "department" -> department(actor, page, 100, statuses, q, departmentId, sort, f);
+            default -> list(page, 100, statuses, q, sort, f, actor);
+          };
+      rows.addAll(chunk.getData());
+      total = chunk.getMeta().getTotalElements();
+      if (chunk.getData().isEmpty() || rows.size() >= total) break;
+      page++;
+    }
+    List<Map<String, Object>> exportRows = new ArrayList<>();
+    for (Map<String, Object> row : rows) {
+      Map<String, Object> d = detail(((Number) row.get("id")).longValue(), 0, false);
+      Map<String, Object> form = (Map<String, Object>) d.get("form");
+      Map<String, Object> category = (Map<String, Object>) form.get("category");
+      Map<String, Object> creator = (Map<String, Object>) d.get("creator");
+      Map<String, Object> current =
+          ((List<Map<String, Object>>) d.get("steps")).stream()
+              .filter(s -> "IN_PROGRESS".equals(s.get("status")))
+              .findFirst()
+              .orElse(null);
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("ticketCode", d.get("ticketCode"));
+      item.put("status", d.get("status"));
+      item.put("formName", form.get("formName"));
+      item.put("categoryName", category == null ? null : category.get("categoryName"));
+      item.put("submitter", creator == null ? null : creator.get("fullName"));
+      item.put("priority", d.get("priority"));
+      item.put("submittedAt", d.get("submittedAt"));
+      item.put("updatedAt", d.get("updatedAt"));
+      item.put("completedAt", d.get("completedAt"));
+      item.put("currentStep", current == null ? null : current.get("stepName"));
+      exportRows.add(item);
+    }
+    Map<String, List<List<?>>> sheets = new LinkedHashMap<>();
+    sheets.put(
+        "Đơn",
+        table(
+            exportRows,
+            "ticketCode:Mã đơn", "status:Trạng thái", "formName:Mẫu đơn", "categoryName:Lĩnh vực",
+            "submitter:Người gửi", "priority:Độ ưu tiên", "submittedAt:Ngày gửi", "updatedAt:Cập nhật",
+            "completedAt:Hoàn thành", "currentStep:Bước hiện tại"));
+    return XlsxWorkbookWriter.write(sheets);
   }
 
   public PageResult<Map<String, Object>> assigned(long actor, int page, int size, String status, String q, String sort, Map<String,String> filters) {
@@ -1650,7 +1711,7 @@ public class TicketApplicationService {
     WorkflowStep definition =
         step.getWorkflowStepId() == null ? null : jpa.find(WorkflowStep.class, step.getWorkflowStepId());
     String stepType = definition == null ? null : definition.getStepType();
-    String requiredPermission = "TASK".equals(stepType) ? "TICKET_PROCESS" : "TICKET_APPROVE";
+    String requiredPermission = isTaskStep(stepType) ? "TICKET_PROCESS" : "TICKET_APPROVE";
     if (!hasPermission(actor, requiredPermission))
       throw error("MSG-30", "Thiếu quyền " + requiredPermission, HttpStatus.FORBIDDEN);
     long stepId = step.getId();
@@ -2282,6 +2343,11 @@ public class TicketApplicationService {
     if (!value.isEmpty()) target.add(value);
   }
 
+  /** workflow-service lưu bước "thực hiện" là INFO, còn luồng đơn chuẩn hoá thành TASK. */
+  private boolean isTaskStep(Object stepType) {
+    return "TASK".equals(stepType) || "INFO".equals(stepType);
+  }
+
   private String priority(Object raw) {
     String value = Objects.toString(raw, "NORMAL").toUpperCase(Locale.ROOT);
     if (!Set.of("LOW", "NORMAL", "HIGH", "URGENT").contains(value))
@@ -2305,15 +2371,16 @@ public class TicketApplicationService {
                 && assignedTo.longValue() == actor;
         if (holder) {
           String permission =
-              "TASK".equals(current.get("stepType")) ? "TICKET_PROCESS" : "TICKET_APPROVE";
+              isTaskStep(current.get("stepType")) ? "TICKET_PROCESS" : "TICKET_APPROVE";
           if (hasPermission(actor, permission))
             actions.addAll(List.of("APPROVE", "REJECT", "REQUEST_REVISION"));
           if (hasPermission(actor, "TICKET_FORWARD")) actions.add("FORWARD");
-          if (hasPermission(actor, "TICKET_REASSIGN")) actions.add("REASSIGN");
           if (canRelease(current, actor)) actions.add("RELEASE");
         } else if (assignee == null && canClaim(current, actor)) {
           actions.add("CLAIM");
         }
+        // BE-115: quyền ghi đè người xử lý không phụ thuộc vào việc người này đang giữ bước.
+        if (hasPermission(actor, "TICKET_REASSIGN")) actions.add("REASSIGN");
       }
     }
     // BE-107: resubmit() chỉ chấp nhận người gửi và chỉ ở trạng thái yêu cầu hiệu chỉnh.
@@ -2517,12 +2584,12 @@ public class TicketApplicationService {
   private String searchFilter(TicketJpaSupport.HqlParams a, String q, boolean includeData) {
     if (q == null || q.isBlank()) return "";
     String like = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
-    // BE-108: tìm theo mã đơn, id và nội dung tiêu đề trong JSON. Dùng concat thay vì
-    // cast(jsonb as varchar): PostgreSQL không có cast trực tiếp jsonb -> varchar trong khi
-    // concat(any, '') luôn trả về text, còn H2 vẫn chạy được cùng HQL này.
+    // BE-108: tìm theo mã đơn, id và nội dung tiêu đề trong JSON. function('concat', ...) được
+    // Hibernate phát ra thành SQL concat(...) trên cả PostgreSQL lẫn H2; concat(jsonb, '') trả
+    // text, còn cast(jsonb as varchar)/toán tử || với chuỗi rỗng đều lỗi trên PostgreSQL.
     String clause = " and (lower(coalesce(t.ticketCode,'')) like " + a.p(like)
         + " or cast(t.id as string) like " + a.p(like);
-    if (includeData) clause += " or lower(concat(t.data,'')) like " + a.p(like);
+    if (includeData) clause += " or lower(function('concat', t.data, '')) like " + a.p(like);
     return clause + ")";
   }
 

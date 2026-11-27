@@ -314,6 +314,60 @@ class TicketApplicationServiceJpaIntegrationTest {
         .contains(id);
   }
 
+  /** BE-113: bước QUEUE phải giữ chưa giao để vào hàng đợi, không bị fallback tự gán admin. */
+  @Test
+  @SuppressWarnings("unchecked")
+  void queueKhongBiFallbackGanAdmin() {
+    jdbc.update(
+        "update workflow_steps set step_type='TASK',assignment_type='ROLE',"
+            + "assignment_value='{\"roleId\":\"1\"}',assignment_strategy='QUEUE' where id=100");
+    long id = createDraft("Đơn hàng đợi không fallback");
+    Map<String, Object> submitted =
+        tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn hàng đợi không fallback")));
+    List<Map<String, Object>> steps = (List<Map<String, Object>>) submitted.get("steps");
+    assertThat(steps.getFirst().get("assignee")).isNull();
+    assertThat(tickets.queue(8, 0, 10, null).getData())
+        .extracting(row -> ((Number) row.get("id")).longValue())
+        .contains(id);
+  }
+
+  /** BE-112: workflow lưu bước thực hiện là INFO; FE chuẩn hoá thành TASK rồi dùng TICKET_PROCESS. */
+  @Test
+  void buocInfoDungQuyenTicketProcess() {
+    jdbc.update("update workflow_steps set step_type='INFO' where id=100");
+    long id = createDraft("Đơn bước INFO");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn bước INFO")));
+    assertThat(tickets.action(id, 8, "APPROVE", "Đồng ý")).containsEntry("status", "APPROVED");
+  }
+
+  /** BE-115: quyền ghi đè người xử lý không phụ thuộc vào việc đang giữ bước. */
+  @Test
+  @SuppressWarnings("unchecked")
+  void nguoiKhongGiuBVanThayReassign() {
+    jdbc.update("insert into role_permissions(role_id,permission_code) values(1,'TICKET_REASSIGN')");
+    long id = createDraft("Đơn ghi đè người xử lý");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn ghi đè người xử lý")));
+    assertThat((List<String>) tickets.detail(id, 9, false).get("allowedActions"))
+        .contains("REASSIGN");
+  }
+
+  /** BE-114: EP-08-13 phải trả tệp xlsx theo đúng tab, không phải JSON. */
+  @Test
+  void exportDanhSachTraTepXlsx() throws Exception {
+    jdbc.update("insert into role_permissions(role_id,permission_code) values(1,'REPORT_EXPORT')");
+    long id = createDraft("QA xuất Excel");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "QA xuất Excel")));
+
+    byte[] bytes = tickets.exportTickets(7, "mine", "PENDING", null, null, Map.of());
+    java.util.Set<String> entries = new java.util.HashSet<>();
+    try (java.util.zip.ZipInputStream zip =
+        new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bytes))) {
+      java.util.zip.ZipEntry entry;
+      while ((entry = zip.getNextEntry()) != null) entries.add(entry.getName());
+    }
+    assertThat(entries).contains("xl/workbook.xml", "xl/worksheets/sheet1.xml");
+  }
+
   /** BE-76: thông báo gửi đơn phải nêu mã đơn thật và trạng thái PENDING, không phải "#id ... nháp". */
   @Test
   void thongBaoLucGuiCoMaVaTrangThai() {

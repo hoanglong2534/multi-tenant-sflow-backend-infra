@@ -201,6 +201,9 @@ public class TenantBootstrapRepository {
       em.persist(
           RolePermission.builder()
               .id(new RolePermission.RolePermissionId(roleId, permission))
+              // BE-111: RolePermission.role dùng @MapsId("roleId"); thiếu association thì
+              // Hibernate ghi null vào cột khóa và seed quyền bị lỗi.
+              .role(em.getReference(Role.class, roleId))
               .build());
   }
 

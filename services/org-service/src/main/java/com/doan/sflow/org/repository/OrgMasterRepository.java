@@ -21,6 +21,17 @@ public class OrgMasterRepository {
     this.query = query;
   }
 
+  /** BE-116: dùng chung cho trang thanh toán công khai và luồng huỷ/đối soát của admin. */
+  public boolean processingTimedOut(long invoiceId) {
+    OffsetDateTime lastAttempt =
+        query.scalar(
+            "select max(p.createdAt) from PaymentTransaction p where p.invoiceId=?1",
+            OffsetDateTime.class,
+            invoiceId);
+    return lastAttempt == null
+        || lastAttempt.toInstant().isBefore(OffsetDateTime.now().minusSeconds(900).toInstant());
+  }
+
   public LocalDate latestSubscriptionEnd(long tenantId) {
     return query.scalar(
         "select max(s.endDate) from TenantSubscription s where s.tenantId=?1",
@@ -131,13 +142,7 @@ public class OrgMasterRepository {
     Map<String, Object> row = QueryResultSupport.firstRow(rows);
     if (row == null) return null;
     long invoiceId = ((Number) row.get("id")).longValue();
-    OffsetDateTime lastAttempt =
-        query.scalar(
-            "select max(p.createdAt) from PaymentTransaction p where p.invoiceId=?1",
-            OffsetDateTime.class,
-            invoiceId);
-    boolean timedOut =
-        lastAttempt == null || lastAttempt.toInstant().isBefore(OffsetDateTime.now().minusSeconds(900).toInstant());
+    boolean timedOut = processingTimedOut(invoiceId);
     String status = String.valueOf(row.get("status"));
     boolean payable =
         "PENDING".equals(status)

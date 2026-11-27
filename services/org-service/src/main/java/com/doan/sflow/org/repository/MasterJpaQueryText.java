@@ -176,7 +176,10 @@ public final class MasterJpaQueryText {
 
   public static final String Q_1669 = "update Invoice i set i.status=?1,"
           + "i.paidAt=case when ?2='PAID' then offset datetime else i.paidAt end,"
-          + "i.updatedAt=offset datetime where i.id=?3 and i.status in ('PENDING','FAILED')";
+          + "i.updatedAt=offset datetime where i.id=?3 and (i.status in ('PENDING','FAILED')"
+          // BE-116: PROCESSING chỉ được huỷ/đối soát khi quá 900 giây mà không có lần thử mới.
+          + " or (i.status='PROCESSING' and not exists "
+          + "(select 1 from PaymentTransaction p where p.invoiceId=i.id and p.createdAt>=?4)))";
 
   public static final String Q_1681 = "select i.tenantId as tenant_id,i.status as status from Invoice i where i.id=?1";
 
@@ -479,7 +482,7 @@ public final class MasterJpaQueryText {
 
   public static final String Q_702 = "select count(p) from ServicePackage p where (?1 is null or p.active=?2) and (?3 is null or lower(p.packageCode) like lower(?4) or lower(p.packageName) like lower(?5))";
 
-  public static final String Q_2121 = "select t.id as id,t.code as code,t.displayName as display_name from Tenant t where t.status<>'DELETED' and (?1 is null or lower(t.code) like lower(?2) or lower(t.displayName) like lower(?3)) order by t.code";
+  public static final String Q_2121 = "select t.id as id,t.code as code,t.displayName as display_name,t.status as status from Tenant t where t.status<>'DELETED' and (?1 is null or lower(t.code) like lower(?2) or lower(t.displayName) like lower(?3)) order by t.code";
 
   public static final String Q_2320 = "select p.packageName as packageName,cast(null as LocalDate) as expireDate from Tenant t left join ServicePackage p on p.id=t.packageId where t.id=?1";
 

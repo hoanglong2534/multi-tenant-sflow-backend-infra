@@ -1,31 +1,30 @@
 package com.doan.sflow.ticket.repository;
 
-import com.doan.sflow.domain.entity.CodeSequence;
-import java.time.OffsetDateTime;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.stereotype.Repository;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** Tạo bản ghi `code_sequences` nếu chưa có, trong transaction riêng để va chạm unique không làm hỏng transaction gửi đơn. */
+/**
+ * Tạo bản ghi `code_sequences` nếu chưa có, ngay trong transaction đang gửi đơn.
+ *
+ * <p>BE-117: transaction riêng (REQUIRES_NEW) từng chiếm thêm một kết nối trong khi bể của tenant
+ * chỉ có 2 kết nối — năm người gửi đồng thời làm cạn bể và hết thời gian chờ. Câu INSERT ... WHERE
+ * NOT EXISTS giữ hành vi idempotent mà không cần kết nối thứ hai.
+ */
 @Repository
 public class CodeSequenceInitializer {
 
-  private final CodeSequenceRepository codeSequences;
+  @PersistenceContext private EntityManager em;
 
-  public CodeSequenceInitializer(CodeSequenceRepository codeSequences) {
-    this.codeSequences = codeSequences;
-  }
-
-  @Transactional(propagation = Propagation.REQUIRES_NEW)
-  public void ensure(String seqKey) {
-    if (codeSequences.existsBySeqKey(seqKey)) return;
-    OffsetDateTime now = OffsetDateTime.now();
-    codeSequences.saveAndFlush(
-        CodeSequence.builder()
-            .seqKey(seqKey)
-            .lastNumber(0)
-            .createdAt(now)
-            .updatedAt(now)
-            .build());
+  @Transactional
+  public synchronized void ensure(String seqKey) {
+    em.createNativeQuery(
+            "insert into code_sequences (seq_key, last_number, created_at, updated_at) "
+                + "select ?1, 0, current_timestamp, current_timestamp "
+                + "where not exists (select 1 from code_sequences where seq_key = ?2)")
+        .setParameter(1, seqKey)
+        .setParameter(2, seqKey)
+        .executeUpdate();
   }
 }

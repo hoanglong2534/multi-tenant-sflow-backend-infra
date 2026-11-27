@@ -1183,6 +1183,17 @@ public class AdditionalOrgContractController {
     return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
+  @GetMapping("/api/positions/{id}")
+  @Operation(
+      operationId = "ep_05_12_detail",
+      summary = "Một chức danh kèm quyền mặc định",
+      description = "EP-05-12 · Quyền: `POSITION_VIEW`")
+  @SecurityRequirement(name = "bearerAuth")
+  public ApiResponse<Map<String, Object>> ep_05_12_detail(@PathVariable("id") String id) {
+    organizationService.requirePermission(currentUser(), "POSITION_VIEW");
+    return ApiResponse.ok(organizationService.positionContract(Long.parseLong(id)));
+  }
+
   @PostMapping("/api/positions")
   @Operation(
       operationId = "ep_05_13",

@@ -285,11 +285,22 @@ public class AdditionalTicketContractController {
           "EP-08-13 · Quyền: `REPORT_EXPORT` · lọc theo `TICKET_VIEW_OWN`, `TICKET_VIEW_DEPT`,"
               + " `TICKET_VIEW_ALL`")
   @SecurityRequirement(name = "bearerAuth")
-  public ApiResponse<Map<String, Object>> ep_08_13(
+  public ResponseEntity<byte[]> ep_08_13(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    return ApiResponse.ok(
-        service.export(
-            currentUser(), joined(queryParameters, "status"), queryParameters.getFirst("q")));
+    byte[] bytes =
+        service.exportTickets(
+            currentUser(),
+            queryParameters.getFirst("scope"),
+            joined(queryParameters, "status"),
+            queryParameters.getFirst("q"),
+            queryParameters.getFirst("sort"),
+            ticketFilters(queryParameters, true));
+    return ResponseEntity.ok()
+        .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"don-tu.xlsx\"")
+        .contentType(
+            MediaType.parseMediaType(
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+        .body(bytes);
   }
 
   @GetMapping("/api/tickets/{id}")

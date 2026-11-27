@@ -832,8 +832,8 @@ public class OrganizationService {
     try {
       // Bảng `users` nằm trong CSDL riêng của tenant — bể định tuyến chỉ tới đúng khi có ngữ cảnh.
       TenantContext.set(code);
-      return tenantQuery.count(
-          OrgQueryText.Q_24);
+      // BE-17: count() đổi null thành 0 — lỗi định tuyến tenant phải trả null, không phải "0 người".
+      return tenantQuery.scalar(OrgQueryText.Q_24, Long.class);
     } catch (RuntimeException ex) {
       log.warn("Could not read user count for tenant {}", code, ex);
       return null;
@@ -880,6 +880,8 @@ public class OrganizationService {
     result.put("expireDate", apiDate(row.get("end_date") == null ? row.get("expire_date") : row.get("end_date")));
     result.put("terminatedAt", row.get("terminated_at"));
     result.put("provisionError", row.get("provisioning_error"));
+    // BE-17: dùng chung định nghĩa với danh sách tenant, không hardcode null.
+    result.put("userCount", tenantUserCount(Objects.toString(row.get("code"), "")));
     return result;
   }
 
@@ -1644,9 +1646,14 @@ public class OrganizationService {
         masterQuery.row(MasterJpaQueryText.Q_1681, id);
     Long tenantId = invoice.get("tenant_id") instanceof Number n ? n.longValue() : null;
     String currentStatus = Objects.toString(invoice.get("status"), "");
-    if (!Set.of("PENDING", "FAILED").contains(currentStatus))
+    // BE-116: PROCESSING chỉ xử lý được khi đã quá 900 giây kể từ lần thử cuối (hoặc chưa có).
+    boolean staleProcessing =
+        "PROCESSING".equals(currentStatus) && orgMaster.processingTimedOut(id);
+    if (!Set.of("PENDING", "FAILED").contains(currentStatus) && !staleProcessing)
       throw error("MSG-34", "Chỉ hoá đơn chờ thanh toán hoặc thanh toán lỗi được cập nhật", HttpStatus.CONFLICT);
-    int updated = masterQuery.execute(MasterJpaQueryText.Q_1669, status, status, id);
+    int updated = masterQuery.execute(
+        MasterJpaQueryText.Q_1669, status, status, id,
+        java.time.OffsetDateTime.now().minusSeconds(900));
     if (updated == 0)
       throw error("MSG-34", "Hoá đơn đã được cập nhật ở nơi khác; hãy tải lại", HttpStatus.CONFLICT);
     // Nhật ký nền tảng cho lập / huỷ / đánh dấu đã thu hoá đơn (BE-10).
@@ -1927,13 +1934,22 @@ public class OrganizationService {
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     String q = filters.get("q");
     String month = filters.get("month");
+    // BE-18: lọc packageId/status như tenants() thay vì bỏ qua hai tham số này.
+    String statuses = filters.get("status"), packageIds = filters.get("packageId");
+    validateTenantListFilters(statuses, packageIds, filters);
+    if (statuses != null) statuses = statuses.replace("TERMINATED", "DELETED");
+    List<String> statusList = statuses == null ? null : java.util.Arrays.asList(statuses.split(","));
+    List<Long> packageIdList = packageIds == null ? null
+        : java.util.Arrays.stream(packageIds.split(",")).map(Long::parseLong).toList();
     try { if (month != null) YearMonth.parse(month); }
     catch (Exception ex) { throw error("MSG-58", "month phải có định dạng yyyy-MM", HttpStatus.BAD_REQUEST); }
     List<Map<String, Object>> rows = new ArrayList<>();
     for (Map<String, Object> t :
         masterQuery.rows(MasterJpaQueryText.Q_2121, q == null || q.isBlank() ? null : "%" + q + "%", q == null || q.isBlank() ? null : "%" + q + "%", q == null || q.isBlank() ? null : "%" + q + "%")) {
+      if (statusList != null && !statusList.contains(Objects.toString(t.get("status"), ""))) continue;
       Map<String, Object> u = tenantUsage(actor, ((Number) t.get("id")).longValue());
       Map<String, Object> packageRow = masterQuery.row(MasterJpaQueryText.Q_2016, ((Number)t.get("id")).longValue());
+      if (packageIdList != null && !packageIdList.contains(packageRow.get("id"))) continue;
       YearMonth usageMonth = month == null ? YearMonth.now(ZoneId.of("Asia/Ho_Chi_Minh")) : YearMonth.parse(month);
       List<Map<String, Object>> monthlyUsage = masterQuery.rows(MasterJpaQueryText.Q_2127, ((Number)t.get("id")).longValue(), usageMonth.atDay(1));
       long aiCalls = monthlyUsage.isEmpty() ? 0L : ((Number)monthlyUsage.getFirst().get("ai_call_count")).longValue();
@@ -4040,7 +4056,8 @@ public class OrganizationService {
               entity.setGender(null);
               entity.setBirthDate(null);
               entity.setAvatarUrl(null);
-              entity.setStatus("INACTIVE");
+              // BE-78: các guard xoá đơn vị/chức danh/vai trò chỉ bỏ qua ANONYMIZED.
+              entity.setStatus("ANONYMIZED");
               entity.setDeletedAt(java.time.OffsetDateTime.now());
               entity.setFailedLoginAttempts(0);
               entity.setLockedUntil(null);

@@ -10,7 +10,11 @@ class UserCountQueryTest {
 
   @Test
   void onlyAnonymizedUsersAreExcluded() {
-    assertThat(OrgQueryText.Q_24).contains("u.status<>'ANONYMIZED'");
+    String predicate = "u.status not in ('ANONYMIZED','INACTIVE')";
+    assertThat(OrgQueryText.Q_24).contains(predicate);
+    assertThat(OrgQueryText.Q_33).contains(predicate);
+    assertThat(OrgQueryText.Q_78).contains(predicate);
+    assertThat(OrgQueryText.Q_86).contains(predicate);
     assertThat(OrgQueryText.Q_130)
         .contains("u.status<>'ANONYMIZED'")
         .doesNotContain("u.status='ACTIVE'");

@@ -89,6 +89,432 @@ data:
       "uid": "sflow-http-logs",
       "version": 5
     }
+  sflow-discover.json: |
+    {
+      "uid": "sflow-discover",
+      "title": "SFLOW Discover",
+      "description": "Xem log HTTP kiểu Discover: bấm một dòng ở panel Raw logs → Log details → nút + / − cạnh từng field để lọc hoặc loại. Thanh Filter phía trên quản lý mọi bộ lọc đang áp dụng. Để xem dạng danh sách field có tần suất như Kibana, dùng Drilldown > Logs trên thanh bên Grafana.",
+      "tags": [
+        "logs"
+      ],
+      "timezone": "browser",
+      "schemaVersion": 39,
+      "version": 2,
+      "time": {
+        "from": "now-1h",
+        "to": "now"
+      },
+      "refresh": "",
+      "templating": {
+        "list": [
+          {
+            "type": "adhoc",
+            "name": "filters",
+            "label": "Field filters (+ / −)",
+            "description": "Bấm + / − trong Log details của một dòng log để thêm lọc vào / loại. Chọn key tuỳ ý (gõ để tìm field như status, tenant, username, path...) rồi chọn hoặc gõ value.",
+            "datasource": {
+              "type": "loki",
+              "uid": "P8E80F9AEF21F6940"
+            },
+            "filters": [],
+            "allowCustomValue": true,
+            "hide": 0,
+            "skipUrlSync": false
+          },
+          {
+            "type": "query",
+            "name": "service",
+            "label": "Service",
+            "datasource": {
+              "type": "loki",
+              "uid": "P8E80F9AEF21F6940"
+            },
+            "query": "label_values(service_name)",
+            "refresh": 2,
+            "includeAll": true,
+            "allValue": ".+",
+            "multi": true,
+            "current": {
+              "text": "All",
+              "value": "$__all"
+            },
+            "sort": 1
+          },
+          {
+            "type": "textbox",
+            "name": "search",
+            "label": "Search (text, regex)",
+            "query": "",
+            "current": {
+              "text": "",
+              "value": ""
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": "",
+                "value": ""
+              }
+            ],
+            "description": "Tìm tự do trong dòng log, như ô search Kibana"
+          },
+          {
+            "type": "textbox",
+            "name": "path",
+            "label": "Path (regex)",
+            "query": ".*",
+            "current": {
+              "text": ".*",
+              "value": ".*"
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": ".*",
+                "value": ".*"
+              }
+            ],
+            "description": ""
+          },
+          {
+            "type": "textbox",
+            "name": "status",
+            "label": "Status (regex)",
+            "query": ".*",
+            "current": {
+              "text": ".*",
+              "value": ".*"
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": ".*",
+                "value": ".*"
+              }
+            ],
+            "description": "vd: 5.. hoặc 4..|5.."
+          },
+          {
+            "type": "textbox",
+            "name": "minms",
+            "label": "Min duration (ms)",
+            "query": "0",
+            "current": {
+              "text": "0",
+              "value": "0"
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": "0",
+                "value": "0"
+              }
+            ],
+            "description": "Chỉ hiện request chậm hơn giá trị này"
+          },
+          {
+            "type": "custom",
+            "name": "exclude",
+            "label": "Health check",
+            "query": "Hide : /actuator/.*,Show : NOMATCH_XYZ",
+            "current": {
+              "text": "Hide",
+              "value": "/actuator/.*"
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": "Hide",
+                "value": "/actuator/.*"
+              },
+              {
+                "selected": false,
+                "text": "Show",
+                "value": "NOMATCH_XYZ"
+              }
+            ]
+          }
+        ]
+      },
+      "panels": [
+        {
+          "id": 1,
+          "type": "timeseries",
+          "title": "Log volume theo service",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 0,
+            "w": 16,
+            "h": 8
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "P8E80F9AEF21F6940"
+              },
+              "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms [$__auto]))",
+              "refId": "A",
+              "queryType": "range",
+              "legendFormat": "{{service_name}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 80,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            }
+          }
+        },
+        {
+          "id": 2,
+          "type": "timeseries",
+          "title": "Theo status",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "gridPos": {
+            "x": 16,
+            "y": 0,
+            "w": 8,
+            "h": 8
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "P8E80F9AEF21F6940"
+              },
+              "expr": "sum by (status) (count_over_time({service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms [$__auto]))",
+              "refId": "A",
+              "queryType": "range",
+              "legendFormat": "{{status}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 80,
+                "stacking": {
+                  "mode": "normal"
+                }
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            }
+          }
+        },
+        {
+          "id": 3,
+          "type": "table",
+          "title": "HTTP requests (Discover table)",
+          "description": "Bấm vào một requestId để tìm mọi log cùng yêu cầu. Các field khác lọc nhanh bằng + / − ở panel Raw logs bên dưới.",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 8,
+            "w": 24,
+            "h": 14
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "P8E80F9AEF21F6940"
+              },
+              "expr": "{service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms",
+              "refId": "A",
+              "queryType": "range",
+              "maxLines": 2000
+            }
+          ],
+          "transformations": [
+            {
+              "id": "extractFields",
+              "options": {
+                "source": "Line",
+                "format": "json",
+                "replace": false,
+                "keepTime": false
+              }
+            },
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "labels": true,
+                  "Line": true,
+                  "id": true,
+                  "tsNs": true,
+                  "event": true,
+                  "timestamp": true,
+                  "requestContentType": true,
+                  "requestContentLength": true,
+                  "responseContentType": true,
+                  "handlerClass": true,
+                  "handlerMethod": true,
+                  "labelTypes": true,
+                  "service_name": true
+                },
+                "indexByName": {
+                  "Time": 0,
+                  "service": 1,
+                  "method": 2,
+                  "path": 3,
+                  "query": 4,
+                  "status": 5,
+                  "durationMs": 6,
+                  "username": 7,
+                  "tenant": 8,
+                  "errorCode": 9,
+                  "errorMessage": 10,
+                  "requestId": 11,
+                  "responseBytes": 12
+                },
+                "renameByName": {
+                  "durationMs": "Duration (ms)"
+                }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "custom": {
+                "filterable": true,
+                "cellOptions": {
+                  "type": "auto"
+                },
+                "inspect": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "status"
+                },
+                "properties": [
+                  {
+                    "id": "custom.cellOptions",
+                    "value": {
+                      "type": "color-text"
+                    }
+                  },
+                  {
+                    "id": "thresholds",
+                    "value": {
+                      "mode": "absolute",
+                      "steps": [
+                        {
+                          "color": "green",
+                          "value": null
+                        },
+                        {
+                          "color": "orange",
+                          "value": 400
+                        },
+                        {
+                          "color": "red",
+                          "value": 500
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "requestId"
+                },
+                "properties": [
+                  {
+                    "id": "links",
+                    "value": [
+                      {
+                        "title": "Tìm mọi log của request này",
+                        "url": "?${__url_time_range}&var-search=${__value.raw}&var-exclude=NOMATCH_XYZ&var-path=.*&var-status=.*&var-minms=0"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "showHeader": true,
+            "footer": {
+              "show": false
+            },
+            "cellHeight": "sm"
+          }
+        },
+        {
+          "id": 4,
+          "type": "logs",
+          "title": "Raw logs (bấm dòng → + / − trên từng field)",
+          "description": "Cách dùng: bấm một dòng để mở Log details, rồi bấm + để lọc theo giá trị đó hoặc − để loại giá trị đó. Mọi filter áp dụng cho cả bảng và các biểu đồ. Dùng biểu tượng con mắt để hiện field ngay trên dòng log; bấm × trên thanh Filter để bỏ filter.",
+          "datasource": {
+            "type": "loki",
+            "uid": "P8E80F9AEF21F6940"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 22,
+            "w": 24,
+            "h": 14
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "P8E80F9AEF21F6940"
+              },
+              "expr": "{service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms",
+              "refId": "A",
+              "queryType": "range",
+              "maxLines": 1000
+            }
+          ],
+          "options": {
+            "showTime": true,
+            "wrapLogMessage": true,
+            "prettifyLogMessage": true,
+            "enableLogDetails": true,
+            "showLabels": false,
+            "showCommonLabels": false,
+            "displayedFields": [],
+            "sortOrder": "Descending"
+          }
+        }
+      ]
+    }
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

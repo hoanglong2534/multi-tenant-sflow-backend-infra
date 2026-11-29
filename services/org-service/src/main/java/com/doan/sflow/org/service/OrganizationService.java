@@ -42,6 +42,7 @@ import com.doan.sflow.tenancy.TenantContext;
 import com.doan.sflow.tenancy.TenantSchemaMigrationRunner;
 import com.doan.sflow.tenancy.TenantSecretCipher;
 import com.doan.sflow.util.QueryResultSupport;
+import jakarta.persistence.EntityManagerFactory;
 import lombok.extern.slf4j.Slf4j;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -67,6 +68,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.orm.jpa.EntityManagerHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -141,6 +143,9 @@ public class OrganizationService {
   private final SchemaUpgradeWorker schemaUpgradeWorker;
   private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
   private final TransactionTemplate requiresNew;
+  /** BE-17: đọc tenant CSDL khác phải chạy ngoài transaction OSIV đang giữ EntityManager cũ. */
+  private final TransactionTemplate noTenantTx;
+  private final EntityManagerFactory entityManagerFactory;
   private final CredentialMailOutbox credentialMailOutbox;
   private final SecureRandom secureRandom = new SecureRandom();
   private final TenantSecretCipher secretCipher;
@@ -215,6 +220,7 @@ public class OrganizationService {
       ObjectMapper objectMapper,
       ObjectProvider<TenantSchemaMigrationRunner> tenantSchemaMigrationRunnerProvider,
       PlatformTransactionManager transactionManager,
+      @Qualifier("entityManagerFactory") EntityManagerFactory entityManagerFactory,
       CredentialMailOutbox credentialMailOutbox,
       SchemaUpgradeWorker schemaUpgradeWorker,
       RagServiceInternalClient ragServiceInternalClient,
@@ -246,6 +252,9 @@ public class OrganizationService {
     this.tenantProvisioningExecutor = tenantProvisioningExecutor;
     this.requiresNew = new TransactionTemplate(transactionManager);
     this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.noTenantTx = new TransactionTemplate(transactionManager);
+    this.noTenantTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
+    this.entityManagerFactory = entityManagerFactory;
     this.secretCipher = appAesKeyBase64 == null || appAesKeyBase64.isBlank() ? null : new TenantSecretCipher(appAesKeyBase64);
   }
 
@@ -829,16 +838,26 @@ public class OrganizationService {
   private Long tenantUserCount(String code) {
     if (code == null || !code.matches("[a-z0-9][a-z0-9-]{0,29}")) return null;
     String previous = TenantContext.current();
+    // BE-17: OSIV (spring.jpa.open-in-view=true) chỉ bind EntityManager, không mở transaction,
+    // nên PROPAGATION_NOT_SUPPORTED không tự suspend được holder đó. Phải tháo holder OSIV
+    // trong lúc đếm rồi bind lại để phần còn lại của request vẫn dùng chung EntityManager.
+    EntityManagerHolder osiv = null;
+    Object bound = TransactionSynchronizationManager.getResource(entityManagerFactory);
+    if (bound instanceof EntityManagerHolder holder && !holder.isSynchronizedWithTransaction()) {
+      TransactionSynchronizationManager.unbindResource(entityManagerFactory);
+      osiv = holder;
+    }
     try {
       // Bảng `users` nằm trong CSDL riêng của tenant — bể định tuyến chỉ tới đúng khi có ngữ cảnh.
       TenantContext.set(code);
-      // BE-17: count() đổi null thành 0 — lỗi định tuyến tenant phải trả null, không phải "0 người".
-      return tenantQuery.scalar(OrgQueryText.Q_24, Long.class);
+      return noTenantTx.execute(
+          status -> tenantQuery.scalar(OrgQueryText.Q_24, Long.class));
     } catch (RuntimeException ex) {
       log.warn("Could not read user count for tenant {}", code, ex);
       return null;
     } finally {
       restoreTenantContext(previous);
+      if (osiv != null) TransactionSynchronizationManager.bindResource(entityManagerFactory, osiv);
     }
   }
 

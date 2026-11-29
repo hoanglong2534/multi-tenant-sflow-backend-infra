@@ -9,9 +9,12 @@ import com.doan.sflow.ticket.service.TicketApplicationService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -471,16 +474,18 @@ public class AdditionalTicketContractController {
   @SecurityRequirement(name = "bearerAuth")
   public ApiResponse<List<Map<String, Object>>> ep_08_28(
       @RequestParam MultiValueMap<String, String> queryParameters) {
-    Long form =
-        queryParameters.getFirst("formId") == null
-            ? null
-            : Long.parseLong(queryParameters.getFirst("formId"));
+    String nearDue = queryParameters.getFirst("nearDueOnly");
+    if (nearDue != null && !Set.of("true", "false").contains(nearDue.toLowerCase(Locale.ROOT)))
+      throw new BusinessException(
+          "MSG-58", "Bộ lọc nearDueOnly chỉ nhận true hoặc false", HttpStatus.BAD_REQUEST);
     PageResult<Map<String, Object>> result =
         service.queue(
             currentUser(),
             parseInt(queryParameters, "page", 0),
             parseInt(queryParameters, "size", 20),
-            form);
+            parseIds(queryParameters, "departmentId"),
+            parseIds(queryParameters, "formId"),
+            Boolean.parseBoolean(nearDue));
     return ApiResponse.ok(result.getData(), result.getMeta());
   }
 
@@ -718,6 +723,23 @@ public class AdditionalTicketContractController {
   private String joined(MultiValueMap<String, String> params, String key) {
     List<String> values = params.get(key);
     return values == null || values.isEmpty() ? null : String.join(",", values);
+  }
+
+  /** Bộ lọc hàng đợi gửi nhiều giá trị lặp (hoặc cách nhau bằng dấu phẩy). */
+  private Set<Long> parseIds(MultiValueMap<String, String> params, String key) {
+    String joined = joined(params, key);
+    if (joined == null) return Set.of();
+    Set<Long> ids = new LinkedHashSet<>();
+    try {
+      for (String value : joined.split(",")) {
+        String trimmed = value.trim();
+        if (!trimmed.isEmpty()) ids.add(Long.valueOf(trimmed));
+      }
+    } catch (NumberFormatException ex) {
+      throw new BusinessException(
+          "MSG-58", "Tham số " + key + " không hợp lệ", HttpStatus.BAD_REQUEST);
+    }
+    return ids;
   }
 
   private Map<String, String> reportFilters(MultiValueMap<String, String> params) {

@@ -6,11 +6,14 @@ import com.doan.sflow.master.repository.MailOutboxRepository;
 import com.doan.sflow.org.repository.OrgInfrastructureRepository;
 import com.doan.sflow.tenancy.TenantContext;
 import com.doan.sflow.tenancy.TenantSecretCipher;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityManagerFactory;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -25,8 +28,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.orm.jpa.EntityManagerFactoryUtils;
+import org.springframework.orm.jpa.EntityManagerHolder;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Smoke test chạy thật trên PostgreSQL với {@code database-per-tenant=true} — chế độ đang chạy ở
@@ -75,6 +82,10 @@ class PgProdReadinessTest {
   @Autowired private OrgInfrastructureRepository infrastructure;
   @Autowired private MailOutboxRepository mailOutbox;
   @Autowired private JdbcTemplate jdbc;
+
+  @Autowired
+  @Qualifier("entityManagerFactory")
+  private EntityManagerFactory entityManagerFactory;
 
   @BeforeAll
   static void prepareDatabases() throws Exception {
@@ -252,6 +263,41 @@ class PgProdReadinessTest {
         .anySatisfy(row -> assertThat(row).containsEntry("packageCode", "PGSMOKE"));
     assertThat(service.tenants(ADMIN_ID, 0, 10, Map.of()).getData())
         .anySatisfy(row -> assertThat(row).containsEntry("tenantCode", CODE_A));
+  }
+
+  /** BE-17: OSIV bind một EntityManager của tenant đầu không được làm sai userCount các tenant sau. */
+  @Test
+  @Order(6)
+  void userCountKhongDocCheoTenTenantKhiOsivDinhKetNoiA() throws Exception {
+    try (Connection c = tenantConnection(CODE_A); Statement s = c.createStatement()) {
+      s.execute(
+          "insert into users(id,username,password_hash,full_name,status,created_at,updated_at)"
+              + " values(502,'pgsmokea_user2','x','SECOND_A','ACTIVE',now(),now())");
+    }
+
+    // OpenEntityManagerInViewInterceptor chỉ bind EntityManager, không mở transaction.
+    TenantContext.set(CODE_A);
+    EntityManager osiv = EntityManagerFactoryUtils.createEntityManager(entityManagerFactory, null);
+    String catalog = osiv.unwrap(org.hibernate.Session.class)
+        .doReturningWork(connection -> connection.getCatalog());
+    assertThat(catalog).isEqualTo(DB_A);
+    TransactionSynchronizationManager.bindResource(
+        entityManagerFactory, new EntityManagerHolder(osiv));
+    TenantContext.clear();
+
+    try {
+      Map<String, Object> counts = new HashMap<>();
+      for (Map<String, Object> row : service.tenants(ADMIN_ID, 0, 10, Map.of()).getData()) {
+        counts.put(String.valueOf(row.get("tenantCode")), row.get("userCount"));
+      }
+      assertThat(counts).containsKeys(CODE_A, CODE_B);
+      assertThat(((Number) counts.get(CODE_A)).longValue()).isEqualTo(2L);
+      assertThat(((Number) counts.get(CODE_B)).longValue()).isEqualTo(1L);
+    } finally {
+      TransactionSynchronizationManager.unbindResourceIfPossible(entityManagerFactory);
+      EntityManagerFactoryUtils.closeEntityManager(osiv);
+      TenantContext.clear();
+    }
   }
 
   private List<String> userNames() {

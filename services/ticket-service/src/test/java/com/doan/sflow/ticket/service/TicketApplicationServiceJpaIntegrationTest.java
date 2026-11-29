@@ -201,7 +201,7 @@ class TicketApplicationServiceJpaIntegrationTest {
             + " values(200,50,101,'PENDING',2,'WORKFLOW')");
 
     List<Map<String, Object>> queue = tickets.queue(8, 0, 10, 10L).getData();
-    assertThat(queue).extracting(row -> ((Number) row.get("id")).longValue()).contains(50L);
+    assertThat(queue).extracting(row -> ((Number) row.get("ticketId")).longValue()).contains(50L);
     assertThat(tickets.claim(50, 8)).containsEntry("status", "PENDING");
     assertThat(tickets.release(50, 8)).containsEntry("status", "PENDING");
   }
@@ -257,7 +257,7 @@ class TicketApplicationServiceJpaIntegrationTest {
     tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn hàng đợi")));
 
     assertThat(tickets.queue(8, 0, 10, null).getData())
-        .extracting(row -> ((Number) row.get("id")).longValue())
+        .extracting(row -> ((Number) row.get("ticketId")).longValue())
         .contains(id);
   }
 
@@ -327,8 +327,74 @@ class TicketApplicationServiceJpaIntegrationTest {
     List<Map<String, Object>> steps = (List<Map<String, Object>>) submitted.get("steps");
     assertThat(steps.getFirst().get("assignee")).isNull();
     assertThat(tickets.queue(8, 0, 10, null).getData())
-        .extracting(row -> ((Number) row.get("id")).longValue())
+        .extracting(row -> ((Number) row.get("ticketId")).longValue())
         .contains(id);
+  }
+
+  /** BE-118: dòng hàng đợi phải khớp QueueRow của giao diện, kể cả meta.filters. */
+  @Test
+  @SuppressWarnings("unchecked")
+  void hangDoiTraDungHopDongQueueRowVaFilters() {
+    jdbc.update(
+        "update workflow_steps set step_type='TASK',assignment_type='ROLE',"
+            + "assignment_value='{\"roleId\":1}',assignment_strategy='QUEUE',"
+            + "handling_department_id=1,sla_hours=24 where id=100");
+    long id = createDraft("Đơn hàng đợi đúng contract");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "Tiêu đề hàng đợi")));
+    jdbc.update(
+        "update ticket_steps set due_date=?,started_at=? where ticket_id=?",
+        java.time.OffsetDateTime.now().minusHours(2),
+        java.time.OffsetDateTime.now().minusHours(3),
+        id);
+
+    PageResult<Map<String, Object>> page =
+        tickets.queue(8, 0, 10, java.util.Set.of(1L), java.util.Set.of(10L), false);
+    assertThat(page.getData()).hasSize(1);
+    Map<String, Object> row = page.getData().getFirst();
+    assertThat(row).containsKeys(
+        "ticketId", "ticketCode", "version", "formName", "creator", "submittedAt",
+        "enteredAt", "stepName", "department", "summary", "dueDate", "overdue",
+        "priority", "candidateCount");
+    assertThat(row)
+        .containsEntry("ticketId", id)
+        .containsEntry("formName", "Mẫu thử")
+        .containsEntry("summary", "Tiêu đề hàng đợi")
+        .containsEntry("priority", "NORMAL")
+        .containsEntry("overdue", "OVERDUE")
+        .containsEntry("candidateCount", 3);
+    assertThat((Map<String, Object>) row.get("creator")).containsEntry("id", 7L);
+    assertThat((Map<String, Object>) row.get("department")).containsEntry("id", 1L);
+
+    Map<String, Object> filters = (Map<String, Object>) page.getMeta().getFilters();
+    assertThat(filters).containsEntry("isQueueMember", true);
+    assertThat((List<Map<String, Object>>) filters.get("departments"))
+        .extracting(department -> ((Number) department.get("id")).longValue())
+        .contains(1L);
+    assertThat((List<Map<String, Object>>) filters.get("forms"))
+        .extracting(form -> ((Number) form.get("id")).longValue())
+        .contains(10L);
+    assertThat(tickets.queue(8, 0, 10, java.util.Set.of(), java.util.Set.of(), true).getData())
+        .hasSize(1);
+  }
+
+  /** BE-119: ứng viên hàng đợi mở được đơn trước khi nhận, người ngoài vẫn bị chặn. */
+  @Test
+  void ungVienHangDoiMoDuocDonTruocKhiNhan() {
+    jdbc.update(
+        "update workflow_steps set step_type='TASK',assignment_type='ROLE',"
+            + "assignment_value='{\"roleId\":1}',assignment_strategy='QUEUE' where id=100");
+    jdbc.update(
+        "insert into users(id,username,full_name,department_id,position_id,status,created_at,updated_at)"
+            + " values(11,'ngoai','Người ngoài',1,1,'ACTIVE',current_timestamp,current_timestamp)");
+    long id = createDraft("Đơn cho ứng viên xem");
+    tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn cho ứng viên xem")));
+
+    Map<String, Object> detail = tickets.get(id, 8);
+    assertThat(detail).containsEntry("id", id);
+    assertThat(actions(detail)).contains("CLAIM");
+    assertThatThrownBy(() -> tickets.get(id, 11))
+        .isInstanceOf(BusinessException.class)
+        .satisfies(error -> assertThat(((BusinessException) error).getCode()).isEqualTo("MSG-32"));
   }
 
   /** BE-112: workflow lưu bước thực hiện là INFO; FE chuẩn hoá thành TASK rồi dùng TICKET_PROCESS. */

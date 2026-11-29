@@ -541,31 +541,81 @@ public class TicketApplicationService {
     return pageResult(page, size, sort, "submittedAt,desc", data, total);
   }
 
+  /** Chữ ký cũ chỉ lọc theo một mẫu đơn — giữ cho các lời gọi nội bộ. */
   public PageResult<Map<String, Object>> queue(long actor, int page, int size, Long formId) {
+    return queue(
+        actor,
+        page,
+        size,
+        Set.of(),
+        formId == null ? Set.of() : Set.of(formId),
+        false);
+  }
+
+  /** BE-118: trả đúng hợp đồng QueueRow của giao diện kèm meta.filters. */
+  public PageResult<Map<String, Object>> queue(
+      long actor,
+      int page,
+      int size,
+      Collection<Long> departmentIds,
+      Collection<Long> formIds,
+      boolean nearDueOnly) {
     if (page < 0 || size < 1 || size > 100)
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     if (!hasPermission(actor, "TICKET_PROCESS"))
       throw error("MSG-30", "Thiếu quyền TICKET_PROCESS", HttpStatus.FORBIDDEN);
-    List<Map<String, Object>> candidates =
-        jpa.rows(
-            TicketQueryText.Q_26
-                + "ws.name as stepName,t.submittedAt as submittedAt,ws.assignmentValue as assignmentValue)"
-                + TicketQueryText.Q_27
-                + TicketQueryText.Q_28
-                + " and s.assigneeUserId is null and ws.assignmentStrategy='QUEUE'"
-                + " and (?1 is null or t.formId=?2) and ws.assignmentType='ROLE'"
-                + TicketQueryText.Q_29,
-            formId,
-            formId);
     Set<Long> roles = roleIds(actor);
     boolean active = isActiveUser(actor);
+    Set<Long> selectedDepartments = departmentIds == null ? Set.of() : new HashSet<>(departmentIds);
+    Set<Long> selectedForms = formIds == null ? Set.of() : new HashSet<>(formIds);
+    Map<Long, List<Map<String, Object>>> fieldsByForm = new HashMap<>();
+    Map<Long, Integer> candidateCountByRole = new HashMap<>();
+    Map<Long, Map<String, Object>> queueForms = new LinkedHashMap<>();
     List<Map<String, Object>> data = new ArrayList<>();
-    for (Map<String, Object> row : candidates) {
-      Object raw = row.get("assignmentValue");
-      Long roleId = jsonRoleId(raw);
+    for (Map<String, Object> row :
+        jpa.rows(TicketQueryText.Q_230 + TicketQueryText.Q_231 + TicketQueryText.Q_232
+            + TicketQueryText.Q_233)) {
+      Long roleId = jsonRoleId(row.get("assignmentValue"));
       if (!active || roleId == null || !roles.contains(roleId)) continue;
-      row.remove("assignmentValue");
-      data.add(row);
+      Object departmentId = row.get("departmentId");
+      if (!selectedDepartments.isEmpty()
+          && !(departmentId instanceof Number dept && selectedDepartments.contains(dept.longValue())))
+        continue;
+      long formId = ((Number) row.get("formId")).longValue();
+      if (!selectedForms.isEmpty() && !selectedForms.contains(formId)) continue;
+      Map<String, Object> item = new LinkedHashMap<>();
+      item.put("ticketId", row.get("id"));
+      item.put("ticketCode", row.get("ticketCode"));
+      item.put("version", row.get("version"));
+      item.put("formName", row.get("formName"));
+      Object creator = person(row.get("submitterId"), row.get("creatorName"), row.get("creatorAvatar"));
+      item.put("creator", creator == null ? Map.of() : creator);
+      item.put("submittedAt", row.get("submittedAt"));
+      Object enteredAt = row.get("startedAt");
+      if (enteredAt == null) enteredAt = row.get("submittedAt");
+      if (enteredAt == null) enteredAt = row.get("updatedAt");
+      item.put("enteredAt", enteredAt);
+      item.put("stepName", row.get("stepName"));
+      item.put(
+          "department",
+          departmentId instanceof Number dept && row.get("departmentName") instanceof String name
+              ? Map.of("id", dept.longValue(), "name", name)
+              : null);
+      item.put("summary", queueSummary(row.get("data"), formId, fieldsByForm));
+      item.put("dueDate", row.get("dueDate"));
+      String overdue = overdue(row.get("dueDate"), row.get("startedAt"));
+      item.put("overdue", overdue);
+      item.put("priority", priority(row.get("priority")));
+      item.put(
+          "candidateCount",
+          candidateCountByRole.computeIfAbsent(
+              roleId,
+              id -> jpa.list(TicketQueryText.Q_149 + TicketQueryText.Q_150 + TicketQueryText.Q_151,
+                  Long.class, id).size()));
+      if (nearDueOnly && overdue == null) continue;
+      data.add(item);
+      queueForms.putIfAbsent(
+          formId, Map.of("id", formId, "formName", Objects.toString(row.get("formName"), "")));
     }
     int from = Math.min(page * size, data.size());
     int to = Math.min(from + size, data.size());
@@ -576,8 +626,39 @@ public class TicketApplicationService {
             .size(size)
             .totalElements(data.size())
             .totalPages((int) Math.ceil(data.size() / (double) size))
-            .sort("submittedAt,asc")
+            .sort("dueDate,asc")
+            .filters(queueFilters(roles, active, queueForms))
             .build());
+  }
+
+  private Map<String, Object> queueFilters(
+      Set<Long> roles, boolean active, Map<Long, Map<String, Object>> forms) {
+    Map<Long, Map<String, Object>> departments = new LinkedHashMap<>();
+    boolean member = false;
+    for (Map<String, Object> row : jpa.rows(TicketQueryText.Q_234)) {
+      Long roleId = jsonRoleId(row.get("assignmentValue"));
+      if (!active || roleId == null || !roles.contains(roleId)) continue;
+      member = true;
+      Object id = row.get("departmentId");
+      if (id instanceof Number dept && row.get("departmentName") instanceof String name)
+        departments.putIfAbsent(dept.longValue(), Map.of("id", dept.longValue(), "name", name));
+    }
+    return Map.of(
+        "departments", new ArrayList<>(departments.values()),
+        "forms", new ArrayList<>(forms.values()),
+        "isQueueMember", member);
+  }
+
+  private String queueSummary(
+      Object data, long formId, Map<Long, List<Map<String, Object>>> fieldsByForm) {
+    Object values = decodeJson(data);
+    if (!(values instanceof Map<?, ?> map)) return null;
+    for (Map<String, Object> field : fieldsByForm.computeIfAbsent(formId, this::frontendFormFields)) {
+      if (!Set.of("TEXT", "TEXTAREA").contains(Objects.toString(field.get("fieldType"), ""))) continue;
+      Object value = map.get(field.get("fieldKey"));
+      if (value instanceof String text && !text.isBlank()) return text;
+    }
+    return null;
   }
 
   @Transactional
@@ -2429,13 +2510,21 @@ public class TicketApplicationService {
     Long assigned = jpa.scalar(
         TicketQueryText.Q_165,
         Long.class, id, actor);
+    // BE-119: người trong nhóm ứng viên của bước hàng đợi chưa bị giao việc vẫn phải mở
+    // được đơn để quyết định nhận — cùng điều kiện với danh sách hàng đợi/allowedActions.
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> steps = (List<Map<String, Object>>) t.get("steps");
+    Map<String, Object> current = steps == null ? null : steps.stream()
+        .filter(step -> "IN_PROGRESS".equals(step.get("status")))
+        .findFirst().orElse(null);
     boolean visible =
         owner && hasPermission(actor, "TICKET_VIEW_OWN")
             || assigned != null
                 && assigned > 0
                 && (hasPermission(actor, "TICKET_APPROVE")
                     || hasPermission(actor, "TICKET_PROCESS"))
-            || hasPermission(actor, "TICKET_VIEW_ALL");
+            || hasPermission(actor, "TICKET_VIEW_ALL")
+            || current != null && canClaim(current, actor);
     if (!visible && hasPermission(actor, "TICKET_VIEW_DEPT")) {
       Long dept = jpa.scalar(
           TicketQueryText.Q_166,
@@ -2584,12 +2673,12 @@ public class TicketApplicationService {
   private String searchFilter(TicketJpaSupport.HqlParams a, String q, boolean includeData) {
     if (q == null || q.isBlank()) return "";
     String like = "%" + q.trim().toLowerCase(Locale.ROOT) + "%";
-    // BE-108: tìm theo mã đơn, id và nội dung tiêu đề trong JSON. function('concat', ...) được
-    // Hibernate phát ra thành SQL concat(...) trên cả PostgreSQL lẫn H2; concat(jsonb, '') trả
-    // text, còn cast(jsonb as varchar)/toán tử || với chuỗi rỗng đều lỗi trên PostgreSQL.
+    // BE-108: Hibernate 7 phát ra `concat` dưới dạng toán tử `||`, nên `jsonb || ''` lỗi
+    // 22P02 trên PostgreSQL (H2 dùng cột VARCHAR nên không bắt được). Cast sang string
+    // cho cả hai CSDL trước khi áp lower()/like.
     String clause = " and (lower(coalesce(t.ticketCode,'')) like " + a.p(like)
         + " or cast(t.id as string) like " + a.p(like);
-    if (includeData) clause += " or lower(function('concat', t.data, '')) like " + a.p(like);
+    if (includeData) clause += " or lower(cast(t.data as string)) like " + a.p(like);
     return clause + ")";
   }
 

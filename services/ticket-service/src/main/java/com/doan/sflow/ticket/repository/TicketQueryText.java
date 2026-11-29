@@ -246,5 +246,32 @@ public final class TicketQueryText {
           + " or exists(select 1 from PositionRole pr, User holder, Role r"
           + " where holder.id=u.id and pr.position.id=holder.position.id and pr.role.id=r.id"
           + " and (r.roleCode='TENANT_ADMIN' or r.name='TENANT_ADMIN'))) order by u.id";
+  // BE-118: dòng hàng đợi phải đúng hợp đồng QueueRow của giao diện, không phải bản đồ
+  // nội bộ 6 khoá. Join sẵn mẫu đơn/người gửi/phòng ban để tránh N+1 khi dựng dòng.
+  public static final String Q_230 =
+      "select new map(t.id as id,t.ticketCode as ticketCode,t.currentVersion as version,"
+          + "t.formId as formId,f.name as formName,t.submitterId as submitterId,"
+          + "u.fullName as creatorName,u.avatarUrl as creatorAvatar,t.submittedAt as submittedAt,"
+          + "t.updatedAt as updatedAt,s.startedAt as startedAt,s.dueDate as dueDate,"
+          + "t.priority as priority,t.data as data,ws.name as stepName,"
+          + "ws.assignmentValue as assignmentValue,ws.handlingDepartment.id as departmentId,"
+          + "d.name as departmentName)";
+  public static final String Q_231 =
+      " from Ticket t, TicketStep s, WorkflowStep ws, FormTemplate f, User u"
+          + " left join ws.handlingDepartment d";
+  public static final String Q_232 =
+      " where s.ticketId=t.id and ws.id=s.workflowStepId and t.formId=f.id and u.id=t.submitterId"
+          + " and t.status='PENDING' and s.status='PENDING' and s.assigneeUserId is null"
+          + " and ws.assignmentStrategy='QUEUE' and ws.assignmentType='ROLE'";
+  public static final String Q_233 =
+      " order by case when s.dueDate is null then 1 else 0 end,s.dueDate,"
+          + " case t.priority when 'URGENT' then 0 when 'HIGH' then 1 when 'NORMAL' then 2 else 3 end,"
+          + " t.submittedAt,t.id";
+  public static final String Q_234 =
+      "select new map(ws.id as stepId,ws.assignmentValue as assignmentValue,"
+          + "ws.handlingDepartment.id as departmentId,d.name as departmentName)"
+          + " from WorkflowStep ws left join ws.handlingDepartment d"
+          + " where ws.assignmentStrategy='QUEUE' and ws.assignmentType='ROLE'";
+
   public static final String Q_48_NO_HOLDER = " where u.status='ACTIVE'";
 }

@@ -490,7 +490,7 @@ public final class MasterJpaQueryText {
 
   public static final String Q_2843 = "select count(t) from Tenant t where cast(t.createdAt as LocalDate) between ?1 and ?2";
 
-  public static final String Q_2878 = "select coalesce(sum(case when i.status='PAID' then i.amount else 0 end),0) as collected,sum(case when i.status='PAID' then 1 else 0 end) as paid_count,coalesce(sum(case when i.status in ('PENDING','PROCESSING','FAILED') then i.amount else 0 end),0) as outstanding,sum(case when i.status in ('PENDING','PROCESSING','FAILED') and i.dueDate<current_date then 1 else 0 end) as overdue_count,count(i) as invoice_count from Invoice i where cast(i.createdAt as LocalDate) between ?1 and ?2";
+  public static final String Q_2878 = "select coalesce(sum(case when i.status='PAID' then i.amount else 0 end),0) as collected,coalesce(sum(case when i.status='PAID' then 1 else 0 end),0) as paid_count,coalesce(sum(case when i.status in ('PENDING','PROCESSING','FAILED') then i.amount else 0 end),0) as outstanding,coalesce(sum(case when i.status in ('PENDING','PROCESSING','FAILED') and i.dueDate<current_date then 1 else 0 end),0) as overdue_count,count(i) as invoice_count from Invoice i where cast(i.createdAt as LocalDate) between ?1 and ?2";
 
   public static final String Q_2884 = "select coalesce(sum(i.amount),0) as amount,count(i) as invoice_count from Invoice i where i.status='PAID' and cast(i.paidAt as LocalDate) between ?1 and ?2";
 

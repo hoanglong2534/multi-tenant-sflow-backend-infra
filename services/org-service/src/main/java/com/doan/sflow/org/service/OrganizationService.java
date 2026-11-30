@@ -2794,25 +2794,25 @@ public class OrganizationService {
     java.time.LocalDate start = java.time.LocalDate.parse(from), end = java.time.LocalDate.parse(to);
     Map<String, Object> result = new LinkedHashMap<>();
     Map<String, Object> summary = masterQuery.row(MasterJpaQueryText.Q_2878, start, end);
-    result.put("summary", Map.of("collected", summary.get("collected"), "paidCount", summary.get("paid_count"),
+    result.put("summary", nullableMap("collected", summary.get("collected"), "paidCount", summary.get("paid_count"),
         "outstanding", summary.get("outstanding"), "overdueCount", summary.get("overdue_count"), "invoiceCount", summary.get("invoice_count")));
     List<Map<String, Object>> byMonth = new ArrayList<>();
     for (java.time.YearMonth cursor = java.time.YearMonth.from(start); !cursor.isAfter(java.time.YearMonth.from(end)); cursor = cursor.plusMonths(1)) {
       java.time.LocalDate monthStart = cursor.atDay(1), monthEnd = cursor.atEndOfMonth();
       Map<String, Object> agg = masterQuery.row(MasterJpaQueryText.Q_2884, monthStart, monthEnd);
-      byMonth.add(Map.of("month", cursor.toString(), "amount", agg.get("amount"), "count", agg.get("invoice_count")));
+      byMonth.add(nullableMap("month", cursor.toString(), "amount", agg.get("amount"), "count", agg.get("invoice_count")));
     }
     result.put("byMonth", byMonth);
     List<Map<String, Object>> byPackage = new ArrayList<>();
     for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_3017, start, end)) {
-      byPackage.add(Map.of("packageId", row.get("package_id"), "packageName", row.get("package_name"), "amount", row.get("amount"), "count", row.get("invoice_count")));
+      byPackage.add(nullableMap("packageId", row.get("package_id"), "packageName", row.get("package_name"), "amount", row.get("amount"), "count", row.get("invoice_count")));
     }
     result.put("byPackage", byPackage);
     java.time.LocalDate unpaidFrom = month == null ? start : java.time.YearMonth.parse(month).atDay(1);
     java.time.LocalDate unpaidTo = month == null ? end : java.time.YearMonth.parse(month).atEndOfMonth();
     List<Map<String, Object>> unpaidInvoices = new ArrayList<>();
     for (Map<String, Object> row : masterQuery.rows(MasterJpaQueryText.Q_3024, unpaidFrom, unpaidTo)) {
-      unpaidInvoices.add(Map.of("invoiceId", row.get("invoice_id"), "invoiceNo", row.get("invoice_no"),
+      unpaidInvoices.add(nullableMap("invoiceId", row.get("invoice_id"), "invoiceNo", row.get("invoice_no"),
           "tenantName", row.get("tenant_name"), "amount", row.get("amount"), "dueDate", apiDate(row.get("due_date")),
           "overdueDays", row.get("overdue_days"), "status", row.get("status")));
     }
@@ -3564,6 +3564,15 @@ public class OrganizationService {
     result.put("userCount", null);
     result.put("maxUsers", row.get("max_users"));
     return result;
+  }
+
+  /** Map.of() rejects null; aggregate SQL over zero rows can legitimately return null columns. */
+  private static Map<String, Object> nullableMap(Object... keyValues) {
+    Map<String, Object> map = new LinkedHashMap<>();
+    for (int i = 0; i < keyValues.length; i += 2) {
+      map.put((String) keyValues[i], keyValues[i + 1]);
+    }
+    return map;
   }
 
   /** Return SQL DATE values as yyyy-MM-dd; the UI uses this value for date arithmetic. */

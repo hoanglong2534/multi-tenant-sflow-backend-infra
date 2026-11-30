@@ -8,12 +8,24 @@ data:
     apiVersion: 1
     datasources:
       - name: Loki
+        uid: P8E80F9AEF21F6940
         type: loki
         access: proxy
         url: http://loki:3100
         isDefault: true
         jsonData:
           maxLines: 5000
+  prometheus.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: sflow-prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: false
+        jsonData:
+          timeInterval: 30s
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -33,94 +45,29 @@ data:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: sflow-log-dashboard
+  name: sflow-dashboards
   namespace: sflow-observability
 data:
-  sflow-logs.json: |
-    {
-      "annotations": {"list": []},
-      "editable": true,
-      "panels": [
-        {
-          "type": "table",
-          "title": "HTTP requests (Discover table)",
-          "gridPos": {"h": 12, "w": 24, "x": 0, "y": 0},
-          "targets": [{"refId": "A", "expr": "{namespace=\"sflow-app\", event=\"http_request\", service=~\"$service\", status=~\"$status\"} | json | path=~\"$path\""}],
-          "transformations": [
-            {"id": "extractFields", "options": {"source": "Line", "format": "json", "replace": true}},
-            {"id": "organize", "options": {
-              "excludeByName": {"Line": true, "labels": true, "namespace": true, "filename": true, "job": true, "level": true, "stream": true, "service_name": true, "event_extracted": true, "status_extracted": true},
-              "indexByName": {"timestamp": 0, "service": 1, "username": 2, "method": 3, "path": 4, "status": 5, "durationMs": 6, "handlerClass": 7, "handlerMethod": 8, "requestId": 9, "tenant": 10, "errorCode": 11, "errorMessage": 12, "responseContentType": 13, "responseBytes": 14},
-              "renameByName": {"timestamp": "Timestamp", "service": "Service", "username": "Username", "method": "Method", "path": "API path", "status": "Status", "durationMs": "Duration (ms)", "handlerClass": "Controller", "handlerMethod": "Action", "requestId": "Request ID", "tenant": "Tenant", "errorCode": "Error code", "errorMessage": "Error message", "responseContentType": "Response type", "responseBytes": "Response bytes"}
-            }}
-          ],
-          "fieldConfig": {"defaults": {"custom": {"align": "auto", "displayMode": "auto", "inspect": true}}, "overrides": []},
-          "options": {"footer": {"show": false}, "showHeader": true, "sortBy": [{"displayName": "Time", "desc": true}]}
-        },
-        {
-          "type": "stat",
-          "title": "HTTP requests",
-          "gridPos": {"h": 5, "w": 8, "x": 0, "y": 12},
-          "targets": [{"refId": "A", "expr": "sum(count_over_time({namespace=\"sflow-app\", event=\"http_request\", service=~\"$service\"} [$__range])) or on() vector(0)"}]
-        },
-        {
-          "type": "stat",
-          "title": "4xx / 5xx requests",
-          "gridPos": {"h": 5, "w": 8, "x": 8, "y": 12},
-          "targets": [{"refId": "A", "expr": "sum(count_over_time({namespace=\"sflow-app\", event=\"http_request\", service=~\"$service\", status=~\"4[0-9][0-9]|5[0-9][0-9]\"} [$__range])) or on() vector(0)"}]
-        },
-        {
-          "type": "stat",
-          "title": "Slow requests (>1s)",
-          "gridPos": {"h": 5, "w": 8, "x": 16, "y": 12},
-          "targets": [{"refId": "A", "expr": "sum(count_over_time({namespace=\"sflow-app\", event=\"http_request\", service=~\"$service\"} | json | durationMs > 1000 [$__range])) or on() vector(0)"}]
-        }
-      ],
-      "schemaVersion": 39,
-      "templating": {
-        "list": [
-          {"name": "service", "type": "query", "label": "Service", "query": "label_values(service)", "current": {"text": "All", "value": ".*"}, "includeAll": true, "allValue": ".*", "datasource": {"type": "loki", "uid": "P8E80F9AEF21F6940"}},
-          {"name": "status", "type": "query", "label": "Status", "query": "label_values(status)", "current": {"text": "All", "value": ".*"}, "includeAll": true, "allValue": ".*", "datasource": {"type": "loki", "uid": "P8E80F9AEF21F6940"}},
-          {"name": "path", "type": "textbox", "label": "Path contains (regex)", "query": ".*", "current": {"text": ".*", "value": ".*"}}
-        ]
-      },
-      "time": {"from": "now-1h", "to": "now"},
-      "title": "SFLOW HTTP Logs",
-      "uid": "sflow-http-logs",
-      "version": 5
-    }
   sflow-discover.json: |
     {
       "uid": "sflow-discover",
       "title": "SFLOW Discover",
-      "description": "Xem log HTTP kiểu Discover: bấm một dòng ở panel Raw logs → Log details → nút + / − cạnh từng field để lọc hoặc loại. Thanh Filter phía trên quản lý mọi bộ lọc đang áp dụng. Để xem dạng danh sách field có tần suất như Kibana, dùng Drilldown > Logs trên thanh bên Grafana.",
+      "description": "Log HTTP dạng Discover + tài nguyên Kubernetes theo tenant. Mỗi cột ở phần dưới là một tenant (namespace tenant-*): CPU/RAM đã đặt chỗ (requests) tuyệt đối và tỷ lệ đã đặt chỗ trên tổng tài nguyên node (có màu ngưỡng).",
       "tags": [
-        "logs"
+        "logs",
+        "metrics",
+        "resources"
       ],
       "timezone": "browser",
       "schemaVersion": 39,
-      "version": 2,
+      "version": 6,
       "time": {
         "from": "now-1h",
         "to": "now"
       },
-      "refresh": "",
+      "refresh": "30s",
       "templating": {
         "list": [
-          {
-            "type": "adhoc",
-            "name": "filters",
-            "label": "Field filters (+ / −)",
-            "description": "Bấm + / − trong Log details của một dòng log để thêm lọc vào / loại. Chọn key tuỳ ý (gõ để tìm field như status, tenant, username, path...) rồi chọn hoặc gõ value.",
-            "datasource": {
-              "type": "loki",
-              "uid": "P8E80F9AEF21F6940"
-            },
-            "filters": [],
-            "allowCustomValue": true,
-            "hide": 0,
-            "skipUrlSync": false
-          },
           {
             "type": "query",
             "name": "service",
@@ -142,21 +89,57 @@ data:
           },
           {
             "type": "textbox",
-            "name": "search",
-            "label": "Search (text, regex)",
-            "query": "",
+            "name": "tenant",
+            "label": "Tenant",
+            "query": ".*",
             "current": {
-              "text": "",
-              "value": ""
+              "text": ".*",
+              "value": ".*"
             },
             "options": [
               {
                 "selected": true,
-                "text": "",
-                "value": ""
+                "text": ".*",
+                "value": ".*"
               }
             ],
-            "description": "Tìm tự do trong dòng log, như ô search Kibana"
+            "description": "Lọc theo mã doanh nghiệp trong log, vd ptit. Để .* để xem tất cả."
+          },
+          {
+            "type": "textbox",
+            "name": "method",
+            "label": "Phương thức",
+            "query": ".*",
+            "current": {
+              "text": ".*",
+              "value": ".*"
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": ".*",
+                "value": ".*"
+              }
+            ],
+            "description": "GET / POST / PUT / DELETE... Để .* để xem tất cả."
+          },
+          {
+            "type": "textbox",
+            "name": "status",
+            "label": "Status (regex)",
+            "query": ".*",
+            "current": {
+              "text": ".*",
+              "value": ".*"
+            },
+            "options": [
+              {
+                "selected": true,
+                "text": ".*",
+                "value": ".*"
+              }
+            ],
+            "description": "vd: 5.. hoặc 4..|5.."
           },
           {
             "type": "textbox",
@@ -178,21 +161,21 @@ data:
           },
           {
             "type": "textbox",
-            "name": "status",
-            "label": "Status (regex)",
-            "query": ".*",
+            "name": "search",
+            "label": "Search (text, regex)",
+            "query": "",
             "current": {
-              "text": ".*",
-              "value": ".*"
+              "text": "",
+              "value": ""
             },
             "options": [
               {
                 "selected": true,
-                "text": ".*",
-                "value": ".*"
+                "text": "",
+                "value": ""
               }
             ],
-            "description": "vd: 5.. hoặc 4..|5.."
+            "description": "Tìm tự do trong dòng log, như ô search Kibana"
           },
           {
             "type": "textbox",
@@ -233,6 +216,26 @@ data:
                 "value": "NOMATCH_XYZ"
               }
             ]
+          },
+          {
+            "type": "query",
+            "name": "ns",
+            "label": "Namespace (CPU/RAM)",
+            "description": "Lọc biểu đồ tròn CPU/RAM; tenant nằm ở tenant-<mã>. All = mọi namespace.",
+            "datasource": {
+              "type": "prometheus",
+              "uid": "sflow-prometheus"
+            },
+            "query": "label_values(kube_pod_info, namespace)",
+            "refresh": 2,
+            "includeAll": true,
+            "allValue": ".+",
+            "multi": true,
+            "current": {
+              "text": "All",
+              "value": "$__all"
+            },
+            "sort": 1
           }
         ]
       },
@@ -257,7 +260,7 @@ data:
                 "type": "loki",
                 "uid": "P8E80F9AEF21F6940"
               },
-              "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms [$__auto]))",
+              "expr": "sum by (service_name) (count_over_time({service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | tenant=~\"$tenant\" | method=~\"$method\" | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms [$__auto]))",
               "refId": "A",
               "queryType": "range",
               "legendFormat": "{{service_name}}"
@@ -302,7 +305,7 @@ data:
                 "type": "loki",
                 "uid": "P8E80F9AEF21F6940"
               },
-              "expr": "sum by (status) (count_over_time({service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms [$__auto]))",
+              "expr": "sum by (status) (count_over_time({service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | tenant=~\"$tenant\" | method=~\"$method\" | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms [$__auto]))",
               "refId": "A",
               "queryType": "range",
               "legendFormat": "{{status}}"
@@ -331,7 +334,7 @@ data:
           "id": 3,
           "type": "table",
           "title": "HTTP requests (Discover table)",
-          "description": "Bấm vào một requestId để tìm mọi log cùng yêu cầu. Các field khác lọc nhanh bằng + / − ở panel Raw logs bên dưới.",
+          "description": "Bảng HTTP requests. Dùng các ô lọc phía trên hoặc bấm vào header cột để lọc/sort. Bấm Request ID để xem mọi log của cùng một yêu cầu.",
           "datasource": {
             "type": "loki",
             "uid": "P8E80F9AEF21F6940"
@@ -348,7 +351,7 @@ data:
                 "type": "loki",
                 "uid": "P8E80F9AEF21F6940"
               },
-              "expr": "{service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms",
+              "expr": "{service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | tenant=~\"$tenant\" | method=~\"$method\" | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms",
               "refId": "A",
               "queryType": "range",
               "maxLines": 2000
@@ -398,7 +401,18 @@ data:
                   "responseBytes": 12
                 },
                 "renameByName": {
-                  "durationMs": "Duration (ms)"
+                  "service": "Dịch vụ",
+                  "method": "Phương thức",
+                  "path": "API path",
+                  "query": "Query",
+                  "status": "Trạng thái",
+                  "durationMs": "Thời gian (ms)",
+                  "username": "Người dùng",
+                  "tenant": "Tenant",
+                  "errorCode": "Mã lỗi",
+                  "errorMessage": "Thông báo lỗi",
+                  "requestId": "Request ID",
+                  "responseBytes": "Bytes"
                 }
               }
             }
@@ -476,45 +490,573 @@ data:
           }
         },
         {
-          "id": 4,
-          "type": "logs",
-          "title": "Raw logs (bấm dòng → + / − trên từng field)",
-          "description": "Cách dùng: bấm một dòng để mở Log details, rồi bấm + để lọc theo giá trị đó hoặc − để loại giá trị đó. Mọi filter áp dụng cho cả bảng và các biểu đồ. Dùng biểu tượng con mắt để hiện field ngay trên dòng log; bấm × trên thanh Filter để bỏ filter.",
-          "datasource": {
-            "type": "loki",
-            "uid": "P8E80F9AEF21F6940"
-          },
+          "id": 5,
+          "type": "row",
+          "title": "CPU / RAM — tài nguyên đã đặt chỗ theo tenant",
           "gridPos": {
             "x": 0,
             "y": 22,
             "w": 24,
-            "h": 14
+            "h": 1
+          },
+          "collapsed": false,
+          "panels": []
+        },
+        {
+          "id": 6,
+          "type": "gauge",
+          "title": "CPU đã đặt chỗ / tổng CPU node",
+          "description": "Tổng CPU requests của mọi pod ÷ tổng CPU allocatable. <70% OK, 70–85% chú ý, >90% có alert email.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sflow-prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 23,
+            "w": 12,
+            "h": 7
           },
           "targets": [
             {
-              "datasource": {
-                "type": "loki",
-                "uid": "P8E80F9AEF21F6940"
-              },
-              "expr": "{service_name=~\"$service\"} |= `\"event\":\"http_request\"` |~ `(?i)$search` | json | path!~\"$exclude\" | path=~\"$path\" | status=~\"$status\" | durationMs >= $minms",
               "refId": "A",
-              "queryType": "range",
-              "maxLines": 1000
+              "expr": "100 * sum(kube_pod_container_resource_requests{resource=\"cpu\",namespace=~\"$ns\"}) / sum(kube_node_status_allocatable{resource=\"cpu\"})",
+              "instant": true,
+              "legendFormat": "CPU requests / allocatable"
             }
           ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "min": 0,
+              "max": 100,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 70
+                  },
+                  {
+                    "color": "red",
+                    "value": 90
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
           "options": {
-            "showTime": true,
-            "wrapLogMessage": true,
-            "prettifyLogMessage": true,
-            "enableLogDetails": true,
-            "showLabels": false,
-            "showCommonLabels": false,
-            "displayedFields": [],
-            "sortOrder": "Descending"
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "showThresholdLabels": true,
+            "showThresholdMarkers": true
+          }
+        },
+        {
+          "id": 8,
+          "type": "gauge",
+          "title": "RAM đã đặt chỗ / tổng RAM node",
+          "description": "Tổng RAM requests của mọi pod ÷ tổng RAM allocatable. <70% OK, 70–85% chú ý, >85% có alert email.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sflow-prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 23,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "100 * sum(kube_pod_container_resource_requests{resource=\"memory\",namespace=~\"$ns\"}) / sum(kube_node_status_allocatable{resource=\"memory\"})",
+              "instant": true,
+              "legendFormat": "RAM requests / allocatable"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percent",
+              "min": 0,
+              "max": 100,
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 70
+                  },
+                  {
+                    "color": "red",
+                    "value": 90
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "showThresholdLabels": true,
+            "showThresholdMarkers": true
+          }
+        },
+        {
+          "id": 10,
+          "type": "piechart",
+          "title": "Phân bổ CPU requests theo namespace",
+          "description": "Tỷ lệ requests theo namespace. Chọn ô Namespace ở trên để thu hẹp phạm vi.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sflow-prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 30,
+            "w": 12,
+            "h": 10
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (namespace) (kube_pod_container_resource_requests{resource=\"cpu\",namespace=~\"$ns\"})",
+              "legendFormat": "{{namespace}}",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "sflow-prometheus"
+              },
+              "instant": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "pieType": "donut",
+            "displayLabels": [
+              "name",
+              "percent"
+            ],
+            "legend": {
+              "displayMode": "table",
+              "placement": "right",
+              "values": [
+                "percent",
+                "value"
+              ]
+            },
+            "tooltip": {
+              "mode": "single",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 11,
+          "type": "piechart",
+          "title": "Phân bổ RAM requests theo namespace",
+          "description": "Tỷ lệ requests theo namespace. Chọn ô Namespace ở trên để thu hẹp phạm vi.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sflow-prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 30,
+            "w": 12,
+            "h": 10
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (namespace) (kube_pod_container_resource_requests{resource=\"memory\",namespace=~\"$ns\"})",
+              "legendFormat": "{{namespace}}",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "sflow-prometheus"
+              },
+              "instant": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes"
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "pieType": "donut",
+            "displayLabels": [
+              "name",
+              "percent"
+            ],
+            "legend": {
+              "displayMode": "table",
+              "placement": "right",
+              "values": [
+                "percent",
+                "value"
+              ]
+            },
+            "tooltip": {
+              "mode": "single",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 15,
+          "type": "barchart",
+          "title": "CPU đã đặt chỗ theo tenant (core)",
+          "description": "Mỗi cột là một doanh nghiệp (namespace tenant-*). Chỉ hiện tenant đang có pod.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sflow-prometheus"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 40,
+            "w": 12,
+            "h": 10
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (namespace) (kube_pod_container_resource_requests{resource=\"cpu\",namespace=~\"tenant-.+\"})",
+              "legendFormat": "{{namespace}}",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "sflow-prometheus"
+              },
+              "instant": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 80
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "xField": "namespace",
+            "grouping": "grouped",
+            "orientation": "vertical",
+            "showValue": "always",
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "single",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 16,
+          "type": "barchart",
+          "title": "RAM đã đặt chỗ theo tenant",
+          "description": "Mỗi cột là một doanh nghiệp (namespace tenant-*). Chỉ hiện tenant đang có pod.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "sflow-prometheus"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 40,
+            "w": 12,
+            "h": 10
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "expr": "sum by (namespace) (kube_pod_container_resource_requests{resource=\"memory\",namespace=~\"tenant-.+\"})",
+              "legendFormat": "{{namespace}}",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "sflow-prometheus"
+              },
+              "instant": true
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes",
+              "custom": {
+                "lineWidth": 1,
+                "fillOpacity": 80
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "xField": "namespace",
+            "grouping": "grouped",
+            "orientation": "vertical",
+            "showValue": "always",
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "single",
+              "sort": "desc"
+            }
           }
         }
       ]
     }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-alerting
+  namespace: sflow-observability
+data:
+  alerts.yaml: |
+    apiVersion: 1
+    groups:
+      - orgId: 1
+        name: sflow-resources
+        folder: SFLOW
+        interval: 1m
+        rules:
+          - uid: sflow-cpu-requests
+            title: CPU requests vượt 90% allocatable
+            condition: C
+            for: 5m
+            labels:
+              team: sflow
+              severity: warning
+            annotations:
+              summary: 'CPU requests đang chiếm {{ printf "%.1f" $values.B.Value }}% tổng CPU allocatable của node'
+              description: 'Cần rải tenant khác hoặc tăng tài nguyên trước khi khởi tạo doanh nghiệp mới.'
+            data:
+              - refId: A
+                relativeTimeRange: {from: 300, to: 0}
+                datasourceUid: sflow-prometheus
+                model:
+                  datasource: {type: prometheus, uid: sflow-prometheus}
+                  expr: '100 * sum(kube_pod_container_resource_requests{resource="cpu"}) / sum(kube_node_status_allocatable{resource="cpu"})'
+                  instant: true
+                  legendFormat: CPU requests %
+                  refId: A
+              - refId: B
+                datasourceUid: __expr__
+                model:
+                  datasource: {type: __expr__, uid: __expr__}
+                  expression: A
+                  refId: B
+                  type: reduce
+                  reducer: last
+              - refId: C
+                datasourceUid: __expr__
+                model:
+                  datasource: {type: __expr__, uid: __expr__}
+                  expression: B
+                  refId: C
+                  type: threshold
+                  conditions:
+                    - evaluator: {type: gt, params: [90]}
+                      operator: {type: and}
+                      query: {params: [C]}
+                      reducer: {params: [], type: last}
+                      type: query
+            noDataState: OK
+            execErrState: Error
+            isPaused: false
+          - uid: sflow-memory-requests
+            title: RAM requests vượt 85% allocatable
+            condition: C
+            for: 5m
+            labels:
+              team: sflow
+              severity: warning
+            annotations:
+              summary: 'RAM requests đang chiếm {{ printf "%.1f" $values.B.Value }}% tổng RAM allocatable của node'
+              description: 'Kiểm tra các CNPG cluster và pod đang giữ RAM requests.'
+            data:
+              - refId: A
+                relativeTimeRange: {from: 300, to: 0}
+                datasourceUid: sflow-prometheus
+                model:
+                  datasource: {type: prometheus, uid: sflow-prometheus}
+                  expr: '100 * sum(kube_pod_container_resource_requests{resource="memory"}) / sum(kube_node_status_allocatable{resource="memory"})'
+                  instant: true
+                  legendFormat: RAM requests %
+                  refId: A
+              - refId: B
+                datasourceUid: __expr__
+                model:
+                  datasource: {type: __expr__, uid: __expr__}
+                  expression: A
+                  refId: B
+                  type: reduce
+                  reducer: last
+              - refId: C
+                datasourceUid: __expr__
+                model:
+                  datasource: {type: __expr__, uid: __expr__}
+                  expression: B
+                  refId: C
+                  type: threshold
+                  conditions:
+                    - evaluator: {type: gt, params: [85]}
+                      operator: {type: and}
+                      query: {params: [C]}
+                      reducer: {params: [], type: last}
+                      type: query
+            noDataState: OK
+            execErrState: Error
+            isPaused: false
+          - uid: sflow-pod-not-ready
+            title: Pod không Ready quá 10 phút
+            condition: C
+            for: 10m
+            labels:
+              team: sflow
+              severity: warning
+            annotations:
+              summary: 'Có {{ printf "%.0f" $values.B.Value }} pod không ở trạng thái Ready'
+              description: 'Kiểm tra `kubectl get pods -A | grep -v Running`.'
+            data:
+              - refId: A
+                relativeTimeRange: {from: 300, to: 0}
+                datasourceUid: sflow-prometheus
+                model:
+                  datasource: {type: prometheus, uid: sflow-prometheus}
+                  expr: 'sum(kube_pod_status_ready{condition="true"} == 0)'
+                  instant: true
+                  legendFormat: Pod not ready
+                  refId: A
+              - refId: B
+                datasourceUid: __expr__
+                model:
+                  datasource: {type: __expr__, uid: __expr__}
+                  expression: A
+                  refId: B
+                  type: reduce
+                  reducer: last
+              - refId: C
+                datasourceUid: __expr__
+                model:
+                  datasource: {type: __expr__, uid: __expr__}
+                  expression: B
+                  refId: C
+                  type: threshold
+                  conditions:
+                    - evaluator: {type: gt, params: [0]}
+                      operator: {type: and}
+                      query: {params: [C]}
+                      reducer: {params: [], type: last}
+                      type: query
+            noDataState: OK
+            execErrState: Error
+            isPaused: false
+          - uid: sflow-http-5xx
+            title: HTTP 5xx tăng trong 5 phút
+            condition: C
+            for: 5m
+            labels:
+              team: sflow
+              severity: critical
+            annotations:
+              summary: 'Có {{ printf "%.0f" $values.B.Value }} request 5xx trong 5 phút gần nhất'
+              description: 'Mở dashboard SFLOW Discover, lọc Status = 5.. để xem request nào lỗi.'
+            data:
+              - refId: A
+                relativeTimeRange: {from: 300, to: 0}
+                datasourceUid: P8E80F9AEF21F6940
+                model:
+                  datasource: {type: loki, uid: P8E80F9AEF21F6940}
+                  expr: 'sum(count_over_time({service_name=~".+"} |= `"event":"http_request"` | json | status=~"5.." [5m]))'
+                  queryType: range
+                  legendFormat: 5xx
+                  refId: A
+              - refId: B
+                datasourceUid: __expr__
+                model:
+                  datasource: {type: __expr__, uid: __expr__}
+                  expression: A
+                  refId: B
+                  type: reduce
+                  reducer: max
+              - refId: C
+                datasourceUid: __expr__
+                model:
+                  datasource: {type: __expr__, uid: __expr__}
+                  expression: B
+                  refId: C
+                  type: threshold
+                  conditions:
+                    - evaluator: {type: gt, params: [20]}
+                      operator: {type: and}
+                      query: {params: [C]}
+                      reducer: {params: [], type: last}
+                      type: query
+            noDataState: OK
+            execErrState: Error
+            isPaused: false
+    contactPoints:
+      - orgId: 1
+        name: sflow-email
+        receivers:
+          - uid: sflow-email-primary
+            type: email
+            settings:
+              addresses: phamxuanhoanglong@gmail.com
+              singleEmail: false
+            disableResolveMessage: false
+    policies:
+      - orgId: 1
+        receiver: sflow-email
+        group_by:
+          - alertname
+        group_wait: 30s
+        group_interval: 5m
+        repeat_interval: 12h
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -543,6 +1085,19 @@ spec:
       labels:
         app: grafana
     spec:
+      initContainers:
+        # Alert rules chạy ngay khi Grafana start; chờ datasource sẵn sàng để
+        # không phát giả DatasourceError/DatasourceNoData lúc cụm mới boot.
+        - name: wait-for-datasources
+          image: grafana/grafana:11.6.16
+          command:
+            - sh
+            - -c
+            - |
+              until wget -q --spider http://prometheus:9090/-/ready \
+                && wget -q --spider http://loki:3100/ready; do
+                sleep 2
+              done
       containers:
         - name: grafana
           image: grafana/grafana:11.6.16
@@ -563,6 +1118,24 @@ spec:
                 secretKeyRef:
                   name: grafana-admin
                   key: password
+            - name: GF_SMTP_ENABLED
+              value: "true"
+            - name: GF_SMTP_HOST
+              value: "smtp.zeptomail.com:587"
+            - name: GF_SMTP_USER
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-smtp
+                  key: user
+            - name: GF_SMTP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-smtp
+                  key: password
+            - name: GF_SMTP_FROM_ADDRESS
+              value: "lienhe@sflow.io.vn"
+            - name: GF_SMTP_FROM_NAME
+              value: "SFLOW Alerts"
           readinessProbe:
             httpGet:
               path: /api/health
@@ -585,6 +1158,8 @@ spec:
               mountPath: /etc/grafana/provisioning/dashboards
             - name: dashboards
               mountPath: /var/lib/grafana/dashboards
+            - name: alerting
+              mountPath: /etc/grafana/provisioning/alerting
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -597,7 +1172,10 @@ spec:
             name: grafana-dashboard-provider
         - name: dashboards
           configMap:
-            name: sflow-log-dashboard
+            name: sflow-dashboards
+        - name: alerting
+          configMap:
+            name: grafana-alerting
 ---
 apiVersion: v1
 kind: Service

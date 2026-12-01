@@ -17,7 +17,8 @@ data:
   SFLOW_DATABASE_PER_TENANT: "true"
   SFLOW_TENANCY_MIGRATION_ENABLED: "true"
   SFLOW_TENANT_CLUSTER_ENABLED: "true"
-  SFLOW_TENANT_CLUSTER_INSTANCES: "2"
+  # BE-127: một máy CSDL mỗi doanh nghiệp — máy chạy một nút không đủ chỗ cho hai máy mỗi tenant.
+  SFLOW_TENANT_CLUSTER_INSTANCES: "1"
   SFLOW_TENANT_CLUSTER_NAMESPACE_PREFIX: "tenant-"
   # Physical demo PVC cap; package storage quotas remain unchanged in the API.
   SFLOW_TENANT_CLUSTER_STORAGE_CAP_GB: "2"
@@ -32,6 +33,8 @@ data:
   SFLOW_PAYMENT_VNPAY_URL: "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html"
   # BE-111: bound provisioning/bootstrap steps so a hung tenant cannot stay RUNNING forever.
   SFLOW_TENANT_PROVISIONING_STEP_TIMEOUT_SECONDS: "60"
+  # BE-127: bước dựng CSDL phải chờ cụm CloudNativePG (tối đa 5 phút), không dùng hạn 60 giây.
+  SFLOW_TENANT_PROVISIONING_DATABASE_TIMEOUT_SECONDS: "360"
   SFLOW_TENANT_BOOTSTRAP_TIMEOUT_SECONDS: "30"
   MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info
 # Create Secret sflow-backend-secrets out-of-band before applying the Deployments:

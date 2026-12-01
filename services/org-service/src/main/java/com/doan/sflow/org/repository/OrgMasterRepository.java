@@ -21,15 +21,23 @@ public class OrgMasterRepository {
     this.query = query;
   }
 
-  /** BE-116: dùng chung cho trang thanh toán công khai và luồng huỷ/đối soát của admin. */
-  public boolean processingTimedOut(long invoiceId) {
+  /**
+   * BE-121: mốc được bắt đầu lần thanh toán mới khi hoá đơn đang xử lý = lần thử gần nhất + 900
+   * giây; {@code null} khi hoá đơn chưa có lần thử nào. Dùng chung cho danh sách/chi tiết hoá đơn.
+   */
+  public OffsetDateTime retryAt(long invoiceId) {
     OffsetDateTime lastAttempt =
         query.scalar(
             "select max(p.createdAt) from PaymentTransaction p where p.invoiceId=?1",
             OffsetDateTime.class,
             invoiceId);
-    return lastAttempt == null
-        || lastAttempt.toInstant().isBefore(OffsetDateTime.now().minusSeconds(900).toInstant());
+    return lastAttempt == null ? null : lastAttempt.plusSeconds(900);
+  }
+
+  /** BE-116: dùng chung cho trang thanh toán công khai và luồng huỷ/đối soát của admin. */
+  public boolean processingTimedOut(long invoiceId) {
+    OffsetDateTime retryAt = retryAt(invoiceId);
+    return retryAt == null || !OffsetDateTime.now().isBefore(retryAt);
   }
 
   public LocalDate latestSubscriptionEnd(long tenantId) {
@@ -142,7 +150,8 @@ public class OrgMasterRepository {
     Map<String, Object> row = QueryResultSupport.firstRow(rows);
     if (row == null) return null;
     long invoiceId = ((Number) row.get("id")).longValue();
-    boolean timedOut = processingTimedOut(invoiceId);
+    OffsetDateTime retryAt = retryAt(invoiceId);
+    boolean timedOut = retryAt == null || !OffsetDateTime.now().isBefore(retryAt);
     String status = String.valueOf(row.get("status"));
     boolean payable =
         "PENDING".equals(status)
@@ -160,6 +169,8 @@ public class OrgMasterRepository {
     result.put("amount", row.get("amount"));
     result.put("status", status);
     result.put("payable", payable);
+    // BE-121: chỉ hoá đơn đang xử lý mới có mốc thanh toán lại.
+    result.put("retryAt", "PROCESSING".equals(status) ? retryAt : null);
     result.put("paidAt", row.get("paidAt"));
     return result;
   }

@@ -62,6 +62,8 @@ sflow:
   # PROVISION_FAILED with a reason so the tenant can be retried.
   tenant:
     provisioning-step-timeout-seconds: ${SFLOW_TENANT_PROVISIONING_STEP_TIMEOUT_SECONDS:60}
+    # BE-127: bước dựng CSDL chờ cụm CloudNativePG sẵn sàng tới 5 phút.
+    provisioning-database-timeout-seconds: ${SFLOW_TENANT_PROVISIONING_DATABASE_TIMEOUT_SECONDS:360}
     bootstrap-timeout-seconds: ${SFLOW_TENANT_BOOTSTRAP_TIMEOUT_SECONDS:30}
   rag-service:
     base-url: ${SFLOW_URL_RAG_SERVICE:http://rag-service:8086}

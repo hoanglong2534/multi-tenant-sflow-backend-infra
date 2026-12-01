@@ -412,6 +412,18 @@ public class AdditionalOrgContractController {
             Objects.toString(request == null ? null : request.get("confirmCode"), "")));
   }
 
+  @PostMapping("/api/admin/tenants/{id}/resend-credentials")
+  @Operation(
+      operationId = "resend_tenant_credentials",
+      summary = "Gửi lại thư tài khoản quản trị doanh nghiệp",
+      description = "BE-125 · Quyền: SA")
+  @SecurityRequirement(name = "bearerAuth")
+  public ApiResponse<Map<String, Object>> resendTenantCredentials(
+      @PathVariable("id") String id) {
+    return ApiResponse.ok(
+        organizationService.resendTenantCredentials(currentPlatformAdmin(), Long.parseLong(id)));
+  }
+
   @PatchMapping("/api/admin/tenants/{id}/status")
   @Operation(
       operationId = "ep_03_16",

@@ -177,9 +177,10 @@ public final class MasterJpaQueryText {
   public static final String Q_1669 = "update Invoice i set i.status=?1,"
           + "i.paidAt=case when ?2='PAID' then offset datetime else i.paidAt end,"
           + "i.updatedAt=offset datetime where i.id=?3 and (i.status in ('PENDING','FAILED')"
-          // BE-116: PROCESSING chỉ được huỷ/đối soát khi quá 900 giây mà không có lần thử mới.
-          + " or (i.status='PROCESSING' and not exists "
-          + "(select 1 from PaymentTransaction p where p.invoiceId=i.id and p.createdAt>=?4)))";
+          // BE-116: huỷ chỉ khi PROCESSING đã quá 900 giây mà không có lần thử mới.
+          // BE-128: đánh dấu đã thu (?5=true) nhận PROCESSING bất kể mốc 900 giây.
+          + " or (i.status='PROCESSING' and (?5=true or not exists "
+          + "(select 1 from PaymentTransaction p where p.invoiceId=i.id and p.createdAt>=?4))))";
 
   public static final String Q_1681 = "select i.tenantId as tenant_id,i.status as status from Invoice i where i.id=?1";
 
@@ -710,5 +711,21 @@ public final class MasterJpaQueryText {
   public static final String TENANT_SORT_EXPIRE_DATE = EFFECTIVE_END_DATE;
   public static final String TENANT_SORT_PACKAGE_NAME =
       "coalesce(" + SUB_PACKAGE_NAME + ",p.packageName)";
+
+  /** BE-125: các bước khởi tạo kẹt RUNNING quá hạn sau khi org-service khởi động lại. */
+  public static final String Q_6074 =
+      "select s.tenantId as tenant_id,s.stepNo as step_no,s.stepName as step_name,"
+          + "t.status as tenant_status from TenantProvisioningStep s "
+          + "join Tenant t on t.id=s.tenantId where s.state='RUNNING' and s.updatedAt<?1";
+
+  /** BE-125: đánh dấu bước khởi tạo quá hạn đã hỏng (chỉ khi còn RUNNING để không đè DONE). */
+  public static final String Q_6075 =
+      "update TenantProvisioningStep s set s.state='FAILED',s.updatedAt=offset datetime"
+          + " where s.tenantId=?1 and s.stepNo=?2 and s.state='RUNNING'";
+
+  /** BE-125: ghi lý do bước khởi tạo hỏng lên tenant đang PROVISIONING để quản trị thấy. */
+  public static final String Q_6076 =
+      "update Tenant t set t.status='PROVISION_FAILED',t.provisioningError=?1,"
+          + "t.updatedAt=offset datetime where t.id=?2 and t.status='PROVISIONING'";
 
 }

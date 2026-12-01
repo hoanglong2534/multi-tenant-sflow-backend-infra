@@ -45,9 +45,14 @@ class HqlValidationTest {
       total++;
       try {
         Query query = entityManager.createQuery(hql);
+        // getParameters() không đảm bảo thứ tự; master.execute nhận tham số theo vị trí ?1..?n.
+        List<Parameter<?>> positional =
+            query.getParameters().stream()
+                .filter(p -> p.getPosition() != null)
+                .sorted(java.util.Comparator.comparing(Parameter::getPosition))
+                .toList();
         List<Object> args = new ArrayList<>();
-        for (Parameter<?> parameter : query.getParameters()) {
-          if (parameter.getPosition() == null) continue;
+        for (Parameter<?> parameter : positional) {
           Object value = defaultValue(parameter.getParameterType());
           query.setParameter(parameter.getPosition(), value);
           args.add(value);

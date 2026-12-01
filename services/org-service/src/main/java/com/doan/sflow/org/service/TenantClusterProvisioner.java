@@ -3,6 +3,7 @@ package com.doan.sflow.org.service;
 import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
 import io.fabric8.kubernetes.api.model.NamespaceBuilder;
 import io.fabric8.kubernetes.api.model.ObjectMetaBuilder;
+import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.SecretBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientBuilder;
@@ -43,7 +44,7 @@ public class TenantClusterProvisioner {
   public TenantClusterProvisioner(
       OrgInfrastructureRepository infrastructure,
       @Value("${sflow.tenant-cluster.namespace-prefix:tenant-}") String namespacePrefix,
-      @Value("${sflow.tenant-cluster.instances:2}") int instances,
+      @Value("${sflow.tenant-cluster.instances:1}") int instances,
       @Value("${sflow.tenant-cluster.storage-cap-gb:2}") int storageCapGb) {
     this.client = new KubernetesClientBuilder().build();
     this.infrastructure = infrastructure;
@@ -224,6 +225,26 @@ public class TenantClusterProvisioner {
       }
 
     }
-    throw new IllegalStateException("Tenant PostgreSQL cluster did not become ready: " + namespace);
+    throw new IllegalStateException(
+        "Tenant PostgreSQL cluster did not become ready after 5 minutes: " + namespace
+            + pendingHint(namespace));
+  }
+
+  /**
+   * BE-127: khi cụm không sẵn sàng vì máy hết CPU/RAM, pod CSDL ở Pending và lỗi "timed out" không
+   * nói được nguyên nhân. Đọc pod để ghi rõ điều đó trong provisioningError.
+   */
+  private String pendingHint(String namespace) {
+    try {
+      List<Pod> pods = client.pods().inNamespace(namespace).list().getItems();
+      long pending = pods.stream()
+          .filter(pod -> pod.getStatus() != null && "Pending".equals(pod.getStatus().getPhase()))
+          .count();
+      if (pending > 0)
+        return " (" + pending + " pod đang Pending — máy có thể thiếu CPU/RAM; hãy giải phóng tài nguyên rồi chạy lại)";
+    } catch (RuntimeException ignored) {
+      // Không đọc được pod thì giữ thông điệp gốc.
+    }
+    return "";
   }
 }

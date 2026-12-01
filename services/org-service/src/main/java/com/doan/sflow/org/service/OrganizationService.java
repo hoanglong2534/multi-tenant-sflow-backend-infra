@@ -52,6 +52,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
@@ -67,6 +68,8 @@ import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.orm.jpa.EntityManagerHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
@@ -203,6 +206,11 @@ public class OrganizationService {
 
   @Value("${sflow.tenant.provisioning-step-timeout-seconds:60}")
   private long provisioningStepTimeoutSeconds;
+
+  // BE-127: bước dựng CSDL chờ cụm CloudNativePG sẵn sàng tới 5 phút, nên hạn riêng phải dài
+  // hơn (mặc định 360 giây) thay vì dùng chung hạn 60 giây của các bước khác.
+  @Value("${sflow.tenant.provisioning-database-timeout-seconds:360}")
+  private long provisioningDatabaseTimeoutSeconds;
 
   public OrganizationService(
       MasterQueryRepository masterQuery,
@@ -985,6 +993,7 @@ public class OrganizationService {
       invoice.put("dueDate", apiDate(row.get("due_date")));
       invoice.put("status", row.get("status"));
       invoice.put("paidAt", row.get("paid_at"));
+      invoice.put("retryAt", invoiceRetryAt(row.get("status"), row.get("id")));
       invoice.put("period", period);
       result.add(invoice);
     }
@@ -1512,6 +1521,7 @@ public class OrganizationService {
       item.put("dueDate", apiDate(raw.get("due_date")));
       item.put("status", raw.get("status"));
       item.put("paidAt", raw.get("paid_at"));
+      item.put("retryAt", invoiceRetryAt(raw.get("status"), raw.get("id")));
       item.put("period", period);
       item.put("tenant", tenant);
       rows.add(item);
@@ -1606,6 +1616,13 @@ public class OrganizationService {
         Objects.toString(invoice.get("dueDate"), ""));
   }
 
+  /** BE-121: mốc thanh toán lại cho hoá đơn đang xử lý; null ở trạng thái khác hoặc chưa có lần thử. */
+  private OffsetDateTime invoiceRetryAt(Object status, Object invoiceId) {
+    if (!"PROCESSING".equals(Objects.toString(status, null)) || !(invoiceId instanceof Number n))
+      return null;
+    return orgMaster.retryAt(n.longValue());
+  }
+
   private long invoiceTenantId(Map<String, Object> invoice) {
     Object tenant = invoice.get("tenant");
     if (tenant instanceof Map<?, ?> map && map.get("id") instanceof Number number) return number.longValue();
@@ -1649,6 +1666,7 @@ public class OrganizationService {
     result.put("dueDate", apiDate(raw.get("due_date")));
     result.put("status", raw.get("status"));
     result.put("paidAt", raw.get("paid_at"));
+    result.put("retryAt", invoiceRetryAt(raw.get("status"), raw.get("id")));
     result.put("period", period);
     result.put("tenant", tenant);
     result.put("taxCode", null);
@@ -1665,14 +1683,21 @@ public class OrganizationService {
         masterQuery.row(MasterJpaQueryText.Q_1681, id);
     Long tenantId = invoice.get("tenant_id") instanceof Number n ? n.longValue() : null;
     String currentStatus = Objects.toString(invoice.get("status"), "");
-    // BE-116: PROCESSING chỉ xử lý được khi đã quá 900 giây kể từ lần thử cuối (hoặc chưa có).
+    boolean paid = "PAID".equals(status);
+    // BE-116: Huỷ chỉ nhận PROCESSING khi đã quá 900 giây kể từ lần thử cuối (hoặc chưa có).
     boolean staleProcessing =
         "PROCESSING".equals(currentStatus) && orgMaster.processingTimedOut(id);
-    if (!Set.of("PENDING", "FAILED").contains(currentStatus) && !staleProcessing)
+    // BE-128: Đánh dấu đã thu nhận PROCESSING bất kể mốc 900 giây — quản trị nền tảng đối soát
+    // với cổng rồi ghi sổ, có ghi chú bắt buộc.
+    boolean processable =
+        Set.of("PENDING", "FAILED").contains(currentStatus)
+            || (paid && "PROCESSING".equals(currentStatus))
+            || staleProcessing;
+    if (!processable)
       throw error("MSG-34", "Chỉ hoá đơn chờ thanh toán hoặc thanh toán lỗi được cập nhật", HttpStatus.CONFLICT);
     int updated = masterQuery.execute(
         MasterJpaQueryText.Q_1669, status, status, id,
-        java.time.OffsetDateTime.now().minusSeconds(900));
+        java.time.OffsetDateTime.now().minusSeconds(900), paid);
     if (updated == 0)
       throw error("MSG-34", "Hoá đơn đã được cập nhật ở nơi khác; hãy tải lại", HttpStatus.CONFLICT);
     // Nhật ký nền tảng cho lập / huỷ / đánh dấu đã thu hoá đơn (BE-10).
@@ -2189,6 +2214,7 @@ public class OrganizationService {
     List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_74, args.toArray());
     rows.forEach(r -> {
       r.put("issueDate", apiDate(r.get("issueDate"))); r.put("dueDate", apiDate(r.get("dueDate")));
+      r.put("retryAt", invoiceRetryAt(r.get("status"), r.get("id")));
       Map<String, Object> period = new LinkedHashMap<>();
       period.put("subscriptionId", r.remove("subscriptionId")); period.put("startDate", apiDate(r.remove("startDate")));
       period.put("endDate", apiDate(r.remove("endDate"))); period.put("packageName", r.remove("packageName"));
@@ -2208,7 +2234,9 @@ public class OrganizationService {
     List<Map<String, Object>> rows =
         masterQuery.rows(MasterJpaQueryText.Q_2353, number, TenantContext.current());
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy hoá đơn", HttpStatus.NOT_FOUND);
-    return rows.getFirst();
+    Map<String, Object> result = rows.getFirst();
+    result.put("retryAt", invoiceRetryAt(result.get("status"), result.get("id")));
+    return result;
   }
 
   /** BE-81: the signed frontend payment page, also embedded in the invoice email. */
@@ -2231,7 +2259,13 @@ public class OrganizationService {
     verifyPublicPayment(number, Objects.toString(request.get("exp"), null),
         Objects.toString(request.get("sig"), null));
     Map<String, Object> invoice = publicInvoice(number);
-    if (!Set.of("PENDING", "FAILED").contains(invoice.get("status")))
+    // BE-122: hoá đơn PROCESSING đã quá 900 giây (khách bỏ dở ở cổng) được tạo giao dịch mới,
+    // cùng điều kiện với publicInvoiceApi. Giao dịch cũ giữ nguyên làm vết.
+    boolean staleProcessing =
+        "PROCESSING".equals(invoice.get("status"))
+            && invoice.get("id") instanceof Number n
+            && orgMaster.processingTimedOut(n.longValue());
+    if (!Set.of("PENDING", "FAILED").contains(invoice.get("status")) && !staleProcessing)
       throw error(
           "MSG-34", "Hoá đơn đã thanh toán hoặc đang có giao dịch xử lý", HttpStatus.CONFLICT);
     long exp = java.time.Instant.now().plusSeconds(900).getEpochSecond();
@@ -3098,19 +3132,9 @@ public class OrganizationService {
     response.put("adminUsername", adminUsername);
     Runnable provisionTask = () -> {
       try {
-        runProvisioning(id, code, name, adminUsername, adminFullName, adminEmail, initialPassword, language);
+        response.put("mailQueued", runProvisioning(id, code, name, adminUsername, adminFullName,
+            adminEmail, initialPassword, language));
         response.put("status", "ACTIVE");
-        try {
-          markProvisionStep(id, 6, "RUNNING");
-          credentialMailOutbox.enqueueTenantCredentials(id, adminEmail, adminFullName, name,
-              code, adminUsername, initialPassword);
-          response.put("mailQueued", true);
-        } catch (RuntimeException mailQueueFailure) {
-          markProvisionStep(id, 6, "FAILED");
-          response.put("mailQueued", false);
-          log.error("Tenant provisioned but credential email could not be queued; tenantId={}", id,
-              mailQueueFailure);
-        }
       } catch (RuntimeException e) {
         response.put("status", "PROVISION_FAILED");
       }
@@ -3136,8 +3160,9 @@ public class OrganizationService {
     return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
   }
 
-  private void runProvisioning(long tenantId, String code, String tenantName, String username, String fullName,
-      String email, String initialPassword, String language) {
+  /** @return {@code true} khi thư tài khoản quản trị đã vào hàng đợi trước lúc kích hoạt. */
+  private boolean runProvisioning(long tenantId, String code, String tenantName, String username,
+      String fullName, String email, String initialPassword, String language) {
     String[] names = {"CREATE_DATABASE", "CREATE_DB_USER", "MIGRATE", "SEED_CATALOG", "CREATE_ADMIN", "ACTIVATE"};
     int failedStep = 1;
     try {
@@ -3145,7 +3170,7 @@ public class OrganizationService {
       TenantSecretCipher cipher = secretCipher;
       if (cipher == null)
         throw new IllegalStateException("SFLOW_APP_AES_KEY_BASE64 is required to provision tenant databases");
-      runProvisioningStep("CREATE_DATABASE", () -> {
+      runProvisioningStep("CREATE_DATABASE", provisioningDatabaseTimeoutSeconds, () -> {
         provisionTenantDatabase(code, cipher);
         return null;
       });
@@ -3190,8 +3215,23 @@ public class OrganizationService {
       markProvisionStep(tenantId, 5, "DONE");
       failedStep = 6;
       markProvisionStep(tenantId, 6, "RUNNING");
+      // BE-125: xếp thư tài khoản TRƯỚC khi chuyển ACTIVE. Tiến trình chết sau lệnh này vẫn còn
+      // mật khẩu trong hàng đợi; chết trước thì lần chạy lại sinh mật khẩu mới và xếp lại.
+      boolean mailQueued = false;
+      try {
+        credentialMailOutbox.enqueueTenantCredentials(tenantId, email, fullName, tenantName, code,
+            username, initialPassword);
+        mailQueued = true;
+      } catch (RuntimeException mailQueueFailure) {
+        log.error("Credential email could not be queued before activation; tenantId={}", tenantId,
+            mailQueueFailure);
+      }
       requiresNew.executeWithoutResult(status -> masterQuery.execute(MasterJpaQueryText.Q_3199, tenantId));
       evictRagRuntimeById(tenantId);
+      // Không xếp được thư thì bước 6 báo FAILED để quản trị biết; tenant vẫn ACTIVE vì tài
+      // khoản đã tạo xong và có thể dùng *Gửi lại thư tài khoản*.
+      if (!mailQueued) markProvisionStep(tenantId, 6, "FAILED");
+      return mailQueued;
     } catch (RuntimeException e) {
       log.error("Tenant provisioning failed at step {} for tenant {}", names[failedStep - 1], tenantId, e);
       markProvisionStep(tenantId, failedStep, "FAILED");
@@ -3298,6 +3338,10 @@ public class OrganizationService {
    * hung JDBC/Hibernate call cannot keep the single provisioning executor or the JVM alive.
    */
   private <T> T runProvisioningStep(String step, Callable<T> work) {
+    return runProvisioningStep(step, provisioningStepTimeoutSeconds, work);
+  }
+
+  private <T> T runProvisioningStep(String step, long timeoutSeconds, Callable<T> work) {
     String tenant = TenantContext.current();
     ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
       Thread thread = new Thread(runnable, "tenant-provision-" + step);
@@ -3314,11 +3358,11 @@ public class OrganizationService {
       }
     });
     try {
-      return future.get(provisioningStepTimeoutSeconds, TimeUnit.SECONDS);
+      return future.get(timeoutSeconds, TimeUnit.SECONDS);
     } catch (TimeoutException ex) {
       future.cancel(true);
       throw new IllegalStateException(
-          step + " timed out after " + provisioningStepTimeoutSeconds + "s", ex);
+          step + " timed out after " + timeoutSeconds + "s", ex);
     } catch (java.util.concurrent.ExecutionException ex) {
       Throwable cause = ex.getCause();
       if (cause instanceof RuntimeException runtime) throw runtime;
@@ -3357,6 +3401,75 @@ public class OrganizationService {
     }
   }
 
+  /**
+   * BE-125: tiến trình khởi tạo chạy trong bộ nhớ, org-service ngừng giữa chừng thì bước đang
+   * RUNNING kẹt mãi. Khi khởi động lại, đánh dấu các bước RUNNING đã cũ thành FAILED; tenant còn
+   * PROVISIONING được đánh hỏng kèm lý do để quản trị thấy và chạy lại được.
+   */
+  @EventListener(ApplicationReadyEvent.class)
+  public void recoverStaleProvisioningSteps() {
+    try {
+      OffsetDateTime cutoff = OffsetDateTime.now().minusMinutes(10);
+      List<Map<String, Object>> stale = masterQuery.rows(MasterJpaQueryText.Q_6074, cutoff);
+      for (Map<String, Object> row : stale) {
+        long tenantId = ((Number) row.get("tenant_id")).longValue();
+        int stepNo = ((Number) row.get("step_no")).intValue();
+        String stepName = Objects.toString(row.get("step_name"), "ACTIVATE");
+        masterQuery.execute(MasterJpaQueryText.Q_6075, tenantId, (short) stepNo);
+        // Tenant đã ACTIVE thì giữ nguyên đăng nhập; quản trị dùng *Gửi lại thư tài khoản*.
+        if ("PROVISIONING".equals(Objects.toString(row.get("tenant_status"), ""))) {
+          String reason = stepName + ": tiến trình khởi tạo bị ngắt khi dịch vụ khởi động lại";
+          masterQuery.execute(MasterJpaQueryText.Q_6076, reason, tenantId);
+          evictRagRuntimeById(tenantId);
+        }
+        log.warn("Marked stale provisioning step FAILED; tenantId={} step={}", tenantId, stepNo);
+      }
+    } catch (RuntimeException ex) {
+      // Không để dọn dẹp lúc khởi động làm sập dịch vụ (ví dụ schema master chưa sẵn sàng).
+      log.warn("Skipped stale provisioning recovery: {}", ex.getMessage());
+    }
+  }
+
+  /**
+   * BE-125: quản trị nền tảng gửi lại thư tài khoản quản trị doanh nghiệp — sinh mật khẩu tạm mới
+   * và buộc đổi khi đăng nhập lần đầu. Dùng khi mật khẩu ban đầu bị mất (bước 6 hỏng).
+   */
+  @Transactional
+  public Map<String, Object> resendTenantCredentials(long actor, long tenantId) {
+    requireSystemAdmin(actor);
+    Map<String, Object> tenant = tenantDetail(actor, tenantId);
+    String code = Objects.toString(tenant.get("code"), "");
+    String email = Objects.toString(tenant.get("admin_email"), "");
+    String username = Objects.toString(tenant.get("admin_username"), "");
+    String fullName = Objects.toString(tenant.get("admin_full_name"), "");
+    String tenantName = Objects.toString(tenant.get("display_name"), code);
+    if (email.isBlank() || username.isBlank())
+      throw error("MSG-58", "Doanh nghiệp chưa có thư hoặc tên đăng nhập quản trị", HttpStatus.BAD_REQUEST);
+    String initialPassword = randomInitialPassword();
+    String previous = TenantContext.current();
+    try {
+      TenantContext.set(code);
+      User admin = userRepository.findByUsernameIgnoreCase(username)
+          .orElseThrow(() -> error("MSG-32", "Không tìm thấy quản trị doanh nghiệp", HttpStatus.NOT_FOUND));
+      admin.setPasswordHash(passwordEncoder.encode(initialPassword));
+      admin.setMustChangePassword(true);
+      admin.setFailedLoginAttempts(0);
+      admin.setLockedUntil(null);
+      admin.setUpdatedAt(OffsetDateTime.now());
+      userRepository.save(admin);
+    } finally {
+      restoreTenantContext(previous);
+    }
+    credentialMailOutbox.enqueueTenantCredentials(tenantId, email, fullName, tenantName, code,
+        username, initialPassword);
+    markProvisionStep(tenantId, 6, "RUNNING");
+    platformAudit(actor, "TENANT_RESEND_CREDENTIALS", tenantId, tenantId, Map.of("code", code));
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("status", "QUEUED");
+    result.put("mailTo", email);
+    return result;
+  }
+
   @Transactional
   public Map<String, Object> retryTenantProvision(long actor, long tenantId) {
     return retryTenantProvision(actor, tenantId, false);
@@ -3389,22 +3502,11 @@ public class OrganizationService {
     String language = Objects.toString(tenant.get("default_language"), "vi");
     Runnable retryTask = () -> {
       try {
-        runProvisioning(tenantId, Objects.toString(tenant.get("code")), Objects.toString(tenant.get("display_name")),
+        result.put("mailQueued", runProvisioning(tenantId, Objects.toString(tenant.get("code")),
+            Objects.toString(tenant.get("display_name")),
             Objects.toString(tenant.get("admin_username")), Objects.toString(tenant.get("admin_full_name")),
-            Objects.toString(tenant.get("admin_email")), initialPassword, language);
+            Objects.toString(tenant.get("admin_email")), initialPassword, language));
         result.put("status", "ACTIVE");
-        try {
-          markProvisionStep(tenantId, 6, "RUNNING");
-          credentialMailOutbox.enqueueTenantCredentials(tenantId, Objects.toString(tenant.get("admin_email")),
-              Objects.toString(tenant.get("admin_full_name")), Objects.toString(tenant.get("display_name")),
-              Objects.toString(tenant.get("code")), Objects.toString(tenant.get("admin_username")), initialPassword);
-          result.put("mailQueued", true);
-        } catch (RuntimeException mailQueueFailure) {
-          markProvisionStep(tenantId, 6, "FAILED");
-          result.put("mailQueued", false);
-          log.error("Tenant reprovisioned but credential email could not be queued; tenantId={}", tenantId,
-              mailQueueFailure);
-        }
       } catch (RuntimeException ex) {
         result.put("status", "PROVISION_FAILED");
         log.error("Tenant reprovisioning failed; tenantId={}", tenantId, ex);

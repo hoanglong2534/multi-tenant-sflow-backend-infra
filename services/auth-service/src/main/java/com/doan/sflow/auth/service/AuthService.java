@@ -59,6 +59,7 @@ public class AuthService {
   private final TenantAuditLogRepository audits;
   private final JwtService jwtService;
   private final PermissionCacheService permissions;
+  private final PasswordResetMailOutbox resetMail;
   private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder();
   private final ObjectMapper mapper = new ObjectMapper();
 
@@ -73,7 +74,8 @@ public class AuthService {
       AuthUserRepository users,
       TenantAuditLogRepository audits,
       JwtService jwtService,
-      PermissionCacheService permissions) {
+      PermissionCacheService permissions,
+      PasswordResetMailOutbox resetMail) {
     this.tenants = tenants;
     this.admins = admins;
     this.resetTokens = resetTokens;
@@ -84,6 +86,7 @@ public class AuthService {
     this.audits = audits;
     this.jwtService = jwtService;
     this.permissions = permissions;
+    this.resetMail = resetMail;
   }
 
   public Map<String, Object> loginInfo(String tenantCode) {
@@ -452,9 +455,21 @@ public class AuthService {
     validateTenantCode(tenant);
     requireActiveTenant(tenant);
     if (email == null || email.isBlank()) return;
-    Long userId = withTenant(tenant, () -> jpa.findActiveUserIdByEmail(email));
-    if (userId == null) return;
-    storeResetToken(userId, null, tenant);
+    Map<String, Object> user = withTenant(tenant, () -> jpa.findActiveUserByEmail(email));
+    if (user == null) return;
+    long userId = ((Number) user.get("id")).longValue();
+    String raw = storeResetToken(userId, null, tenant);
+    // BE-126: xếp thư đặt lại mật khẩu vào hàng đợi thư dùng chung — trước đây mã chỉ được băm
+    // rồi bỏ, không ai nhận được đường dẫn. Lỗi xếp thư không làm lộ việc thư có tồn tại.
+    String tenantName = tenants.findByCode(tenant)
+        .map(t -> Objects.toString(t.getDisplayName(), tenant)).orElse(tenant);
+    resetMail.enqueueTenantReset(
+        Objects.toString(user.get("email"), email),
+        Objects.toString(user.get("fullName"), ""),
+        tenantName,
+        tenant,
+        raw,
+        Objects.toString(user.get("language"), "vi"));
   }
 
   @Transactional
@@ -492,8 +507,16 @@ public class AuthService {
 
   @Transactional
   public void forgotPlatformPassword(String email) {
+    if (email == null || email.isBlank()) return;
     admins.findFirstByEmailIgnoreCaseAndStatus(email, "ACTIVE")
-        .ifPresent(admin -> storeResetToken(null, admin.getId(), null));
+        .ifPresent(admin -> {
+          String raw = storeResetToken(null, admin.getId(), null);
+          // BE-126: gửi đường dẫn đặt lại cho quản trị nền tảng (dùng chung hàng đợi thư).
+          resetMail.enqueuePlatformReset(
+              Objects.toString(admin.getEmail(), email),
+              Objects.toString(admin.getFullName(), ""),
+              raw);
+        });
   }
 
   @Transactional
@@ -513,7 +536,8 @@ public class AuthService {
     resetTokens.markUsed(token.getId());
   }
 
-  private void storeResetToken(Long userId, Long adminId, String tenant) {
+  /** Lưu mã băm và trả lại mã gốc để xếp thư đặt lại (mã gốc không lưu ở đâu khác). */
+  private String storeResetToken(Long userId, Long adminId, String tenant) {
     byte[] bytes = new byte[32];
     new SecureRandom().nextBytes(bytes);
     String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
@@ -526,6 +550,7 @@ public class AuthService {
             .expiresAt(OffsetDateTime.now().plusMinutes(30))
             .used(false)
             .build());
+    return raw;
   }
 
   private PasswordResetToken validResetToken(String raw, String tenant) {

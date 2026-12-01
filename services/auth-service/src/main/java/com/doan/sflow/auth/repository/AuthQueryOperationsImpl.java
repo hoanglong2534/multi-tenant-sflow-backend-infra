@@ -36,6 +36,9 @@ public class AuthQueryOperationsImpl implements AuthQueryOperations {
   private static final String ACTIVE_USER_ID_BY_EMAIL =
       "select u.id from User u where lower(u.email) = lower(:email)"
           + " and u.status = 'ACTIVE'";
+  private static final String ACTIVE_USER_BY_EMAIL =
+      "select new map(u.id as id,u.fullName as fullName,u.email as email,u.language as language)"
+          + " from User u where lower(u.email) = lower(:email) and u.status = 'ACTIVE'";
   private static final String PERMISSIONS_QUERY =
       "select distinct rp.id.permissionCode from RolePermission rp"
           + " where rp.id.roleId in (select ur.id.roleId from UserRole ur where ur.id.userId = :userId)"
@@ -84,6 +87,12 @@ public class AuthQueryOperationsImpl implements AuthQueryOperations {
   @Override
   public Long findActiveUserIdByEmail(String email) {
     return first(ACTIVE_USER_ID_BY_EMAIL, Long.class, Map.of("email", email));
+  }
+
+  @Override
+  @SuppressWarnings("unchecked")
+  public Map<String, Object> findActiveUserByEmail(String email) {
+    return (Map<String, Object>) first(ACTIVE_USER_BY_EMAIL, Map.class, Map.of("email", email));
   }
 
   @Override

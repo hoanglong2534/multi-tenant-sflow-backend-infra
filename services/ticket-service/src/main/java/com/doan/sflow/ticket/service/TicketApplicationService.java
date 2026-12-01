@@ -192,7 +192,9 @@ public class TicketApplicationService {
       }
       String status = first ? "PENDING" : "WAITING";
       Integer sla = step.get("sla_hours") instanceof Number n ? n.intValue() : null;
-      boolean noDue = !first || assignee == null;
+      // BE-124: bước đầu vào hàng đợi chung / chờ giao tay cũng có hạn = lúc vào bước + slaHours,
+      // không phụ thuộc đã có người giữ hay chưa. Các bước sau chỉ tính hạn khi được mở.
+      boolean noDue = !first;
       TicketStep created =
           TicketStep.builder()
               .ticketId(id)
@@ -1914,7 +1916,8 @@ public class TicketApplicationService {
       }
     }
     Integer sla = definition.getSlaHours();
-    step.setDueDate(step.getAssigneeUserId() == null || sla == null ? null : now.plusHours(sla));
+    // BE-124: bước hàng đợi chung / chờ giao tay cũng có hạn; nhận / trả việc không đổi hạn.
+    step.setDueDate(sla == null ? null : now.plusHours(sla));
   }
 
   private void completeStep(TicketStep step, String comment, OffsetDateTime now) {
@@ -2355,13 +2358,19 @@ public class TicketApplicationService {
     t.put("priority", priority(row.get("priority")));
     t.put("values", decodeJson(row.get("data")));
     Long round = ((Number) row.get("submission_round")).longValue();
-    String previous = jpa.scalar(
-        TicketQueryText.Q_163
-            + TicketQueryText.Q_164,
-        String.class,
-        row.get("id"),
-        Math.max(0, round.intValue() - 1));
-    t.put("previousValues", decodeJson(previous));
+    // BE-123: đơn mới nộp một vòng không có dữ liệu vòng trước — trả null (không phải {}),
+    // để giao diện không đánh dấu "Đã đổi" cho mọi ô.
+    if (round <= 1) {
+      t.put("previousValues", null);
+    } else {
+      String previous = jpa.scalar(
+          TicketQueryText.Q_163
+              + TicketQueryText.Q_164,
+          String.class,
+          row.get("id"),
+          Math.max(0, round.intValue() - 1));
+      t.put("previousValues", decodeJson(previous));
+    }
     t.put("fields", frontendFormFields(formId));
     @SuppressWarnings("unchecked")
     List<Map<String, Object>> steps = (List<Map<String, Object>>) t.get("steps");

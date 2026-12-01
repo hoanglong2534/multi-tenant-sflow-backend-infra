@@ -37,8 +37,9 @@ public class AuthQueryOperationsImpl implements AuthQueryOperations {
       "select u.id from User u where lower(u.email) = lower(:email)"
           + " and u.status = 'ACTIVE'";
   private static final String ACTIVE_USER_BY_EMAIL =
-      "select new map(u.id as id,u.fullName as fullName,u.email as email,u.language as language)"
-          + " from User u where lower(u.email) = lower(:email) and u.status = 'ACTIVE'";
+      "select new com.doan.sflow.auth.repository.AuthEmailUser("
+          + "u.id, u.fullName, u.email, u.language) from User u"
+          + " where lower(u.email) = lower(:email) and u.status = 'ACTIVE'";
   private static final String PERMISSIONS_QUERY =
       "select distinct rp.id.permissionCode from RolePermission rp"
           + " where rp.id.roleId in (select ur.id.roleId from UserRole ur where ur.id.userId = :userId)"
@@ -90,9 +91,8 @@ public class AuthQueryOperationsImpl implements AuthQueryOperations {
   }
 
   @Override
-  @SuppressWarnings("unchecked")
-  public Map<String, Object> findActiveUserByEmail(String email) {
-    return (Map<String, Object>) first(ACTIVE_USER_BY_EMAIL, Map.class, Map.of("email", email));
+  public AuthEmailUser findActiveUserByEmail(String email) {
+    return first(ACTIVE_USER_BY_EMAIL, AuthEmailUser.class, Map.of("email", email));
   }
 
   @Override

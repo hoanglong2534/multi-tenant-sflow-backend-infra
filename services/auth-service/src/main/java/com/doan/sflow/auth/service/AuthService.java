@@ -455,21 +455,21 @@ public class AuthService {
     validateTenantCode(tenant);
     requireActiveTenant(tenant);
     if (email == null || email.isBlank()) return;
-    Map<String, Object> user = withTenant(tenant, () -> jpa.findActiveUserByEmail(email));
+    com.doan.sflow.auth.repository.AuthEmailUser user =
+        withTenant(tenant, () -> jpa.findActiveUserByEmail(email));
     if (user == null) return;
-    long userId = ((Number) user.get("id")).longValue();
-    String raw = storeResetToken(userId, null, tenant);
+    String raw = storeResetToken(user.id(), null, tenant);
     // BE-126: xếp thư đặt lại mật khẩu vào hàng đợi thư dùng chung — trước đây mã chỉ được băm
     // rồi bỏ, không ai nhận được đường dẫn. Lỗi xếp thư không làm lộ việc thư có tồn tại.
     String tenantName = tenants.findByCode(tenant)
         .map(t -> Objects.toString(t.getDisplayName(), tenant)).orElse(tenant);
     resetMail.enqueueTenantReset(
-        Objects.toString(user.get("email"), email),
-        Objects.toString(user.get("fullName"), ""),
+        Objects.toString(user.email(), email),
+        Objects.toString(user.fullName(), ""),
         tenantName,
         tenant,
         raw,
-        Objects.toString(user.get("language"), "vi"));
+        Objects.toString(user.language(), "vi"));
   }
 
   @Transactional

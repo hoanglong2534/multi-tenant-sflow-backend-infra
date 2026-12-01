@@ -30,6 +30,7 @@ class AuthServiceJpaIntegrationTest {
 
   @Autowired private AuthService service;
   @Autowired private PermissionCacheService permissions;
+  @Autowired private com.doan.sflow.auth.repository.AuthJpaSupport jpa;
   @Autowired private JdbcTemplate jdbc;
 
   @BeforeEach
@@ -118,5 +119,18 @@ class AuthServiceJpaIntegrationTest {
   @Test
   void permissionCacheDocQuaHql() {
     assertThat(permissions.getPermissions(7L, "acme")).containsExactly("TICKET_VIEW");
+  }
+
+  /** BE-126: đọc đúng khoá của người dùng theo thư — lỗi cũ làm forgot-password trả 500. */
+  @Test
+  void timNguoiDungHoatDongTheoThuTraDungDuLieu() {
+    com.doan.sflow.auth.repository.AuthEmailUser user =
+        jpa.findActiveUserByEmail("admin@ptit.test");
+
+    assertThat(user).isNotNull();
+    assertThat(user.id()).isEqualTo(7L);
+    assertThat(user.fullName()).isEqualTo("Quản trị viên");
+    assertThat(user.email()).isEqualTo("admin@ptit.test");
+    assertThat(jpa.findActiveUserByEmail("khong-co@ptit.test")).isNull();
   }
 }

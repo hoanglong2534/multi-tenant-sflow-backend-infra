@@ -1,11 +1,15 @@
 package com.doan.sflow.auth.service;
 
 import com.doan.sflow.master.repository.MailOutboxRepository;
+import com.doan.sflow.messaging.MailJob;
+import com.doan.sflow.messaging.MailJobPublisher;
 import com.doan.sflow.tenancy.TenantSecretCipher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
+import java.util.UUID;
 
 /**
  * BE-126: xếp thư đặt lại mật khẩu vào cùng hàng đợi thư của org-service (`mail_outbox` ở MASTER
@@ -17,15 +21,21 @@ import org.springframework.stereotype.Component;
 public class PasswordResetMailOutbox {
   private static final Logger log = LoggerFactory.getLogger(PasswordResetMailOutbox.class);
   private final MailOutboxRepository mailOutbox;
+  private final ObjectProvider<MailJobPublisher> mailJobPublisher;
   private final TenantSecretCipher cipher;
   private final String baseUrl;
+  private final boolean kafkaEnabled;
 
   public PasswordResetMailOutbox(
       MailOutboxRepository mailOutbox,
+      ObjectProvider<MailJobPublisher> mailJobPublisher,
       @Value("${sflow.security.app-aes-key-base64:}") String keyBase64,
-      @Value("${SFLOW_PAYMENT_PUBLIC_BASE_URL:https://sflow.io.vn}") String publicBaseUrl) {
+      @Value("${SFLOW_PAYMENT_PUBLIC_BASE_URL:https://sflow.io.vn}") String publicBaseUrl,
+      @Value("${sflow.mail.kafka.enabled:false}") boolean kafkaEnabled) {
     this.mailOutbox = mailOutbox;
+    this.mailJobPublisher = mailJobPublisher;
     this.cipher = keyBase64 == null || keyBase64.isBlank() ? null : new TenantSecretCipher(keyBase64);
+    this.kafkaEnabled = kafkaEnabled;
     String base = publicBaseUrl == null || publicBaseUrl.isBlank()
         ? "https://sflow.io.vn" : publicBaseUrl.trim();
     this.baseUrl = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
@@ -73,7 +83,18 @@ public class PasswordResetMailOutbox {
         + "<p>" + html(ignore) + "</p>"
         + "<p>SFLOW — lienhe@sflow.io.vn</p>";
     try {
-      mailOutbox.enqueue(null, recipient, subject, cipher.encrypt(body + "\n--SFLOW-HTML--\n" + html));
+      String encryptedBody = cipher.encrypt(body + "\n--SFLOW-HTML--\n" + html);
+      if (kafkaEnabled) {
+        MailJob job = new MailJob(UUID.randomUUID(), null, recipient, subject, encryptedBody);
+        try {
+          mailJobPublisher.getObject().publish(job);
+        } catch (RuntimeException publishFailure) {
+          mailOutbox.enqueue(null, recipient, subject, encryptedBody);
+          log.error("Mail job publish failed; persisted encrypted reset mail in retry outbox", publishFailure);
+        }
+      } else {
+        mailOutbox.enqueue(null, recipient, subject, encryptedBody);
+      }
       return true;
     } catch (RuntimeException ex) {
       log.error("Could not queue password reset mail; recipient={}", mask(recipient), ex);

@@ -33,6 +33,18 @@ spring:
       host: ${SFLOW_REDIS_HOST:redis-service.sflow-shared-infra.svc.cluster.local}
       port: ${SFLOW_REDIS_PORT:6379}
       password: ${SFLOW_REDIS_PASSWORD:}
+  kafka:
+    bootstrap-servers: ${SFLOW_KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    admin:
+      fail-fast: false
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
 server:
   port: ${SERVER_PORT:8081}
 
@@ -55,6 +67,11 @@ management:
       show-details: never
 
 sflow:
+  mail:
+    kafka:
+      enabled: ${SFLOW_MAIL_KAFKA_ENABLED:false}
+      topic: ${SFLOW_MAIL_KAFKA_TOPIC:sflow.mail.send}
+      send-timeout-ms: ${SFLOW_MAIL_KAFKA_SEND_TIMEOUT_MS:3000}
   security:
     app-aes-key-base64: ${SFLOW_APP_AES_KEY_BASE64:}
     jwt-secret-base64: ${SFLOW_JWT_SECRET_BASE64:}

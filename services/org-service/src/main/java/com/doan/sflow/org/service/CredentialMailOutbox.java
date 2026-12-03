@@ -6,19 +6,19 @@ import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
-import com.doan.sflow.exception.BusinessException;
-import com.doan.sflow.master.repository.MailOutboxRepository;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
-import jakarta.mail.internet.MimeMessage;
+import com.doan.sflow.domain.master.MailOutbox;
+import com.doan.sflow.messaging.MailJob;
+import com.doan.sflow.messaging.MailJobPublisher;
+import com.doan.sflow.exception.BusinessException;
+import com.doan.sflow.master.repository.MailOutboxRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.HttpStatus;
-import org.springframework.mail.javamail.MimeMessageHelper;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StreamUtils;
 
@@ -27,21 +27,21 @@ import org.springframework.util.StreamUtils;
 @Component
 public class CredentialMailOutbox {
   private static final SecureRandom RANDOM = new SecureRandom();
-  /** Chỉ chạm bảng `mail_outbox` và `tenant_provisioning_steps` ở MASTER DB qua repository. */
   private final MailOutboxRepository mailOutbox;
-  private final JavaMailSender mailSender;
-  private final String from;
+  private final ObjectProvider<MailJobPublisher> mailJobPublisher;
   private final byte[] aesKey;
   private final boolean enabled;
+  private final boolean kafkaEnabled;
 
-  public CredentialMailOutbox(MailOutboxRepository mailOutbox, JavaMailSender mailSender,
-      @Value("${sflow.mail.from:lienhe@sflow.io.vn}") String from,
+  public CredentialMailOutbox(MailOutboxRepository mailOutbox,
+      ObjectProvider<MailJobPublisher> mailJobPublisher,
       @Value("${sflow.mail.app-aes-key-base64:}") String keyBase64,
-      @Value("${sflow.mail.enabled:false}") boolean enabled) {
+      @Value("${sflow.mail.enabled:false}") boolean enabled,
+      @Value("${sflow.mail.kafka.enabled:false}") boolean kafkaEnabled) {
     this.mailOutbox = mailOutbox;
-    this.mailSender = mailSender;
-    this.from = from;
+    this.mailJobPublisher = mailJobPublisher;
     this.enabled = enabled;
+    this.kafkaEnabled = kafkaEnabled;
     try { this.aesKey = keyBase64.isBlank() ? null : Base64.getDecoder().decode(keyBase64); }
     catch (IllegalArgumentException ex) { throw new IllegalStateException("SFLOW_APP_AES_KEY_BASE64 must be valid Base64", ex); }
     if (aesKey != null && aesKey.length != 32)
@@ -71,13 +71,12 @@ public class CredentialMailOutbox {
     } catch (Exception ex) {
       throw new IllegalStateException("Cannot load tenant credential email template", ex);
     }
-    mailOutbox.enqueue(tenantId, recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
+    enqueue(tenantId, recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
         encrypt(body + "\n--SFLOW-HTML--\n" + html));
   }
 
   /**
-   * Xếp thư thông tin tài khoản NHÂN VIÊN vào hàng đợi — hàng đợi ở MASTER DB, `tenant_id` để NULL để `deliver()`
-   * không đụng tới `tenant_provisioning_steps` (chỉ dành cho thư khởi tạo doanh nghiệp).
+   * Xếp thư thông tin tài khoản nhân viên vào worker mail.
    *
    * @return `false` khi dịch vụ thư chưa bật (`sflow.mail.enabled=false`) — tài khoản vẫn hợp lệ, giao diện hiện dải
    *     báo "gửi thư lỗi" và cho gửi lại sau.
@@ -105,7 +104,7 @@ public class CredentialMailOutbox {
     } catch (Exception ex) {
       throw new IllegalStateException("Cannot load tenant credential email template", ex);
     }
-    mailOutbox.enqueue(null, recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
+    enqueue(null, recipient, "Thông tin đăng nhập SFLOW — " + tenantName,
         encrypt(body + "\n--SFLOW-HTML--\n" + html));
     return true;
   }
@@ -131,7 +130,7 @@ public class CredentialMailOutbox {
         + "Mật khẩu tạm thời: <b>" + html(password) + "</b></p>"
         + "<p>Vui lòng đổi mật khẩu ngay sau lần đăng nhập đầu tiên.</p>"
         + "<p>Trân trọng,<br>SFLOW — lienhe@sflow.io.vn</p>";
-    mailOutbox.enqueue(null, recipient,
+    enqueue(null, recipient,
         (reset ? "Mật khẩu mới cho tài khoản quản trị SFLOW — " : "Tài khoản quản trị SFLOW — ")
             + username,
         encrypt(body + "\n--SFLOW-HTML--\n" + html));
@@ -156,83 +155,68 @@ public class CredentialMailOutbox {
         + "<p>Số tiền: <b>" + html(amount) + "</b><br>Hạn thanh toán: <b>" + html(dueDate) + "</b></p>"
         + "<p><a href=\"" + html(paymentUrl) + "\">Thanh toán trực tuyến</a></p>"
         + "<p>Trân trọng,<br>SFLOW — lienhe@sflow.io.vn</p>";
-    mailOutbox.enqueue(null, recipient, "Hoá đơn " + invoiceNo + " — SFLOW",
+    enqueue(null, recipient, "Hoá đơn " + invoiceNo + " — SFLOW",
         encrypt(body + "\n--SFLOW-HTML--\n" + html));
     return true;
   }
 
-  @Scheduled(fixedDelayString = "${SFLOW_MAIL_POLL_DELAY_MS:15000}")
-  public void deliverPendingMessages() {
-    if (!enabled) return;
-    mailOutbox.resetStuck();
-    List<Map<String, Object>> claimed = mailOutbox.claimNext();
-    if (claimed.isEmpty()) return;
-    deliver(claimed.getFirst());
-  }
-
-  /** Sends one selected pending or failed message synchronously for an authorized admin request. */
+  /** Publishes one selected message for the background mail worker. */
   public Map<String, Object> sendNow(long id) {
     if (!enabled) throw new BusinessException("MSG-52", "Gửi thư hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
-    List<Map<String, Object>> claimed = mailOutbox.claim(id);
-    if (claimed.isEmpty()) {
+    if (!kafkaEnabled)
+      throw new BusinessException("MSG-52", "Hàng đợi Redpanda hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
+    MailOutbox row = mailOutbox.prepareForDispatch(id).orElse(null);
+    if (row == null) {
       List<String> states = mailOutbox.status(id);
-      if (states.isEmpty()) throw new BusinessException("MSG-32", "Không tìm thấy thư trong hàng đợi", HttpStatus.NOT_FOUND);
+      if (states.isEmpty())
+        throw new BusinessException("MSG-32", "Không tìm thấy thư trong hàng đợi", HttpStatus.NOT_FOUND);
       if ("SENT".equals(states.getFirst())) return Map.of("id", id, "status", "SENT");
       throw new BusinessException("MSG-58", "Thư đang được gửi hoặc chưa thể gửi lại", HttpStatus.CONFLICT);
     }
-    markProvisioningMail(claimed.getFirst(), "RUNNING");
-    deliver(claimed.getFirst());
-    String status = mailOutbox.status(id).getFirst();
-    return Map.of("id", id, "status", status);
+    return publishForDispatch(row);
   }
 
-  /** Claims and sends the oldest due message immediately, without waiting for the scheduler. */
+  /** Publishes the oldest due message immediately, without waiting for the retry scheduler. */
   public Map<String, Object> sendNextNow() {
     if (!enabled) throw new BusinessException("MSG-52", "Gửi thư hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
-    List<Map<String, Object>> claimed = mailOutbox.claimNext();
-    if (claimed.isEmpty()) return Map.of("status", "EMPTY", "message", "Không có thư đến hạn gửi");
-    Map<String, Object> row = claimed.getFirst();
-    deliver(row);
-    long id = ((Number) row.get("id")).longValue();
-    String status = mailOutbox.status(id).getFirst();
-    return Map.of("id", id, "status", status);
+    if (!kafkaEnabled)
+      throw new BusinessException("MSG-52", "Hàng đợi Redpanda hiện chưa được bật", HttpStatus.SERVICE_UNAVAILABLE);
+    MailOutbox row = mailOutbox.prepareNextForDispatch().orElse(null);
+    if (row == null) return Map.of("status", "EMPTY", "message", "Không có thư đến hạn gửi");
+    return publishForDispatch(row);
   }
 
-  private void deliver(Map<String, Object> row) {
-    long id = ((Number) row.get("id")).longValue();
+  private Map<String, Object> publishForDispatch(MailOutbox row) {
+    long id = row.getId();
+    MailJob job =
+        new MailJob(
+            row.getJobId(),
+            row.getTenantId(),
+            row.getRecipientEmail(),
+            row.getSubject(),
+            row.getEncryptedBody());
     try {
-      String content = decrypt(row.get("encrypted_body").toString());
-      int htmlSeparator = content.indexOf("\n--SFLOW-HTML--\n");
-      MimeMessage message = mailSender.createMimeMessage();
-      MimeMessageHelper helper = new MimeMessageHelper(message, true, StandardCharsets.UTF_8.name());
-      helper.setFrom(from, "SFLOW");
-      helper.setTo(row.get("recipient_email").toString());
-      helper.setSubject(row.get("subject").toString());
-      if (htmlSeparator < 0) helper.setText(content, false);
-      else helper.setText(content.substring(0, htmlSeparator),
-          content.substring(htmlSeparator + "\n--SFLOW-HTML--\n".length()));
-      mailSender.send(message);
-      mailOutbox.markSent(id);
-      completeProvisioningMail(row, "DONE");
-    } catch (Exception ex) {
-      int attempts = ((Number) row.get("attempts")).intValue();
-      int delaySeconds = Math.min(3600, attempts * 60);
-      String error = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-      if (error.length() > 1000) error = error.substring(0, 1000);
-      mailOutbox.markFailed(id, attempts >= 8 ? "FAILED" : "PENDING", delaySeconds, error);
-      if (attempts >= 8) completeProvisioningMail(row, "FAILED");
-      log.error("Tenant credential mail delivery failed; outboxId={} attempt={}", id, attempts, ex);
+      mailJobPublisher.getObject().publish(job);
+      return Map.of("id", id, "status", "PENDING");
+    } catch (RuntimeException ex) {
+      String error = ex.getMessage() == null ? "Redpanda publish failed" : ex.getMessage();
+      mailOutbox.markPublishFailed(id, error.length() > 1000 ? error.substring(0, 1000) : error);
+      log.error("Could not publish mail outbox row to background worker; outboxId={}", id, ex);
+      return Map.of("id", id, "status", "FAILED");
     }
   }
 
-  private void completeProvisioningMail(Map<String, Object> row, String state) {
-    Object tenantId = row.get("tenant_id");
-    if (tenantId instanceof Number id) mailOutbox.updateProvisioningStep(id.longValue(), state);
-  }
-
-  private void markProvisioningMail(Map<String, Object> row, String state) {
-    Object tenantId = row.get("tenant_id");
-    if (tenantId instanceof Number id) mailOutbox.updateProvisioningStep(id.longValue(), state);
+  private void enqueue(Long tenantId, String recipient, String subject, String encryptedBody) {
+    if (!kafkaEnabled) {
+      mailOutbox.enqueue(tenantId, recipient, subject, encryptedBody);
+      return;
+    }
+    try {
+      mailJobPublisher.getObject().publish(tenantId, recipient, subject, encryptedBody);
+    } catch (RuntimeException publishFailure) {
+      mailOutbox.enqueue(tenantId, recipient, subject, encryptedBody);
+      log.error("Mail job publish failed; persisted encrypted mail in retry outbox", publishFailure);
+    }
   }
 
   private String html(String value) {
@@ -255,16 +239,4 @@ public class CredentialMailOutbox {
     }
   }
 
-  private String decrypt(String encoded) throws Exception {
-    byte[] payload = Base64.getDecoder().decode(encoded);
-    if (payload.length < 12 + 16) throw new IllegalArgumentException("Invalid encrypted outbox payload");
-    ByteBuffer buffer = ByteBuffer.wrap(payload);
-    byte[] nonce = new byte[12];
-    buffer.get(nonce);
-    byte[] encrypted = new byte[buffer.remaining()];
-    buffer.get(encrypted);
-    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-    cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(128, nonce));
-    return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
-  }
 }

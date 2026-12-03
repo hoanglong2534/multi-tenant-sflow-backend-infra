@@ -24,6 +24,14 @@ for module in "${!IMAGES[@]}"; do
   docker push "${image}"
 done
 
+mail_image="${REGISTRY}/sflow-mail-service:${TAG}"
+echo "Building ${mail_image}"
+docker build \
+  --build-arg "PROCESS_MODULE=mail-service" \
+  --tag "${mail_image}" \
+  "${ROOT}"
+docker push "${mail_image}"
+
 if [[ -f "${RAG_ROOT}/Dockerfile" ]]; then
   rag_image="${REGISTRY}/sflow-rag-service:${TAG}"
   echo "Building ${rag_image} from ${RAG_ROOT}"

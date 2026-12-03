@@ -7,6 +7,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.OffsetDateTime;
+import java.util.UUID;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -29,6 +30,9 @@ public class MailOutbox {
 
   @Column(name = "tenant_id")
   private Long tenantId;
+
+  @Column(name = "job_id", unique = true)
+  private UUID jobId;
 
   @Column(name = "recipient_email", nullable = false, length = 255)
   private String recipientEmail;

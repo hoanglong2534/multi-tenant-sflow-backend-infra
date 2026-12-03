@@ -17,5 +17,6 @@
         <module>services/form-service</module>
         <module>services/workflow-service</module>
         <module>services/ticket-service</module>
+        <module>process/mail-service</module>
     </modules>
 </project>

@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mail-service
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mail-service
+  template:
+    metadata:
+      labels:
+        app: mail-service
+    spec:
+      containers:
+        - name: mail-service
+          image: ghcr.io/doan/sflow-mail-service:0.0.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8087
+          env:
+            - name: SFLOW_MAIL_DB_USERNAME
+              value: sflow_org_app
+            - name: SFLOW_MAIL_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sflow-backend-secrets
+                  key: SFLOW_ORG_DB_PASSWORD
+            - name: SFLOW_MAIL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: sflow-backend-secrets
+                  key: SFLOW_MAIL_USERNAME
+                  optional: true
+            - name: SFLOW_MAIL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sflow-backend-secrets
+                  key: SFLOW_MAIL_PASSWORD
+                  optional: true
+            - name: SFLOW_APP_AES_KEY_BASE64
+              valueFrom:
+                secretKeyRef:
+                  name: sflow-backend-secrets
+                  key: SFLOW_APP_AES_KEY_BASE64
+          envFrom:
+            - configMapRef:
+                name: sflow-backend-config
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            initialDelaySeconds: 40
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi

@@ -8,18 +8,25 @@ COPY services/org-service/pom.xml services/org-service/pom.xml
 COPY services/form-service/pom.xml services/form-service/pom.xml
 COPY services/workflow-service/pom.xml services/workflow-service/pom.xml
 COPY services/ticket-service/pom.xml services/ticket-service/pom.xml
+COPY process/mail-service/pom.xml process/mail-service/pom.xml
 RUN mvn -B -ntp dependency:go-offline
 
 COPY libs/common libs/common
 COPY services services
+COPY process process
 RUN mvn -B -ntp -DskipTests package
 
 FROM eclipse-temurin:21-jre
 
 ARG SERVICE_MODULE
+ARG PROCESS_MODULE
 WORKDIR /app
-RUN test -n "${SERVICE_MODULE}"
-COPY --from=build /workspace/services/${SERVICE_MODULE}/target/${SERVICE_MODULE}-0.0.1-SNAPSHOT.jar app.jar
+RUN test -n "${SERVICE_MODULE}${PROCESS_MODULE}"
+RUN if [ -n "${SERVICE_MODULE}" ]; then \
+      cp "/workspace/services/${SERVICE_MODULE}/target/${SERVICE_MODULE}-0.0.1-SNAPSHOT.jar" /app/app.jar; \
+    else \
+      cp "/workspace/process/${PROCESS_MODULE}/target/${PROCESS_MODULE}-0.0.1-SNAPSHOT.jar" /app/app.jar; \
+    fi
 
 USER 10001
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-Djava.security.egd=file:/dev/./urandom", "-jar", "/app/app.jar"]

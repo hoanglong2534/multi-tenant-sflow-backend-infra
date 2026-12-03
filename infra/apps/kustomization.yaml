@@ -7,5 +7,6 @@ resources:
   - namespace.yaml
   - backend-config.yaml
   - backend-deployments.yaml
+  - mail-service-deployment.yaml
   - rag-service.yaml
   - backend-ingress-route.yaml

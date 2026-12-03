@@ -31,6 +31,15 @@ for module in "${!IMAGES[@]}"; do
   docker push "${image}"
 done
 
+MAIL_IMAGE="${REGISTRY}/sflow-mail-service:${TAG}"
+echo "Building ${MAIL_IMAGE}..."
+docker build \
+  --build-arg "PROCESS_MODULE=mail-service" \
+  --tag "${MAIL_IMAGE}" \
+  "${ROOT}"
+echo "Pushing ${MAIL_IMAGE}..."
+docker push "${MAIL_IMAGE}"
+
 RAG_IMAGE=""
 if [[ -f "${RAG_ROOT}/Dockerfile" ]]; then
   RAG_IMAGE="${REGISTRY}/sflow-rag-service:${TAG}"
@@ -44,6 +53,7 @@ fi
 
 echo "=== 3. Applying Config & Deploying Images to K8s ==="
 kubectl -n "${NAMESPACE}" apply -f "${ROOT}/infra/apps/backend-config.yaml"
+kubectl -n "${NAMESPACE}" apply -f "${ROOT}/infra/apps/mail-service-deployment.yaml"
 kubectl -n "${NAMESPACE}" apply -f "${ROOT}/infra/apps/rag-service.yaml"
 
 for module in "${!IMAGES[@]}"; do
@@ -51,6 +61,7 @@ for module in "${!IMAGES[@]}"; do
   echo "Updating deployment/${module} -> ${image}"
   kubectl -n "${NAMESPACE}" set image "deployment/${module}" "${module}=${image}"
 done
+kubectl -n "${NAMESPACE}" set image "deployment/mail-service" "mail-service=${MAIL_IMAGE}"
 
 if [[ -n "${RAG_IMAGE}" ]]; then
   echo "Updating deployment/rag-service -> ${RAG_IMAGE}"
@@ -61,6 +72,7 @@ echo "=== 4. Waiting for Rollout ==="
 for module in "${!IMAGES[@]}"; do
   kubectl -n "${NAMESPACE}" rollout status "deployment/${module}" --timeout=180s
 done
+kubectl -n "${NAMESPACE}" rollout status deployment/mail-service --timeout=180s
 if kubectl -n "${NAMESPACE}" get deployment rag-service >/dev/null 2>&1; then
   echo "Waiting for rag-service rollout (requires rag-service-secrets/sflow-backend-secrets)..."
   kubectl -n "${NAMESPACE}" rollout status "deployment/rag-service" --timeout=180s

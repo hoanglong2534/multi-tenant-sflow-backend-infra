@@ -11,6 +11,18 @@ data:
   SFLOW_DB_URL: jdbc:postgresql://cluster-postgres-rw.sflow-postgres-namespace.svc.cluster.local:5432/sflow
   SFLOW_REDIS_HOST: redis-service.sflow-shared-infra.svc.cluster.local
   SFLOW_REDIS_PORT: "6379"
+  SFLOW_KAFKA_BOOTSTRAP_SERVERS: redpanda-service.sflow-shared-infra.svc.cluster.local:9092
+  SFLOW_MAIL_KAFKA_ENABLED: "true"
+  SFLOW_MAIL_KAFKA_TOPIC: sflow.mail.send
+  SFLOW_MAIL_KAFKA_GROUP_ID: sflow-mail-worker
+  SFLOW_MAIL_KAFKA_CONCURRENCY: "3"
+  SFLOW_MAIL_KAFKA_PARTITIONS: "3"
+  SFLOW_MAIL_KAFKA_ATTEMPTS: "8"
+  SFLOW_MAIL_KAFKA_SEND_TIMEOUT_MS: "3000"
+  SFLOW_MAIL_RETRY_POLL_DELAY_MS: "15000"
+  SFLOW_MAIL_RETRY_BATCH_SIZE: "20"
+  SFLOW_MAIL_RETRY_LEASE_SECONDS: "120"
+  SFLOW_MAIL_RETRY_MAX_ATTEMPTS: "8"
   SFLOW_DB_POOL_SIZE: "10"
   SFLOW_TENANCY_SCHEMA_PREFIX: tenant_
   # Bật khi hạ tầng đã cấp CSDL riêng cho tenant (RBE-02); schema mode là dự phòng.

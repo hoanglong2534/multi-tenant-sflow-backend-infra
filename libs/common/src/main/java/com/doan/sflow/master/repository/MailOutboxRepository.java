@@ -1,12 +1,15 @@
 package com.doan.sflow.master.repository;
 
 import com.doan.sflow.domain.master.MailOutbox;
+import com.doan.sflow.messaging.MailJob;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
 import org.springframework.stereotype.Repository;
 
 /** Hàng đợi thư và tiến độ gửi thư cấp phát — mọi truy cập DB nằm trong repository. */
@@ -32,6 +35,50 @@ public class MailOutboxRepository {
             .availableAt(now)
             .createdAt(now)
             .build());
+  }
+
+  public Optional<MailOutbox> prepareForDispatch(long id) {
+    return query.inWriteTransaction(
+        em -> {
+          MailOutbox row = em.find(MailOutbox.class, id, LockModeType.PESSIMISTIC_WRITE);
+          if (row == null || !("PENDING".equals(row.getStatus()) || "FAILED".equals(row.getStatus())))
+            return Optional.empty();
+          prepareForDispatch(row);
+          return Optional.of(row);
+        });
+  }
+
+  public Optional<MailOutbox> prepareNextForDispatch() {
+    return query.inWriteTransaction(
+        em -> {
+          List<MailOutbox> rows =
+              em.createQuery(
+                      "select m from MailOutbox m where m.status='PENDING' and m.availableAt<=?1"
+                          + " order by m.id",
+                      MailOutbox.class)
+                  .setParameter(1, OffsetDateTime.now())
+                  .setMaxResults(1)
+                  .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                  .getResultList();
+          if (rows.isEmpty()) return Optional.empty();
+          MailOutbox row = rows.getFirst();
+          prepareForDispatch(row);
+          return Optional.of(row);
+        });
+  }
+
+  private static void prepareForDispatch(MailOutbox row) {
+    if (row.getJobId() == null) row.setJobId(UUID.randomUUID());
+    row.setStatus("PENDING");
+    row.setAvailableAt(OffsetDateTime.now().plusMinutes(2));
+  }
+
+  public void markPublishFailed(long id, String error) {
+    query.execute(
+        "update MailOutbox m set m.status='FAILED',m.availableAt=?1,m.lastError=?2 where m.id=?3",
+        OffsetDateTime.now(),
+        error,
+        id);
   }
 
   public void resetStuck() {

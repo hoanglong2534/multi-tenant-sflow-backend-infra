@@ -1,0 +1,89 @@
+spring:
+  application:
+    name: mail-service
+  flyway:
+    enabled: false
+  datasource:
+    url: ${SFLOW_DB_URL:jdbc:postgresql://cluster-postgres-rw.sflow-postgres-namespace.svc.cluster.local:5432/sflow}
+    username: ${SFLOW_MAIL_DB_USERNAME:sflow_org_app}
+    password: ${SFLOW_MAIL_DB_PASSWORD:}
+    hikari:
+      pool-name: mail-service-pool
+      maximum-pool-size: ${SFLOW_MAIL_DB_POOL_SIZE:5}
+      minimum-idle: 1
+      connection-timeout: 3000
+      validation-timeout: 1000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+  kafka:
+    bootstrap-servers: ${SFLOW_KAFKA_BOOTSTRAP_SERVERS:redpanda-service.sflow-shared-infra.svc.cluster.local:9092}
+    consumer:
+      group-id: ${SFLOW_MAIL_KAFKA_GROUP_ID:sflow-mail-worker}
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      ack-mode: record
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
+  mail:
+    host: ${SFLOW_MAIL_HOST:localhost}
+    port: ${SFLOW_MAIL_PORT:587}
+    username: ${SFLOW_MAIL_USERNAME:}
+    password: ${SFLOW_MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: ${SFLOW_MAIL_SMTP_AUTH:true}
+      mail.smtp.starttls.enable: ${SFLOW_MAIL_STARTTLS:true}
+      mail.smtp.connectiontimeout: ${SFLOW_MAIL_SMTP_CONNECTION_TIMEOUT_MS:10000}
+      mail.smtp.timeout: ${SFLOW_MAIL_SMTP_TIMEOUT_MS:30000}
+      mail.smtp.writetimeout: ${SFLOW_MAIL_SMTP_WRITE_TIMEOUT_MS:30000}
+  data:
+    redis:
+      host: ${SFLOW_REDIS_HOST:redis-service.sflow-shared-infra.svc.cluster.local}
+      port: ${SFLOW_REDIS_PORT:6379}
+      password: ${SFLOW_REDIS_PASSWORD:}
+
+server:
+  port: ${SERVER_PORT:8087}
+
+sflow:
+  mail:
+    enabled: ${SFLOW_MAIL_ENABLED:false}
+    from: ${SFLOW_MAIL_FROM:lienhe@sflow.io.vn}
+    kafka:
+      enabled: ${SFLOW_MAIL_KAFKA_ENABLED:true}
+      topic: ${SFLOW_MAIL_KAFKA_TOPIC:sflow.mail.send}
+      group-id: ${SFLOW_MAIL_KAFKA_GROUP_ID:sflow-mail-worker}
+      concurrency: ${SFLOW_MAIL_KAFKA_CONCURRENCY:1}
+      partitions: ${SFLOW_MAIL_KAFKA_PARTITIONS:3}
+    retry:
+      poll-delay-ms: ${SFLOW_MAIL_RETRY_POLL_DELAY_MS:15000}
+      batch-size: ${SFLOW_MAIL_RETRY_BATCH_SIZE:20}
+      lease-seconds: ${SFLOW_MAIL_RETRY_LEASE_SECONDS:120}
+      max-attempts: ${SFLOW_MAIL_RETRY_MAX_ATTEMPTS:8}
+  security:
+    app-aes-key-base64: ${SFLOW_APP_AES_KEY_BASE64:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never

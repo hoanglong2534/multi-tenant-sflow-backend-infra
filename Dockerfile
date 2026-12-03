@@ -1,5 +1,8 @@
 FROM maven:3.9.11-eclipse-temurin-21 AS build
 
+ARG SERVICE_MODULE
+ARG PROCESS_MODULE
+
 WORKDIR /workspace
 COPY pom.xml .
 COPY libs/common/pom.xml libs/common/pom.xml
@@ -15,18 +18,17 @@ COPY libs/common libs/common
 COPY services services
 COPY process process
 RUN mvn -B -ntp -DskipTests package
+RUN test -n "${SERVICE_MODULE}${PROCESS_MODULE}" && \
+    if [ -n "${SERVICE_MODULE}" ]; then \
+      cp "/workspace/services/${SERVICE_MODULE}/target/${SERVICE_MODULE}-0.0.1-SNAPSHOT.jar" /workspace/app.jar; \
+    else \
+      cp "/workspace/process/${PROCESS_MODULE}/target/${PROCESS_MODULE}-0.0.1-SNAPSHOT.jar" /workspace/app.jar; \
+    fi
 
 FROM eclipse-temurin:21-jre
 
-ARG SERVICE_MODULE
-ARG PROCESS_MODULE
 WORKDIR /app
-RUN test -n "${SERVICE_MODULE}${PROCESS_MODULE}"
-RUN if [ -n "${SERVICE_MODULE}" ]; then \
-      cp "/workspace/services/${SERVICE_MODULE}/target/${SERVICE_MODULE}-0.0.1-SNAPSHOT.jar" /app/app.jar; \
-    else \
-      cp "/workspace/process/${PROCESS_MODULE}/target/${PROCESS_MODULE}-0.0.1-SNAPSHOT.jar" /app/app.jar; \
-    fi
+COPY --from=build /workspace/app.jar /app/app.jar
 
 USER 10001
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-Djava.security.egd=file:/dev/./urandom", "-jar", "/app/app.jar"]

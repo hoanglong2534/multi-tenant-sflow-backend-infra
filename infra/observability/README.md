@@ -108,7 +108,7 @@ LogQL hữu ích:
 
 ```logql
 {namespace="sflow-app"}
-{namespace="sflow-app", app="org-service"} |= "HTTP "
+{namespace="sflow-app", service="org-service"} |= `"event":"http_request"`
 {namespace="sflow-app"} |~ "status=5[0-9][0-9]"
 {namespace="sflow-app"} |= "requestId="
 ```

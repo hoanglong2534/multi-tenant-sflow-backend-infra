@@ -390,27 +390,21 @@ data:
                   "service": 1,
                   "method": 2,
                   "path": 3,
-                  "query": 4,
-                  "status": 5,
-                  "durationMs": 6,
-                  "username": 7,
-                  "tenant": 8,
-                  "errorCode": 9,
-                  "errorMessage": 10,
-                  "requestId": 11,
-                  "responseBytes": 12
+                  "status": 4,
+                  "durationMs": 5,
+                  "tenant": 6,
+                  "errorCode": 7,
+                  "requestId": 8,
+                  "responseBytes": 9
                 },
                 "renameByName": {
                   "service": "Dịch vụ",
                   "method": "Phương thức",
                   "path": "API path",
-                  "query": "Query",
                   "status": "Trạng thái",
                   "durationMs": "Thời gian (ms)",
-                  "username": "Người dùng",
                   "tenant": "Tenant",
                   "errorCode": "Mã lỗi",
-                  "errorMessage": "Thông báo lỗi",
                   "requestId": "Request ID",
                   "responseBytes": "Bytes"
                 }

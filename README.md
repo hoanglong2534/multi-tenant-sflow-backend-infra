@@ -35,7 +35,7 @@ Muốn nắm tổng quan trong 15 phút: đọc `01` §1, `04` §1 và hình t�
 
 ## Kiến trúc triển khai hiện hành
 
-- **Sáu Spring Boot service** chạy trong K3s: Auth, Organization, Form, Workflow, Ticket và Assistant; Traefik route API legacy `/api/admin/**`, `/api/t/**`, `/api/payment/**` và các resource `/api/**` tới Kubernetes Service. Tên như `auth-service` chỉ dùng nội bộ, không nằm trong URL của FE.
+- **Sáu Spring Boot service** chạy trong K3s: Auth, Organization, Form, Workflow, Ticket và Assistant; thêm tiến trình nền `process/mail-service` để gửi mail. Traefik route API legacy `/api/admin/**`, `/api/t/**`, `/api/payment/**` và các resource `/api/**` tới Kubernetes Service. Tên như `auth-service` chỉ dùng nội bộ, không nằm trong URL của FE.
 - **PostgreSQL HA + cluster-per-tenant.** `sflow` là master DB; mỗi tenant có namespace, CNPG cluster 2 instance, PVC và role riêng. `TenantFilter` xác thực JWT, lấy claim `tenant`, đặt `TenantContext`; datasource route thẳng tới service `postgres-rw` của tenant rồi xoá context sau mỗi request.
 - **Redis** phục vụ cache/rate limit; Redpanda cung cấp Kafka API cho sự kiện liên service. Chi tiết và trạng thái cụm ở [`12-infra-architecture.md`](docs/12-infra-architecture.md).
 - **API contract** runtime dùng prefix legacy `/api` để khớp FE hiện tại; [`07-api-specification.md`](docs/07-api-specification.md) là nguồn nghiệp vụ và ánh xạ endpoint. OpenAPI được phục vụ tại `/swagger-ui.html` và `/v3/api-docs` trên từng service.
@@ -82,21 +82,62 @@ Các service Spring Boot dùng bộ ghi log chung trong
 [`libs/common/src/main/java/com/doan/sflow/observability`](libs/common/src/main/java/com/doan/sflow/observability).
 Mỗi request được ghi một dòng audit lên stdout, để Kubernetes/Fluent Bit/Loki/Elastic
 có thể thu thập mà không cần gọi trực tiếp từ ứng dụng tới Elasticsearch. Trường ghi
-gồm method, path, status HTTP, thời gian xử lý, request ID, tenant, controller class,
-controller method, error code và error message. Body request/response, JWT, mật khẩu và
-file upload không được ghi.
+gồm method, path (không kèm query string), status HTTP, thời gian xử lý, request ID
+(`trace.id`), tenant, controller class, controller method và error code. Mỗi audit event
+là một JSON object trên một dòng log, có các trường tương thích ECS để collector Elastic
+có thể parse.
+Body request/response, query string, JWT, mật khẩu, username và thông báo exception
+không được ghi; response không bị buffer trong bộ nhớ để lấy log.
 
 Ví dụ truy vấn log:
 
 ```bash
-kubectl -n sflow-app logs deployment/org-service | grep 'HTTP '
+kubectl -n sflow-app logs deployment/org-service | grep '"event":"http_request"'
 kubectl -n sflow-app logs deployment/auth-service | grep 'requestId=<id>'
 ```
 
-Mẫu triển khai hiện tại dùng stdout và ConfigMap [`infra/apps/backend-config.yaml`](infra/apps/backend-config.yaml);
-không cài Elasticsearch trực tiếp trên máy phát triển vì chi phí CPU/RAM cao. Có thể
-gắn Fluent Bit hoặc Promtail vào stdout sau này để đẩy tới Loki, OpenSearch hoặc Elastic
-mà không phải sửa controller.
+Mẫu triển khai hiện tại đang dùng Promtail → Loki → Grafana, chưa có Elasticsearch/Elastic
+cluster. Các log JSON có thể được collector Elastic ingest và truy vấn theo `trace.id`;
+muốn xem log trong Elastic cần cấu hình collector và endpoint Elastic riêng.
+
+### Kiểm thử tải với k6
+
+Các bài kiểm thử journey và cách chạy được mô tả trong [`perf/k6/README.md`](perf/k6/README.md).
+`public-api-journey.js` kiểm tra API public và thông tin tenant; `tenant-read-journey.js`
+đăng nhập một lần mỗi VU rồi đọc profile, nhân viên, form, workflow và đơn của người dùng.
+Mặc định là smoke test một VU; profile `load` tăng tải có giới hạn tới tối đa 10 VU.
+Chỉ chạy tải trên local/staging có dữ liệu test; target ngoài máy local cần bật cờ xác nhận.
+
+```bash
+K6_ORG_BASE_URL=http://127.0.0.1:18082 \
+K6_AUTH_BASE_URL=http://127.0.0.1:18081 \
+K6_TENANT_CODE=ptit \
+K6_PROFILE=smoke \
+k6 run perf/k6/public-api-journey.js
+
+K6_AUTH_BASE_URL=http://127.0.0.1:18081 \
+K6_ORG_BASE_URL=http://127.0.0.1:18082 \
+K6_FORM_BASE_URL=http://127.0.0.1:18083 \
+K6_WORKFLOW_BASE_URL=http://127.0.0.1:18084 \
+K6_TICKET_BASE_URL=http://127.0.0.1:18085 \
+K6_TENANT_CODE=ptit \
+K6_USERNAME="$SFLOW_TEST_USERNAME" \
+K6_PASSWORD="$SFLOW_TEST_PASSWORD" \
+k6 run perf/k6/tenant-read-journey.js
+```
+
+Để chạy profile tải trên staging, đặt `K6_PROFILE=load`, giới hạn ban đầu bằng
+`K6_MAX_VUS=5`, đồng thời thêm `K6_ALLOW_EXTERNAL_TARGET=true`. Không chạy stress test
+trên production hoặc node 16 GB hiện tại khi RAM/swap đã gần đầy. Bài mail queue chưa có
+script vì worker chưa deploy và enqueue có thể gửi email thật; cần staging cùng SMTP sink
+trước khi kiểm thử luồng đó.
+
+Health-only smoke test (không đại diện tải nghiệp vụ):
+
+```bash
+K6_BASE_URL=http://127.0.0.1:18081 \
+  k6 run perf/k6/http-bounded-load.js
+```
 
 ### Triển khai backend lên K3s
 
@@ -128,7 +169,7 @@ docker login -u hoanglong2534
 REGISTRY=hoanglong2534 TAG=tenant-cluster-demo-20261111 bash infra/apps/build-and-deploy-all.sh
 ```
 
-Script build/push năm backend image Java, cập nhật ConfigMap và rollout các Deployment.
+Script build/push năm backend image Java cùng `sflow-mail-service`, cập nhật ConfigMap và rollout các Deployment.
 RBAC cho `org-service` nằm ở [`infra/apps/org-service-tenant-cluster-rbac.yaml`](infra/apps/org-service-tenant-cluster-rbac.yaml)
 và phải được apply trước khi tạo tenant. `org-service` dùng RBAC này để tạo namespace,
 Secret và CNPG Cluster cho từng tenant; không cần cấp quyền superuser PostgreSQL cho
@@ -168,10 +209,14 @@ curl -X PATCH "https://sflow.io.vn/api/admin/tenants/<id>/status" \
 
 Khách gửi form `/api/public/contact-requests` sẽ được lưu trong `public.contact_requests`.
 Quản trị viên tạo tenant từ yêu cầu ở màn Yêu cầu tư vấn; sau khi provisioning thành công,
-thông tin đăng nhập được mã hoá AES-256-GCM trong `public.mail_outbox`. Worker của `org-service`
-gửi thư từ `lienhe@sflow.io.vn` và thử lại tối đa 8 lần. Xem các thư đang chờ hoặc lỗi bằng
+Các service mã hoá nội dung AES-256-GCM rồi publish job lên topic Redpanda `sflow.mail.send`.
+Tiến trình `mail-service` nhận job và gửi thư từ `lienhe@sflow.io.vn`; nếu gửi thất bại,
+worker ghi trạng thái/nội dung mã hoá vào `public.mail_outbox`. Scheduler dùng JPA/Hibernate
+quét retry theo lô mỗi 15 giây (tối đa 8 lần); Redis lock và khoá hàng JPA ngăn nhiều scheduler
+xử lý cùng lô. Nếu publish ban đầu lỗi, service nghiệp vụ lưu thư vào outbox để scheduler thử lại.
+Xem các thư đang chờ hoặc lỗi bằng
 `select id,recipient_email,status,attempts,last_error from public.mail_outbox order by id desc;`.
-Worker tự lấy thư mỗi 15 giây. Quản trị viên nền tảng có thể gửi ngay thư kế tiếp bằng
+Quản trị viên nền tảng có thể đẩy ngay thư kế tiếp vào worker bằng
 `POST /api/admin/mail-outbox/send-next`, hoặc gửi/thử lại một thư theo ID bằng
 `POST /api/admin/mail-outbox/{id}/send-now` với Bearer token nền tảng.
 Tiến trình `GET /api/admin/tenants/{id}/provisioning` giữ bước `ACTIVATE` ở trạng thái

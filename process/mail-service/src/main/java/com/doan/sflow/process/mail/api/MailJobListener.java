@@ -9,7 +9,8 @@ import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
 @Component
-@ConditionalOnProperty(name = "sflow.mail.enabled", havingValue = "true")
+@ConditionalOnProperty(
+    name = {"sflow.mail.enabled", "sflow.mail.kafka.enabled"}, havingValue = "true")
 public class MailJobListener {
   private final ObjectMapper objectMapper;
   private final MailDeliveryService mailDelivery;

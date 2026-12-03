@@ -8,7 +8,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.config.TopicBuilder;
 
 @Configuration
-@ConditionalOnProperty(name = "sflow.mail.enabled", havingValue = "true")
+@ConditionalOnProperty(
+    name = {"sflow.mail.enabled", "sflow.mail.kafka.enabled"}, havingValue = "true")
 public class MailTopicConfiguration {
   @Bean
   public NewTopic mailSendTopic(

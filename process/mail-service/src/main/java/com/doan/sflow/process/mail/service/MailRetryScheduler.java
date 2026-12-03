@@ -16,7 +16,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 @Component
-@ConditionalOnProperty(name = "sflow.mail.enabled", havingValue = "true")
+@ConditionalOnProperty(
+    name = {"sflow.mail.enabled", "sflow.mail.kafka.enabled"}, havingValue = "true")
 public class MailRetryScheduler {
   private static final Logger log = LoggerFactory.getLogger(MailRetryScheduler.class);
   private static final String LOCK_KEY = "sflow:mail:retry-scheduler";

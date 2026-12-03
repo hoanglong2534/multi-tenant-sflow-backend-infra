@@ -1,8 +1,5 @@
 FROM maven:3.9.11-eclipse-temurin-21 AS build
 
-ARG SERVICE_MODULE
-ARG PROCESS_MODULE
-
 WORKDIR /workspace
 COPY pom.xml .
 COPY libs/common/pom.xml libs/common/pom.xml
@@ -18,6 +15,8 @@ COPY libs/common libs/common
 COPY services services
 COPY process process
 RUN mvn -B -ntp -DskipTests package
+ARG SERVICE_MODULE
+ARG PROCESS_MODULE
 RUN test -n "${SERVICE_MODULE}${PROCESS_MODULE}" && \
     if [ -n "${SERVICE_MODULE}" ]; then \
       cp "/workspace/services/${SERVICE_MODULE}/target/${SERVICE_MODULE}-0.0.1-SNAPSHOT.jar" /workspace/app.jar; \

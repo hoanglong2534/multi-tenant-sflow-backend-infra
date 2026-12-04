@@ -1,10 +1,10 @@
 package com.doan.sflow.messaging;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -41,7 +41,7 @@ public class MailJobPublisher {
     try {
       String payload = objectMapper.writeValueAsString(job);
       kafka.send(topic, job.id().toString(), payload).get(sendTimeoutMs, TimeUnit.MILLISECONDS);
-    } catch (JsonProcessingException ex) {
+    } catch (JacksonException ex) {
       throw new IllegalStateException("Could not serialize outgoing mail job", ex);
     } catch (InterruptedException ex) {
       Thread.currentThread().interrupt();

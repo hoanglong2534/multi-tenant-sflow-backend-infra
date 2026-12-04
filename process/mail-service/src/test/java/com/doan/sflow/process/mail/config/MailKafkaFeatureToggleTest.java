@@ -8,12 +8,12 @@ import com.doan.sflow.process.mail.api.MailJobListener;
 import com.doan.sflow.process.mail.service.MailDeliveryService;
 import com.doan.sflow.process.mail.service.MailJobStateService;
 import com.doan.sflow.process.mail.service.MailRetryScheduler;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import tools.jackson.databind.ObjectMapper;
 
 class MailKafkaFeatureToggleTest {
   private final ApplicationContextRunner contextRunner =

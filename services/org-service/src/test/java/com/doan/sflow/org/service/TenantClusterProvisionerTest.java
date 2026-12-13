@@ -1,6 +1,7 @@
 package com.doan.sflow.org.service;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -10,7 +11,9 @@ import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 
@@ -52,5 +55,45 @@ class TenantClusterProvisionerTest {
     assertThrows(
         IllegalStateException.class,
         () -> OrgInfrastructureRepository.ensureTenantExtensions(dataSource));
+  }
+
+  @Test
+  void retriesUntilTenantDatabaseAcceptsConnections() {
+    AtomicInteger attempts = new AtomicInteger();
+
+    TenantClusterProvisioner.retryOnConnectionFailure(() -> {
+      if (attempts.incrementAndGet() < 3)
+        throw new IllegalStateException(
+            "Could not ensure required extensions in the tenant database",
+            new SQLException("Connection to fpt-rw.tenant-fpt.svc.cluster.local:5432 refused", "08001"));
+    }, 5, 1);
+
+    assertEquals(3, attempts.get());
+  }
+
+  @Test
+  void doesNotRetryNonConnectionFailures() {
+    AtomicInteger attempts = new AtomicInteger();
+
+    assertThrows(IllegalArgumentException.class, () -> TenantClusterProvisioner.retryOnConnectionFailure(() -> {
+      attempts.incrementAndGet();
+      throw new IllegalArgumentException("Tenant code is not a safe database identifier");
+    }, 5, 1));
+
+    assertEquals(1, attempts.get());
+  }
+
+  @Test
+  void stopsAfterConfiguredAttempts() {
+    AtomicInteger attempts = new AtomicInteger();
+
+    assertThrows(IllegalStateException.class, () -> TenantClusterProvisioner.retryOnConnectionFailure(() -> {
+      attempts.incrementAndGet();
+      throw new IllegalStateException(
+          "Could not ensure required extensions in the tenant database",
+          new SQLException("connection failure", "08006"));
+    }, 3, 1));
+
+    assertEquals(3, attempts.get());
   }
 }

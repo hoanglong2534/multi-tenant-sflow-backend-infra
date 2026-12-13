@@ -13,6 +13,7 @@ import com.doan.sflow.org.repository.OrgInfrastructureRepository;
 import com.doan.sflow.org.repository.OrgQueryText;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -20,6 +21,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -28,8 +31,13 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class TenantClusterProvisioner {
+  private static final Logger log = LoggerFactory.getLogger(TenantClusterProvisioner.class);
   private static final String SUPERUSER_SECRET_NAME = "tenant-db-superuser";
   private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+  // CNPG báo Ready trước khi Service <code>-rw có endpoint; lần kết nối đầu có thể bị từ chối.
+  // Chờ tối đa 60 giây (30 lần x 2 giây) để cụm thật sự nhận kết nối.
+  private static final int DATABASE_CONNECT_ATTEMPTS = 30;
+  private static final long DATABASE_CONNECT_RETRY_MILLIS = 2000;
   private static final CustomResourceDefinitionContext CLUSTER_CONTEXT =
       new CustomResourceDefinitionContext.Builder()
           .withGroup("postgresql.cnpg.io").withVersion("v1").withPlural("clusters")
@@ -115,12 +123,63 @@ public class TenantClusterProvisioner {
         client.genericKubernetesResources(CLUSTER_CONTEXT).inNamespace(namespace).resource(customResource);
     cluster.serverSideApply();
     waitUntilReady(namespace, clusterName);
-    infrastructure.ensureTenantExtensions(
-        "jdbc:postgresql://" + clusterName + "-rw." + namespace + ".svc.cluster.local:5432/tenant",
-        "postgres",
-        superuserPassword);
+    String jdbcUrl =
+        "jdbc:postgresql://" + clusterName + "-rw." + namespace + ".svc.cluster.local:5432/tenant";
+    ensureTenantExtensionsWhenAcceptingConnections(jdbcUrl, superuserPassword);
     return new TenantClusterConnection(namespace,
         clusterName + "-rw." + namespace + ".svc.cluster.local", 5432, "tenant", username, effectivePassword);
+  }
+
+
+  private void ensureTenantExtensionsWhenAcceptingConnections(String jdbcUrl, String password) {
+    retryOnConnectionFailure(
+        () -> infrastructure.ensureTenantExtensions(jdbcUrl, "postgres", password),
+        DATABASE_CONNECT_ATTEMPTS,
+        DATABASE_CONNECT_RETRY_MILLIS);
+  }
+
+  static void retryOnConnectionFailure(Runnable operation, int attempts, long delayMillis) {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        operation.run();
+        return;
+      } catch (RuntimeException failure) {
+        if (attempt >= attempts || !isConnectionFailure(failure)) throw failure;
+        log.warn("Tenant database is not accepting connections yet (attempt {}/{}): {}",
+            attempt, attempts, rootMessage(failure));
+      }
+      try {
+        Thread.sleep(delayMillis);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(
+            "Interrupted waiting for the tenant database to accept connections", interrupted);
+      }
+    }
+  }
+
+  static boolean isConnectionFailure(Throwable failure) {
+    for (Throwable current = failure; current != null; current = current.getCause()) {
+      if (current instanceof SQLException sql) {
+        String state = sql.getSQLState();
+        // 08xxx: lỗi kết nối; 57P03: server đang khởi động nên chưa nhận kết nối.
+        if (state != null && (state.startsWith("08") || "57P03".equals(state))) return true;
+      }
+      String message = current.getMessage();
+      if (message != null && (message.contains("Connection refused")
+          || message.contains("connect failed")
+          || message.contains("Connection to ")
+          || message.contains("could not translate host name")
+          || message.contains("UnknownHostException")))
+        return true;
+    }
+    return false;
+  }
+
+  private static String rootMessage(Throwable failure) {
+    Throwable root = failure;
+    while (root.getCause() != null) root = root.getCause();
+    return root.getMessage() == null ? root.getClass().getSimpleName() : root.getMessage();
   }
 
   public void delete(String tenantCode) {

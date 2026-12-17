@@ -165,6 +165,14 @@ public class OrgMasterRepository {
                 code)));
   }
 
+  public List<Map<String, Object>> newContactAlerts(int days) {
+    return query.rows(
+        "select c.id as id,c.companyName as companyName,c.createdAt as createdAt "
+            + "from ContactRequest c where c.status='NEW' and c.createdAt>=?1 "
+            + "order by c.createdAt desc,c.id desc",
+        OffsetDateTime.now().minusDays(days));
+  }
+
   public String systemAdminFullName(long adminId) {
     return query.scalar(
         "select a.fullName from SystemAdmin a where a.id=?1", String.class, adminId);

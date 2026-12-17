@@ -2243,8 +2243,15 @@ public class OrganizationService {
           row.get("created_at"),
           "/backups?tenantId=" + row.get("tenant_id")));
     }
+    for (Map<String, Object> request : orgMaster.newContactAlerts(days)) {
+      alerts.add(platformAlert(
+          "CONTACT_REQUEST_NEW",
+          "Đăng ký tư vấn mới: " + request.get("companyName"),
+          request.get("createdAt"),
+          "/contact-requests?requestId=" + request.get("id")));
+    }
     alerts.sort(Comparator.comparing(
-        row -> Objects.toString(row.get("occurredAt"), ""), Comparator.reverseOrder()));
+        row -> ((OffsetDateTime) row.get("occurredAt")).toInstant(), Comparator.reverseOrder()));
     return alerts;
   }
 

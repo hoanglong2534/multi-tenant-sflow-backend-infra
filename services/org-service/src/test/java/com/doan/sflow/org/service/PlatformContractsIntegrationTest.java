@@ -149,4 +149,19 @@ class PlatformContractsIntegrationTest {
         .isInstanceOf(BusinessException.class);
     assertThat(service.backups(ADMIN, TENANT, 0, 10).getData()).isEmpty();
   }
+
+  @Test
+  void onlyNewConsultationRequestsInWindowAppearInSystemAdminBell() {
+    master.nativeUpdate("insert into contact_requests(id,company_name,status,created_at)"
+        + " values(8257,'New organization','NEW',current_timestamp),"
+        + "(8258,'Handled organization','CONTACTED',current_timestamp),"
+        + "(8259,'Old organization','NEW',current_timestamp - interval '8' day)");
+    assertThat(service.platformNotifications(ADMIN, 7))
+        .filteredOn(alert -> "CONTACT_REQUEST_NEW".equals(alert.get("type")))
+        .singleElement().satisfies(alert -> assertThat(alert)
+            .containsEntry("title", "Đăng ký tư vấn mới: New organization")
+            .containsEntry("link", "/contact-requests?requestId=8257"));
+    assertThatThrownBy(() -> service.platformNotifications(99991, 7))
+        .isInstanceOf(BusinessException.class);
+  }
 }

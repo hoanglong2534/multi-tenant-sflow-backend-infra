@@ -5,34 +5,39 @@ public final class MasterJpaQueryText {
 
   private MasterJpaQueryText() {}
 
+  // A pending future period takes effect on its start date. A pending upgrade
+  // overlaps its predecessor and can take effect only after payment.
+  static final String EFFECTIVE_SUBSCRIPTION_STATUS =
+      "(s.status='ACTIVE' or (s.status='PENDING' and s.replacesSubscriptionId is null))";
+
   /**
    * `features_json` là VARCHAR trong CSDL master: PG chỉ render json_value sang
    * jsonb_path_query_first khi expression có kiểu JSON, nên phải cast rõ ràng (H2 tự coerces nên
    * test H2 không bắt được lỗi này). Áp dụng cho mọi chỗ đọc khoá `ai` của gói dịch vụ.
    */
   public static final String Q_293 =
-      "select t.code as tenantCode from Tenant t join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
+      "select t.code as tenantCode from Tenant t join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
           + " where t.status='ACTIVE'"
-          + " and (coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) is null or coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate)<=current_date)"
-          + " and (coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) is null or coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate)>=current_date)"
+          + " and (coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) is null or coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate)<=current_date)"
+          + " and (coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) is null or coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate)>=current_date)"
           + " and coalesce(json_value(cast(p.featuresJson as Json), '$.ai' returning boolean), false)"
           + " order by t.code";
 
   public static final String Q_297 =
       "select t.id as id,t.code as tenantCode,t.displayName as tenantName,"
-          + " t.status as status,coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) as effectiveDate,"
-          + " coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) as expireDate,t.dbHost as host,t.dbPort as port,"
+          + " t.status as status,coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) as effectiveDate,"
+          + " coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) as expireDate,t.dbHost as host,t.dbPort as port,"
           + " t.dbName as dbName,t.dbUser as dbUser,t.dbPasswordEncrypted as dbPasswordEncrypted,"
           + " p.packageCode as packageCode,p.packageName as packageName,"
           + " coalesce(json_value(cast(p.featuresJson as Json), '$.ai' returning boolean), false) as aiEnabled,"
           + " p.maxAiCallsPerMonth as maxAiCallsPerMonth,p.maxKnowledgeChunks as maxKnowledgeChunks,"
-          + " p.storageLimitGb as storageLimitGb from Tenant t join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
+          + " p.storageLimitGb as storageLimitGb from Tenant t join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
           + " where t.code=?1";
 
   public static final String Q_303 = "update Tenant t set t.status='EXPIRED',t.updatedAt=offset datetime where t.id=?1 and t.status='ACTIVE'";
 
   public static final String Q_326 = "select coalesce((select p.maxAiCallsPerMonth from TenantSubscription s "
-          + "join ServicePackage p on p.id=s.packageId where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') "
+          + "join ServicePackage p on p.id=s.packageId where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " "
           + "and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) "
           + "order by s.startDate desc,s.id desc limit 1),"
           + "(select p.maxAiCallsPerMonth from ServicePackage p where p.id=t.packageId)) "
@@ -90,18 +95,18 @@ public final class MasterJpaQueryText {
 
   public static final String Q_752 = "select t.id as id,t.code as code,t.displayName as display_name from Tenant t where "
           + "coalesce((select s.packageId from TenantSubscription s "
-          + "where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') "
+          + "where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " "
           + "and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) "
           + "order by s.startDate desc,s.id desc limit 1),t.packageId)=?1";
 
   public static final String Q_863 = "select exists(select 1 from Tenant t where t.code=?1 and t.status<>'PROVISION_FAILED')";
 
   public static final String Q_920 =
-      "select t.id as id,t.code as code,t.displayName as display_name,t.packageId as package_id,t.brandingDisplayName as branding_display_name,t.logoUrl as logo_url,t.primaryColor as primary_color,t.defaultLanguage as default_language,t.status as status,t.expireDate as expire_date,t.effectiveDate as effective_date,t.taxCode as tax_code,t.adminEmail as admin_email,t.adminFullName as admin_full_name,t.adminUsername as admin_username,t.phone as phone,t.address as address,t.dbHost as db_host,t.dbPort as db_port,t.dbName as db_name,t.dbUser as db_user,t.dbPasswordEncrypted as db_password_encrypted,t.provisioningError as provisioning_error,t.schemaVersion as schema_version,t.terminatedAt as terminated_at,t.createdAt as created_at,t.updatedAt as updated_at,coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId) as effective_package_id,"
-          + " coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) as start_date,"
-          + " coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) as end_date,"
+      "select t.id as id,t.code as code,t.displayName as display_name,t.packageId as package_id,t.brandingDisplayName as branding_display_name,t.logoUrl as logo_url,t.primaryColor as primary_color,t.defaultLanguage as default_language,t.status as status,t.expireDate as expire_date,t.effectiveDate as effective_date,t.taxCode as tax_code,t.adminEmail as admin_email,t.adminFullName as admin_full_name,t.adminUsername as admin_username,t.phone as phone,t.address as address,t.dbHost as db_host,t.dbPort as db_port,t.dbName as db_name,t.dbUser as db_user,t.dbPasswordEncrypted as db_password_encrypted,t.provisioningError as provisioning_error,t.schemaVersion as schema_version,t.terminatedAt as terminated_at,t.createdAt as created_at,t.updatedAt as updated_at,coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId) as effective_package_id,"
+          + " coalesce((select s.startDate from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.effectiveDate) as start_date,"
+          + " coalesce((select s.endDate from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.expireDate) as end_date,"
           + " p.packageCode as package_code,p.packageName as package_name,p.maxUsers as max_users"
-          + " from Tenant t left join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
+          + " from Tenant t left join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
           + " where t.id=?1";
 
   public static final String Q_959 = "select t.dbHost as db_host,t.dbPort as db_port,t.dbName as db_name,t.dbUser as db_user "
@@ -141,11 +146,6 @@ public final class MasterJpaQueryText {
           + "from TenantUsage u where u.tenantId=?1 and u.usageMonth=?2";
 
   public static final String Q_1315 = "select count(s) from TenantSubscription s where s.tenantId=?1";
-
-  public static final String Q_1371 = "update TenantSubscription s set s.status='EXPIRED' "
-          + "where s.tenantId=?1 and s.id<>?2 and s.status='ACTIVE'";
-
-  public static final String Q_1373 = "update Tenant t set t.packageId=?1,t.updatedAt=offset datetime where t.id=?2";
 
   public static final String Q_1401 = "select s.id as id,s.tenantId as tenant_id,s.packageId as package_id,"
           + "s.startDate as start_date,s.endDate as end_date,s.price as price,"
@@ -281,7 +281,7 @@ public final class MasterJpaQueryText {
 
   public static final String Q_2319 = "select p.packageName as packageName,s.endDate as expireDate "
           + "from TenantSubscription s join ServicePackage p on p.id=s.packageId "
-          + "where s.tenantId=?1 and s.status in ('ACTIVE','PENDING') "
+          + "where s.tenantId=?1 and " + EFFECTIVE_SUBSCRIPTION_STATUS + " "
           + "and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) "
           + "order by s.startDate desc,s.id desc limit 1";
 
@@ -297,21 +297,22 @@ public final class MasterJpaQueryText {
 
   public static final String Q_2390 = "update PaymentTransaction p set p.gatewayTxnNo=?1,p.responseCode=?2,p.status=?3,"
           + "p.rawResponse=?4,p.payDate=offset datetime,p.updatedAt=offset datetime "
-          + "where p.id=?5";
+          + "where p.id=?5 and p.status not in ('SUCCESS','FAILED','SUSPICIOUS')";
 
   public static final String Q_2391 = "update Invoice i set i.status=?1,"
           + "i.paidAt=case when cast(?2 as boolean) then coalesce(i.paidAt,offset datetime) else i.paidAt end,"
-          + "i.updatedAt=offset datetime where i.id=?3";
+          + "i.updatedAt=offset datetime where i.id=?3 and i.status not in ('PAID','CANCELLED')";
 
   public static final String Q_2529 = "select pt.id as id,pt.invoiceId as invoice_id,pt.amount as amount,pt.status as status "
           + "from PaymentTransaction pt where pt.txnRef=?1";
 
-  public static final String Q_2593 = "select pt.status as status,pt.responseCode as response_code,i.invoiceNumber as invoice_number "
+  public static final String Q_2593 = "select pt.status as status,pt.responseCode as response_code,"
+          + "i.invoiceNumber as invoice_number,t.expireDate as expire_date "
           + "from PaymentTransaction pt join Invoice i on i.id=pt.invoiceId "
-          + "where pt.txnRef=?1";
+          + "join Tenant t on t.id=i.tenantId where pt.txnRef=?1";
 
   public static final String Q_2724 =
-      "select p.maxUsers from Tenant t join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
+      "select p.maxUsers from Tenant t join ServicePackage p on p.id=coalesce((select s.packageId from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1),t.packageId)"
           + " where t.code=?1";
 
   public static final String Q_2842 = "select count(t) from Tenant t where t.status<>'DELETED'";
@@ -326,14 +327,14 @@ public final class MasterJpaQueryText {
   public static final String Q_2970 = "select p.id as package_id,p.packageName as package_name,count(t.id) as tenant_count from ServicePackage p"
           + " left join Tenant t on t.status<>'DELETED' and coalesce((select s.packageId"
           + " from TenantSubscription s where s.tenantId=t.id"
-          + " and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date"
+          + " and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date"
           + " and (s.endDate is null or s.endDate>=current_date)"
           + " order by s.startDate desc,s.id desc limit 1),t.packageId)=p.id"
           + " group by p.id,p.packageName order by p.packageName";
 
   public static final String Q_2979 = "select t.id as tenant_id,t.code as tenant_code,t.displayName as tenant_name,"
           + "s.endDate as expire_date,timestampdiff(day, current_date, s.endDate) as days_left from Tenant t"
-          + " join TenantSubscription s on s.tenantId=t.id and s.status in ('ACTIVE','PENDING')"
+          + " join TenantSubscription s on s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS
           + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date)"
           + " where t.status='ACTIVE' and s.endDate between current_date and current_date + 30 day order by s.endDate";
 
@@ -402,7 +403,7 @@ public final class MasterJpaQueryText {
           + "+(select count(t) from Tenant t where t.packageId=?2)";
 
   public static final String Q_3805 = "select count(s) from TenantSubscription s where s.packageId=?1"
-          + " and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date"
+          + " and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date"
           + " and (s.endDate is null or s.endDate>=current_date)";
 
   public static final String Q_3904 = "select p.id as id,p.packageCode as packageCode,p.packageName as packageName,p.description as description,"
@@ -412,17 +413,17 @@ public final class MasterJpaQueryText {
           + "p.featuresJson as features_json,p.cpuLimitCores as cpuLimitCores,"
           + "p.cpuLimitMillicores as cpuLimitMillicores,p.ramLimitMb as ramLimitMb,p.price as price,"
           + "p.durationMonths as durationMonths,p.active as is_active,p.createdAt as createdAt,p.updatedAt as updatedAt,"
-          + "(select count(s) from TenantSubscription s where s.packageId=p.id and s.status in ('ACTIVE','PENDING')"
+          + "(select count(s) from TenantSubscription s where s.packageId=p.id and " + EFFECTIVE_SUBSCRIPTION_STATUS
           + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date)) as activeSubscriptionCount,"
           + "(select count(t) from Tenant t where t.status<>'DELETED' and coalesce((select s.packageId from"
           + " TenantSubscription s where s.tenantId=t.id"
-          + " and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date"
+          + " and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date"
           + " and (s.endDate is null or s.endDate>=current_date)"
           + " order by s.startDate desc,s.id desc limit 1),t.packageId)=p.id) as tenantCount from"
           + " ServicePackage p where p.id=?1";
 
   public static final String Q_3978 = "select t.code as code from Tenant t where t.status<>'DELETED' and coalesce((select s.packageId from"
-          + " TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING')"
+          + " TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS
           + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date)"
           + " order by s.startDate desc,s.id desc limit 1),t.packageId)=?1";
 
@@ -513,10 +514,10 @@ public final class MasterJpaQueryText {
           + "p.ramLimitMb as ram_limit_mb,p.price as price,p.durationMonths as duration_months,"
           + "p.active as is_active,p.createdAt as created_at,p.updatedAt as updated_at,"
           + "(select count(s) from TenantSubscription s where s.packageId=p.id"
-          + " and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date"
+          + " and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date"
           + " and (s.endDate is null or s.endDate>=current_date)) as active_subscription_count,"
           + "(select count(t) from Tenant t where t.status<>'DELETED' and coalesce((select s.packageId"
-          + " from TenantSubscription s where s.tenantId=t.id and s.status in ('ACTIVE','PENDING')"
+          + " from TenantSubscription s where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS
           + " and s.startDate<=current_date and (s.endDate is null or s.endDate>=current_date)"
           + " order by s.startDate desc,s.id desc limit 1),t.packageId)=p.id) as tenant_count"
           + " from ServicePackage p where (?1=false or p.active=?2)"
@@ -649,7 +650,7 @@ public final class MasterJpaQueryText {
 
   /** Gói ACTIVE/PENDING gần nhất của tenant; fragment dùng chung cho select/filter/sort. */
   private static final String ACTIVE_SUB_FILTER =
-      " where s.tenantId=t.id and s.status in ('ACTIVE','PENDING') and s.startDate<=current_date"
+      " where s.tenantId=t.id and " + EFFECTIVE_SUBSCRIPTION_STATUS + " and s.startDate<=current_date"
           + " and (s.endDate is null or s.endDate>=current_date) order by s.startDate desc,s.id desc limit 1";
 
   private static final String SUB_PACKAGE_ID =

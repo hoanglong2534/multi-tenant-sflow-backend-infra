@@ -1,5 +1,8 @@
 package com.doan.sflow.org.repository;
 
+import com.doan.sflow.domain.master.Invoice;
+import com.doan.sflow.domain.master.Tenant;
+import com.doan.sflow.domain.master.TenantSubscription;
 import com.doan.sflow.domain.master.TenantUsage;
 import com.doan.sflow.master.repository.MasterQueryRepository;
 import com.doan.sflow.util.QueryResultSupport;
@@ -40,11 +43,67 @@ public class OrgMasterRepository {
     return retryAt == null || !OffsetDateTime.now().isBefore(retryAt);
   }
 
+  public Tenant lockTenant(long tenantId) {
+    return query.inWriteTransaction(em -> em.find(Tenant.class, tenantId, LockModeType.PESSIMISTIC_WRITE));
+  }
+
   public LocalDate latestSubscriptionEnd(long tenantId) {
     return query.scalar(
-        "select max(s.endDate) from TenantSubscription s where s.tenantId=?1",
-        LocalDate.class,
-        tenantId);
+        "select max(s.endDate) from TenantSubscription s where s.tenantId=?1 and s.status<>'CANCELLED'",
+        LocalDate.class, tenantId);
+  }
+
+  public TenantSubscription currentSubscription(long tenantId, LocalDate today) {
+    return query.scalar(
+        "select s from TenantSubscription s where s.tenantId=?1 and "
+            + MasterJpaQueryText.EFFECTIVE_SUBSCRIPTION_STATUS
+            + " and s.startDate<=?2 and (s.endDate is null or s.endDate>=?2) "
+            + "order by s.startDate desc,s.id desc limit 1",
+        TenantSubscription.class, tenantId, today);
+  }
+
+  public boolean subscriptionOverlaps(long tenantId, LocalDate start, LocalDate end, Long excludedId) {
+    return query.exists(
+        "select count(s) from TenantSubscription s where s.tenantId=?1 and s.id<>?2 "
+            + "and s.status<>'CANCELLED' and s.startDate<=?3 and (s.endDate is null or s.endDate>=?4)",
+        tenantId, excludedId == null ? 0L : excludedId, end, start);
+  }
+
+  public List<Long> tenantsWithDueSubscriptions(LocalDate today) {
+    return query.scalars(
+        "select distinct s.tenantId from TenantSubscription s where s.status='PENDING' "
+            + "and s.replacesSubscriptionId is null and s.startDate<=?1 "
+            + "and (s.endDate is null or s.endDate>=?1) order by s.tenantId",
+        Long.class, today);
+  }
+
+  public void expirePreviousSubscriptions(long tenantId, LocalDate today) {
+    query.execute("update TenantSubscription s set s.status='EXPIRED',s.updatedAt=offset datetime "
+        + "where s.tenantId=?1 and s.status='ACTIVE' and s.endDate<?2", tenantId, today);
+  }
+
+  public String lockInvoiceStatus(long invoiceId) {
+    return query.inWriteTransaction(em -> {
+      Invoice invoice = em.find(Invoice.class, invoiceId, LockModeType.PESSIMISTIC_WRITE);
+      return invoice == null ? null : invoice.getStatus();
+    });
+  }
+
+  public Long invoiceSubscriptionTenant(long invoiceId) {
+    return query.scalar(
+        "select i.tenantId from Invoice i where i.id=?1 and i.subscriptionId is not null",
+        Long.class, invoiceId);
+  }
+
+  public TenantSubscription invoiceSubscription(long invoiceId) {
+    return query.scalar(
+        "select s from Invoice i join TenantSubscription s on s.id=i.subscriptionId and s.tenantId=i.tenantId "
+            + "where i.id=?1",
+        TenantSubscription.class, invoiceId);
+  }
+
+  public LocalDate tenantExpiry(long tenantId) {
+    return query.scalar("select t.expireDate from Tenant t where t.id=?1", LocalDate.class, tenantId);
   }
 
   /** Kết quả giữ chỗ một lượt gọi AI: granted + giá trị bộ đếm trả về cho caller. */

@@ -35,6 +35,9 @@ public class TenantSubscription {
   @Column(name = "package_id", nullable = false)
   private Long packageId;
 
+  @Column(name = "replaces_subscription_id")
+  private Long replacesSubscriptionId;
+
   @Column(name = "start_date", nullable = false)
   private LocalDate startDate;
 

@@ -1329,63 +1329,86 @@ public class OrganizationService {
     return item;
   }
 
-  @Transactional
+  @Transactional("masterTransactionManager")
   public Map<String, Object> createSubscription(
       long actor, long tenantId, Map<String, Object> body) {
+    requireSystemAdmin(actor);
+    orgMaster.lockTenant(tenantId);
     Map<String, Object> tenant = tenantDetail(actor, tenantId);
-    // BE-102: a terminated tenant is a final state — no new contract period may be opened.
     String tenantStatus = Objects.toString(tenant.get("status"), "");
     if (Set.of("TERMINATED", "DELETED").contains(tenantStatus))
       throw error("MSG-34", "Doanh nghiệp đã chấm dứt", HttpStatus.CONFLICT);
     String kind = Objects.toString(body.getOrDefault("kind", "RENEW"));
     if (!Set.of("RENEW", "CHANGE_PACKAGE").contains(kind))
       throw error("MSG-58", "Loại kỳ hợp đồng không hợp lệ", HttpStatus.BAD_REQUEST);
+    boolean changePackage = "CHANGE_PACKAGE".equals(kind);
+    LocalDate today = LocalDate.now();
+    TenantSubscription current = orgMaster.currentSubscription(tenantId, today);
+    long currentPackageId = current == null
+        ? ((Number) tenant.get("package_id")).longValue() : current.getPackageId();
     long packageId;
+    int cycles;
     try {
       packageId = body.get("packageId") == null
-          ? ((Number) tenant.getOrDefault("effective_package_id", tenant.get("package_id"))).longValue()
-          : Long.parseLong(body.get("packageId").toString());
-    } catch (RuntimeException ex) {
-      throw error("MSG-58", "Gói dịch vụ không hợp lệ", HttpStatus.BAD_REQUEST);
+          ? currentPackageId : Long.parseLong(body.get("packageId").toString());
+      cycles = Integer.parseInt(Objects.toString(body.getOrDefault("cycles", 1)));
+    } catch (NumberFormatException ex) {
+      throw error("MSG-58", "Gói dịch vụ hoặc số chu kỳ không hợp lệ", HttpStatus.BAD_REQUEST);
     }
-    Map<String, Object> pkg = packageById(packageId);
-    int cycles;
-    try { cycles = Integer.parseInt(Objects.toString(body.getOrDefault("cycles", 1))); }
-    catch (NumberFormatException ex) { throw error("MSG-58", "Số chu kỳ không hợp lệ", HttpStatus.BAD_REQUEST); }
     if (cycles < 1 || cycles > 120)
       throw error("MSG-58", "Số chu kỳ phải từ 1 đến 120", HttpStatus.BAD_REQUEST);
-    int durationMonths = ((Number) pkg.get("durationMonths")).intValue();
-    int months = Math.multiplyExact(durationMonths, cycles);
-    java.time.LocalDate start;
-    try {
-      if (body.get("startDate") != null) start = java.time.LocalDate.parse(body.get("startDate").toString());
-      else if ("RENEW".equals(kind)) {
-        java.time.LocalDate latest = orgMaster.latestSubscriptionEnd(tenantId);
-        start = latest != null && latest.isAfter(java.time.LocalDate.now())
-            ? latest : java.time.LocalDate.now();
-      } else start = java.time.LocalDate.now();
-    } catch (java.time.DateTimeException ex) {
-      throw error("MSG-58", "Ngày bắt đầu không hợp lệ", HttpStatus.BAD_REQUEST);
+    Map<String, Object> pkg = packageById(packageId);
+    if (changePackage && (body.get("packageId") == null || packageId == currentPackageId
+        || !Boolean.TRUE.equals(pkg.get("isActive"))))
+      throw error("MSG-58", "Cần chọn gói đang bán khác gói hiện tại", HttpStatus.BAD_REQUEST);
+    java.math.BigDecimal packagePrice = new java.math.BigDecimal(pkg.get("price").toString());
+    java.math.BigDecimal currentPrice = changePackage && current != null
+        ? new java.math.BigDecimal(packageById(currentPackageId).get("price").toString()) : packagePrice;
+    boolean upgrade = changePackage && current != null && current.getEndDate() != null
+        && packagePrice.compareTo(currentPrice) > 0;
+    Long replacedId = upgrade ? current.getId() : null;
+    LocalDate start;
+    LocalDate end;
+    java.math.BigDecimal defaultPrice;
+    if (upgrade) {
+      start = today;
+      end = current.getEndDate();
+      long remainingDays = java.time.temporal.ChronoUnit.DAYS.between(today, end) + 1;
+      long totalDays = java.time.temporal.ChronoUnit.DAYS.between(current.getStartDate(), end) + 1;
+      defaultPrice = packagePrice.subtract(currentPrice)
+          .multiply(java.math.BigDecimal.valueOf(remainingDays))
+          .divide(java.math.BigDecimal.valueOf(totalDays), 0, java.math.RoundingMode.HALF_UP);
+    } else {
+      LocalDate latestEnd = orgMaster.latestSubscriptionEnd(tenantId);
+      start = latestEnd != null && !latestEnd.isBefore(today) ? latestEnd.plusDays(1) : today;
+      if (!changePackage && body.get("startDate") != null) {
+        try {
+          start = LocalDate.parse(body.get("startDate").toString());
+        } catch (java.time.DateTimeException ex) {
+          throw error("MSG-58", "Ngày bắt đầu không hợp lệ", HttpStatus.BAD_REQUEST);
+        }
+      }
+      int periodCycles = changePackage ? 1 : cycles;
+      end = start.plusMonths((long) ((Number) pkg.get("durationMonths")).intValue() * periodCycles).minusDays(1);
+      defaultPrice = packagePrice.multiply(java.math.BigDecimal.valueOf(periodCycles));
     }
+    if (orgMaster.subscriptionOverlaps(tenantId, start, end, replacedId))
+      throw error("MSG-66", "Khoảng ngày chồng lấn với kỳ hợp đồng đã có", HttpStatus.BAD_REQUEST);
     java.math.BigDecimal price;
-    try { price = new java.math.BigDecimal(Objects.toString(body.getOrDefault("price", pkg.get("price")))); }
-    catch (NumberFormatException ex) { throw error("MSG-58", "Giá kỳ hợp đồng không hợp lệ", HttpStatus.BAD_REQUEST); }
-    if (price.signum() < 0) throw error("MSG-58", "Giá kỳ hợp đồng không được âm", HttpStatus.BAD_REQUEST);
-    java.time.LocalDate end = start.plusMonths(months);
-    // FE contract: kỳ tương lai (start sau hôm nay) là PENDING; kỳ bắt đầu ngay là ACTIVE.
-    boolean futurePeriod = start.isAfter(java.time.LocalDate.now());
-    java.time.OffsetDateTime subNow = java.time.OffsetDateTime.now();
+    try {
+      price = new java.math.BigDecimal(Objects.toString(body.getOrDefault("price", defaultPrice)));
+    } catch (NumberFormatException ex) {
+      throw error("MSG-58", "Giá kỳ hợp đồng không hợp lệ", HttpStatus.BAD_REQUEST);
+    }
+    if (price.signum() < 0)
+      throw error("MSG-58", "Giá kỳ hợp đồng không được âm", HttpStatus.BAD_REQUEST);
+    OffsetDateTime subNow = OffsetDateTime.now();
     Long id = masterQuery.save(TenantSubscription.builder()
         .tenantId(tenantId).packageId(packageId).startDate(start).endDate(end).price(price)
-        .status(futurePeriod ? "PENDING" : "ACTIVE").note(Objects.toString(body.get("note"), null))
+        .replacesSubscriptionId(replacedId)
+        .status(changePackage || start.isAfter(today) ? "PENDING" : "ACTIVE")
+        .note(Objects.toString(body.get("note"), null))
         .createdAt(subNow).updatedAt(subNow).build()).getId();
-    if (!futurePeriod)
-      masterQuery.execute(MasterJpaQueryText.Q_1371, tenantId, id);
-    if (!futurePeriod) {
-      masterQuery.execute(MasterJpaQueryText.Q_1373, packageId, tenantId);
-    }
-    // Đổi gói có hiệu lực ngay với trợ lý: xoá đệm thông số chạy của rag-service (RBE-05).
-    evictRagRuntime(Objects.toString(tenant.get("code"), null));
     platformAudit(actor, "TENANT_UPDATE", id, tenantId, Map.of(
         "kind", "subscription",
         "kindValue", Objects.toString(kind, ""),
@@ -1685,7 +1708,7 @@ public class OrganizationService {
     return result;
   }
 
-  @Transactional
+  @Transactional("masterTransactionManager")
   public Map<String, Object> invoiceStatus(long actor, long id, String status) {
     requireSystemAdmin(actor);
     if (!Set.of("PAID", "CANCELLED").contains(status))
@@ -1711,6 +1734,7 @@ public class OrganizationService {
         java.time.OffsetDateTime.now().minusSeconds(900), paid);
     if (updated == 0)
       throw error("MSG-34", "Hoá đơn đã được cập nhật ở nơi khác; hãy tải lại", HttpStatus.CONFLICT);
+    if (paid) applyPaidSubscription(id);
     // Nhật ký nền tảng cho lập / huỷ / đánh dấu đã thu hoá đơn (BE-10).
     platformAudit(
         actor,
@@ -1721,6 +1745,7 @@ public class OrganizationService {
     return invoice(actor, id);
   }
 
+  @Transactional("masterTransactionManager")
   public Map<String, Object> markInvoicePaid(long actor, long id, String note) {
     if (note == null || note.trim().length() < 5 || note.trim().length() > 500)
       throw error("MSG-58", "Ghi chú đối soát phải có từ 5 đến 500 ký tự", HttpStatus.BAD_REQUEST);
@@ -1728,7 +1753,8 @@ public class OrganizationService {
     Map<?, ?> period = (Map<?, ?>) detail.get("period");
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("paidAt", detail.get("paidAt"));
-    result.put("newExpireDate", period.get("endDate"));
+    LocalDate expireDate = orgMaster.tenantExpiry(invoiceTenantId(detail));
+    result.put("newExpireDate", expireDate == null ? period.get("endDate") : expireDate.toString());
     result.put("gatewayCheck", "SKIPPED");
     return result;
   }
@@ -2406,7 +2432,7 @@ public class OrganizationService {
   }
 
 
-  @Transactional
+  @Transactional("masterTransactionManager")
   public Map<String, Object> processPaymentIpn(Map<String, String> params) {
     String reference = params.get("vnp_TxnRef"), provided = params.get("vnp_SecureHash");
     if (reference == null
@@ -2433,9 +2459,77 @@ public class OrganizationService {
       return Map.of("RspCode", "04", "Message", "Invalid amount");
     }
     boolean success = "00".equals(params.get("vnp_ResponseCode"));
-    masterQuery.execute(MasterJpaQueryText.Q_2390, params.get("vnp_TransactionNo"), params.get("vnp_ResponseCode"), success ? "SUCCESS" : "FAILED", writeFeatures(params), transaction.get("id"));
-    masterQuery.execute(MasterJpaQueryText.Q_2391, success ? "PAID" : "FAILED", success, transaction.get("invoice_id"));
+    long invoiceId = ((Number) transaction.get("invoice_id")).longValue();
+    String invoiceStatus = orgMaster.lockInvoiceStatus(invoiceId);
+    if (invoiceStatus == null || Set.of("PAID", "CANCELLED").contains(invoiceStatus))
+      return Map.of("RspCode", "02", "Message", "Order already confirmed");
+    int confirmed = masterQuery.execute(MasterJpaQueryText.Q_2390, params.get("vnp_TransactionNo"),
+        params.get("vnp_ResponseCode"), success ? "SUCCESS" : "FAILED", writeFeatures(params), transaction.get("id"));
+    if (confirmed == 0) return Map.of("RspCode", "02", "Message", "Order already confirmed");
+    masterQuery.execute(MasterJpaQueryText.Q_2391, success ? "PAID" : "FAILED", success, invoiceId);
+    if (success) applyPaidSubscription(invoiceId);
     return Map.of("RspCode", "00", "Message", "Confirm Success");
+  }
+
+  private void applyPaidSubscription(long invoiceId) {
+    Long tenantId = orgMaster.invoiceSubscriptionTenant(invoiceId);
+    if (tenantId == null) return;
+    Tenant tenant = orgMaster.lockTenant(tenantId);
+    TenantSubscription subscription = orgMaster.invoiceSubscription(invoiceId);
+    if (tenant == null || subscription == null || "CANCELLED".equals(subscription.getStatus())) return;
+    LocalDate today = LocalDate.now();
+    Long replacedId = subscription.getReplacesSubscriptionId();
+    if (replacedId != null) {
+      if (!"PENDING".equals(subscription.getStatus())) return;
+      if (subscription.getEndDate().isBefore(today)) {
+        subscription.setStatus("EXPIRED");
+        subscription.setUpdatedAt(OffsetDateTime.now());
+        return;
+      }
+      TenantSubscription previous = orgMaster.currentSubscription(tenantId, today);
+      if (previous == null || !replacedId.equals(previous.getId())) return;
+      previous.setStatus("CANCELLED");
+      previous.setUpdatedAt(OffsetDateTime.now());
+      activateSubscription(tenant, subscription);
+    } else if (subscription.getEndDate() != null
+        && (tenant.getExpireDate() == null || subscription.getEndDate().isAfter(tenant.getExpireDate()))) {
+      tenant.setExpireDate(subscription.getEndDate());
+      if ("EXPIRED".equals(tenant.getStatus()) && !subscription.getStartDate().isAfter(today)
+          && !subscription.getEndDate().isBefore(today)) tenant.setStatus("ACTIVE");
+      tenant.setUpdatedAt(OffsetDateTime.now());
+      evictRuntimeAfterCommit(tenant.getCode());
+    }
+  }
+
+  @Scheduled(cron = "${sflow.tenant.subscription-activation-cron:0 0 0 * * *}")
+  @Transactional("masterTransactionManager")
+  public void activateDueSubscriptions() {
+    LocalDate today = LocalDate.now();
+    for (Long tenantId : orgMaster.tenantsWithDueSubscriptions(today)) {
+      Tenant tenant = orgMaster.lockTenant(tenantId);
+      if (tenant == null || Set.of("TERMINATED", "DELETED").contains(tenant.getStatus())) continue;
+      TenantSubscription current = orgMaster.currentSubscription(tenantId, today);
+      if (current != null && "PENDING".equals(current.getStatus())) activateSubscription(tenant, current);
+    }
+  }
+
+  private void activateSubscription(Tenant tenant, TenantSubscription subscription) {
+    OffsetDateTime now = OffsetDateTime.now();
+    orgMaster.expirePreviousSubscriptions(tenant.getId(), LocalDate.now());
+    subscription.setStatus("ACTIVE");
+    subscription.setUpdatedAt(now);
+    tenant.setPackageId(subscription.getPackageId());
+    tenant.setUpdatedAt(now);
+    evictRuntimeAfterCommit(tenant.getCode());
+  }
+
+  private void evictRuntimeAfterCommit(String tenantCode) {
+    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+      @Override
+      public void afterCommit() {
+        evictRagRuntime(tenantCode);
+      }
+    });
   }
 
   private String sign(String value) {
@@ -2478,16 +2572,13 @@ public class OrganizationService {
     if (rows.isEmpty()) throw error("MSG-32", "Không tìm thấy giao dịch", HttpStatus.NOT_FOUND);
     Map<String, Object> row = rows.getFirst();
     String status = Objects.toString(row.get("status"));
-    return Map.of(
-        "result",
-        "SUCCESS".equals(status) ? "SUCCESS" : "FAILED".equals(status) ? "FAILED" : "PENDING",
-        "invoiceNo",
-        row.get("invoice_number"),
-        "responseCode",
-        Objects.toString(
-            params.get("vnp_ResponseCode"), Objects.toString(row.get("response_code"), "")),
-        "newExpireDate",
-        null);
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("result", "SUCCESS".equals(status) ? "SUCCESS" : "FAILED".equals(status) ? "FAILED" : "PENDING");
+    result.put("invoiceNo", row.get("invoice_number"));
+    result.put("responseCode", Objects.toString(params.get("vnp_ResponseCode"),
+        Objects.toString(row.get("response_code"), "")));
+    result.put("newExpireDate", "SUCCESS".equals(status) ? apiDate(row.get("expire_date")) : null);
+    return result;
   }
 
   private String urlEncode(String value) {

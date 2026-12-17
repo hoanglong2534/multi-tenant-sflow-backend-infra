@@ -132,10 +132,10 @@ class PgProdReadinessTest {
                 + USER
                 + "','"
                 + encrypted
-                + "','16')");
+                + "','17')");
       }
     }
-    // Tạo CSDL tenant trống; TenantSchemaMigrationRunner sẽ chạy Flyway V1..V16 lúc Spring khởi động.
+    // Tạo CSDL tenant trống; TenantSchemaMigrationRunner sẽ chạy Flyway V1..V17 lúc Spring khởi động.
     try (Connection c = DriverManager.getConnection(PG_URL, USER, PASS);
         Statement s = c.createStatement()) {
       for (String db : List.of(DB_A, DB_B)) {
@@ -192,7 +192,7 @@ class PgProdReadinessTest {
       TenantContext.set(code);
       assertThat(infrastructure.tableExists("users")).isTrue();
       assertThat(infrastructure.flywayTableExists("public")).isTrue();
-      assertThat(infrastructure.latestFlywayVersion("public")).isEqualTo("16");
+      assertThat(infrastructure.latestFlywayVersion("public")).isEqualTo("17");
       assertThat(infrastructure.baseTables("public", true))
           .anySatisfy(table -> assertThat(table).isEqualToIgnoringCase("users"));
       assertThat(infrastructure.tableRows("public", "users")).hasSize(1);
@@ -200,27 +200,71 @@ class PgProdReadinessTest {
     TenantContext.clear();
 
     Map<String, Object> versions = service.schemaVersions(ADMIN_ID);
-    assertThat(versions).containsEntry("targetVersion", "16");
+    assertThat(versions).containsEntry("targetVersion", "17");
     @SuppressWarnings("unchecked")
     List<Map<String, Object>> tenants = (List<Map<String, Object>>) versions.get("tenants");
     assertThat(tenants)
         .filteredOn(row -> CODE_A.equals(row.get("tenantCode")) || CODE_B.equals(row.get("tenantCode")))
-        .allSatisfy(row -> assertThat(row).containsEntry("schemaVersion", "16"));
+        .allSatisfy(row -> assertThat(row).containsEntry("schemaVersion", "17"));
   }
 
   @Test
   @Order(3)
   void backupRestoreCungTenantKhongAnhHuongTenantKhac() throws Exception {
+    try (Connection c = tenantConnection(CODE_A); Statement s = c.createStatement()) {
+      s.execute("create table restore_probe_documents(id bigserial primary key, active_file_id bigint)");
+      s.execute("create table restore_probe_files(id bigserial primary key, document_id bigint not null"
+          + " references restore_probe_documents(id), content jsonb, payload bytea,"
+          + " search_text text generated always as (content::text) stored)");
+      s.execute("alter table restore_probe_documents add constraint active_file_fk"
+          + " foreign key (active_file_id) references restore_probe_files(id)");
+      s.execute("create table rag_schema_version(version integer primary key)");
+      s.execute("insert into rag_schema_version values(3)");
+      s.execute("insert into restore_probe_documents(id) values(80)");
+      s.execute("insert into restore_probe_files(id,document_id,content,payload)"
+          + " values(90,80,'{\"source\":\"original\"}',decode('ABCD','hex'))");
+      s.execute("update restore_probe_documents set active_file_id=90 where id=80");
+    }
+
     Map<String, Object> backup = service.backup(ADMIN_ID, TENANT_A_ID);
     long backupId = ((Number) backup.get("id")).longValue();
-    assertThat(backup.get("schemaVersion")).isEqualTo("16");
+    assertThat(backup).containsEntry("schemaVersion", "17").containsEntry("backupType", "MANUAL");
+
+    byte[] content = service.backupFile(ADMIN_ID, backupId);
+    var file = new org.springframework.mock.web.MockMultipartFile("file", "backup.zip", "application/zip", content);
+    Map<String, Object> inspection = service.inspectRestore(ADMIN_ID, TENANT_A_ID, file);
+    assertThat(inspection).containsEntry("schemaVersion", "17")
+        .containsEntry("fileSummary", Map.of("users", 1, "tickets", 0, "documents", 0))
+        .containsEntry("currentSummary", Map.of("users", 1L, "tickets", 0L, "documents", 0L));
 
     try (Connection c = tenantConnection(CODE_A); Statement s = c.createStatement()) {
       s.execute("update users set full_name='CHANGED_A' where id=" + USER_A);
+      s.execute("update restore_probe_files set content = '{}' where id=90");
+      s.execute("insert into rag_schema_version values(4)");
     }
-    TenantContext.clear();
-
+    service.restoreUpload(ADMIN_ID, TENANT_A_ID, inspection.get("uploadId").toString(), CODE_A, true);
+    try (Connection c = tenantConnection(CODE_A); Statement s = c.createStatement()) {
+      try (var row = s.executeQuery("select d.active_file_id, f.search_text, encode(f.payload,'hex')"
+          + " from restore_probe_documents d join restore_probe_files f on f.id=d.active_file_id")) {
+        assertThat(row.next()).isTrue();
+        assertThat(row.getLong(1)).isEqualTo(90L);
+        assertThat(row.getString(2)).contains("original");
+        assertThat(row.getString(3)).isEqualTo("abcd");
+      }
+      try (var row = s.executeQuery("select max(version) from rag_schema_version")) {
+        assertThat(row.next()).isTrue();
+        assertThat(row.getInt(1)).isEqualTo(4);
+      }
+      try (var row = s.executeQuery("insert into restore_probe_documents default values returning id")) {
+        assertThat(row.next()).isTrue();
+        assertThat(row.getLong(1)).isGreaterThan(80L);
+      }
+      s.execute("update users set full_name='CHANGED_AGAIN' where id=" + USER_A);
+    }
     service.restoreBackup(ADMIN_ID, TENANT_A_ID, backupId, CODE_A, true);
+    assertThat(service.backups(ADMIN_ID, TENANT_A_ID, 0, 10).getData())
+        .extracting(row -> row.get("backupType"))
+        .containsExactly("PRE_RESTORE", "PRE_RESTORE", "MANUAL");
 
     TenantContext.set(CODE_A);
     assertThat(userNames()).containsExactly("ORIGINAL_A");

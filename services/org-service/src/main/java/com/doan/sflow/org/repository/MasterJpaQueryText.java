@@ -204,16 +204,8 @@ public final class MasterJpaQueryText {
   public static final String Q_1814 = "insert into RestoreUpload (id,tenantId,fileContent,tenantCode,checksumSha256,expiresAt) "
           + "values (?1,?2,?3,?4,?5,offset datetime + 30 minute)";
 
-  public static final String Q_1843 = "update TenantBackup b set b.backupType='PRE_RESTORE' "
-          + "where b.id=(select max(b2.id) from TenantBackup b2 where b2.tenantId=?1)";
-
-  public static final String Q_1887 = "update TenantBackup b set b.backupType='PRE_RESTORE' "
-          + "where b.id=(select max(b2.id) from TenantBackup b2 where b2.tenantId=?1)";
-
-  public static final String Q_1912 = "select b.fileContent as file_content,b.tenantId as tenant_id from TenantBackup b "
+  public static final String Q_1912 = "select b.fileContent as file_content,b.checksumSha256 as checksum_sha256 from TenantBackup b "
           + "where b.id=?1 and b.tenantId=?2 and b.status='SUCCESS'";
-
-  public static final String Q_1958 = "select t.code from Tenant t where t.id=?1";
 
   public static final String Q_2016 = "select p.id as id,p.packageCode as package_code,p.packageName as package_name,"
           + "p.description as description,p.maxUsers as max_users,p.maxDepartments as max_departments,"

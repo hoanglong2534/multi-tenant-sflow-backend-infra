@@ -29,6 +29,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.stereotype.Repository;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Hạ tầng DB không biểu diễn được bằng HQL: advisory lock, metadata kết nối, DDL/catalog và tạo/xoá
@@ -187,6 +188,148 @@ public class OrgInfrastructureRepository {
       rows.add(row);
     }
     return rows;
+  }
+
+  public boolean isPostgres() {
+    return session().doReturningWork(connection ->
+        "PostgreSQL".equals(connection.getMetaData().getDatabaseProductName()));
+  }
+
+  /** Dùng kiểu JSON của PostgreSQL để giữ nguyên JSONB, bytea, vector và timestamp. */
+  public String snapshotTableJson(String schema, String table) {
+    String qualified = quoteIdentifier(effectiveSchema(schema)) + "." + quoteIdentifier(table);
+    return (String) entityManager.createNativeQuery(
+        "select cast(coalesce(jsonb_agg(to_jsonb(t)), '[]') as text) from " + qualified + " t")
+        .getSingleResult();
+  }
+
+  private record SnapshotColumn(String name, String type, String sequence) {}
+  private record SnapshotConstraint(String table, String name) {}
+
+  public void lockSnapshotTables(String schema, List<String> tables) {
+    String qualified = String.join(", ", qualifiedSnapshotTables(schema, tables));
+    executeDdl("lock table " + qualified + " in access exclusive mode");
+  }
+
+  private List<String> qualifiedSnapshotTables(String schema, List<String> tables) {
+    String prefix = quoteIdentifier(effectiveSchema(schema)) + ".";
+    return tables.stream().sorted().map(table -> prefix + quoteIdentifier(table)).toList();
+  }
+
+  public void restorePostgresSnapshot(
+      String schema, List<String> tables, Map<?, ?> snapshot, ObjectMapper mapper, boolean nativeSnapshot) {
+    String actualSchema = effectiveSchema(schema);
+    Map<String, List<SnapshotColumn>> columns = new LinkedHashMap<>();
+    List<SnapshotConstraint> changedConstraints = new ArrayList<>();
+    session().doWork(connection -> {
+      String quotedSchema = quoteIdentifier(actualSchema);
+      List<String> qualifiedTables = qualifiedSnapshotTables(schema, tables);
+      try (Statement statement = connection.createStatement()) {
+        try (PreparedStatement metadata = connection.prepareStatement("""
+            select t.relname, c.conname from pg_constraint c
+            join pg_class t on t.oid=c.conrelid join pg_namespace n on n.oid=t.relnamespace
+            where n.nspname=? and c.contype='f' and not c.condeferrable
+            order by t.relname,c.conname
+            """)) {
+          metadata.setString(1, actualSchema);
+          try (ResultSet constraints = metadata.executeQuery()) {
+            while (constraints.next()) {
+              String table = constraints.getString(1);
+              if (tables.contains(table)) changedConstraints.add(new SnapshotConstraint(table, constraints.getString(2)));
+            }
+          }
+        }
+        for (SnapshotConstraint constraint : changedConstraints) {
+          statement.execute("alter table " + quotedSchema + "." + quoteIdentifier(constraint.table())
+              + " alter constraint " + quoteIdentifier(constraint.name()) + " deferrable");
+        }
+        statement.execute("set constraints all deferred");
+        // Truncate all tenant tables together. PostgreSQL rejects references from outside this set.
+        statement.execute("truncate table " + String.join(", ", qualifiedTables));
+        for (Map.Entry<?, ?> tableEntry : snapshot.entrySet()) {
+          String table = tableEntry.getKey().toString();
+          String qualified = quotedSchema + "." + quoteIdentifier(table);
+          List<SnapshotColumn> tableColumns = snapshotColumns(connection, actualSchema, table, qualified);
+          columns.put(qualified, tableColumns);
+          Map<List<String>, List<Map<String, Object>>> rowsByColumns = new LinkedHashMap<>();
+          for (Object item : (java.util.Collection<?>) tableEntry.getValue()) {
+            Map<?, ?> row = (Map<?, ?>) item;
+            Map<String, Object> values = new LinkedHashMap<>();
+            for (SnapshotColumn column : tableColumns) {
+              if (row.containsKey(column.name())) {
+                Object value = row.get(column.name());
+                values.put(column.name(), nativeSnapshot ? value : legacyPostgresSnapshotValue(mapper, column, value));
+              }
+            }
+            if (values.isEmpty()) throw new IllegalArgumentException("Empty snapshot row: " + table);
+            List<String> names = List.copyOf(values.keySet());
+            rowsByColumns.computeIfAbsent(names, ignored -> new ArrayList<>()).add(values);
+          }
+          for (var batch : rowsByColumns.entrySet()) {
+            String names = String.join(", ", batch.getKey().stream()
+                .map(OrgInfrastructureRepository::quoteIdentifier).toList());
+            try (PreparedStatement insert = connection.prepareStatement(
+                "insert into " + qualified + " (" + names + ") overriding system value select " + names
+                    + " from jsonb_populate_recordset(null::" + qualified + ", cast(? as jsonb))")) {
+              insert.setString(1, mapper.writeValueAsString(batch.getValue()));
+              insert.executeUpdate();
+            }
+          }
+        }
+        statement.execute("set constraints all immediate");
+        for (SnapshotConstraint constraint : changedConstraints) {
+          statement.execute("alter table " + quotedSchema + "." + quoteIdentifier(constraint.table())
+              + " alter constraint " + quoteIdentifier(constraint.name()) + " not deferrable");
+        }
+        // An imported id can be ahead of the sequence, including when restoring into a new CSDL.
+        for (var tableEntry : columns.entrySet()) {
+          for (SnapshotColumn column : tableEntry.getValue()) {
+            if (column.sequence() == null) continue;
+            try (PreparedStatement sequence = connection.prepareStatement(
+                "select setval(cast(? as regclass), greatest(max(" + quoteIdentifier(column.name())
+                    + "), pg_sequence_last_value(cast(? as regclass)))) from " + tableEntry.getKey()
+                    + " having count(*)>0")) {
+              sequence.setString(1, column.sequence());
+              sequence.setString(2, column.sequence());
+              sequence.executeQuery().close();
+            }
+          }
+        }
+      }
+    });
+  }
+
+  private List<SnapshotColumn> snapshotColumns(
+      Connection connection, String schema, String table, String qualified) throws SQLException {
+    List<SnapshotColumn> columns = new ArrayList<>();
+    try (PreparedStatement statement = connection.prepareStatement("""
+        select column_name,udt_name,pg_get_serial_sequence(?,column_name)
+        from information_schema.columns where table_schema=? and table_name=? and is_generated='NEVER'
+        order by ordinal_position
+        """)) {
+      statement.setString(1, qualified);
+      statement.setString(2, schema);
+      statement.setString(3, table);
+      try (ResultSet results = statement.executeQuery()) {
+        while (results.next()) {
+          columns.add(new SnapshotColumn(results.getString(1), results.getString(2), results.getString(3)));
+        }
+      }
+    }
+    return columns;
+  }
+
+  private Object legacyPostgresSnapshotValue(ObjectMapper mapper, SnapshotColumn column, Object value) {
+    String type = column.type();
+    if (value instanceof Map<?, ?> wrapper && type.equals(wrapper.get("type")) && wrapper.containsKey("value"))
+      value = wrapper.get("value");
+    if (value instanceof String text) {
+      if ("bytea".equals(type) && !text.startsWith("\\x"))
+        return "\\x" + java.util.HexFormat.of().formatHex(Base64.getDecoder().decode(text));
+      if ("json".equals(type) || "jsonb".equals(type))
+        return mapper.readValue(text, Object.class);
+    }
+    return value;
   }
 
   /**

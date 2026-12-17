@@ -51,6 +51,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
@@ -146,6 +147,7 @@ public class OrganizationService {
   private final SchemaUpgradeWorker schemaUpgradeWorker;
   private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
   private final TransactionTemplate requiresNew;
+  private final TransactionTemplate snapshotRead;
   /** BE-17: đọc tenant CSDL khác phải chạy ngoài transaction OSIV đang giữ EntityManager cũ. */
   private final TransactionTemplate noTenantTx;
   private final EntityManagerFactory entityManagerFactory;
@@ -260,6 +262,10 @@ public class OrganizationService {
     this.tenantProvisioningExecutor = tenantProvisioningExecutor;
     this.requiresNew = new TransactionTemplate(transactionManager);
     this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.snapshotRead = new TransactionTemplate(transactionManager);
+    this.snapshotRead.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    this.snapshotRead.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+    this.snapshotRead.setReadOnly(true);
     this.noTenantTx = new TransactionTemplate(transactionManager);
     this.noTenantTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
     this.entityManagerFactory = entityManagerFactory;
@@ -1001,6 +1007,10 @@ public class OrganizationService {
   }
 
   private Map<String, Object> tenantDataSummary(String tenantCode) {
+    return tenantDataSummary(tenantCode, false);
+  }
+
+  private Map<String, Object> tenantDataSummary(String tenantCode, boolean includeInactiveUsers) {
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("userCount", 0L);
     result.put("ticketCount", 0L);
@@ -1012,7 +1022,8 @@ public class OrganizationService {
       // The tenant schema is migrated piecewise, and the RAG tables only exist after
       // rag-service has run its own lazy migrations, so every count is guarded.
       if (tenantTableExists("users"))
-        result.put("userCount", tenantQuery.count(OrgQueryText.Q_24));
+        result.put("userCount", tenantQuery.count(
+            includeInactiveUsers ? OrgQueryText.Q_37 : OrgQueryText.Q_24));
       if (tenantTableExists("tickets"))
         result.put("ticketCount", tenantQuery.count(OrgQueryText.Q_38));
       if (tenantTableExists("knowledge_documents"))
@@ -1758,35 +1769,49 @@ public class OrganizationService {
     Map<String, Object> tenant = tenantDetail(actor, tenantId);
     String code = Objects.toString(tenant.get("code"));
     String schema = databasePerTenant ? "public" : "tenant_" + code;
-    String schemaVersion = tenantSchemaVersion(code);
-    Map<String, Object> snapshot = new LinkedHashMap<>();
+    String schemaVersion = normalizeBackupVersion(tenantSchemaVersion(code));
+    byte[] json;
     String previous = TenantContext.current();
     try {
       if (databasePerTenant) TenantContext.set(code);
-      // Backup phải đọc CSDL tenant (EM định tuyến); masterQuery thấy bảng của DB master.
-      for (String table : infrastructure.baseTables(schema, true))
-        snapshot.put(table, infrastructure.tableRows(schema, table));
+      json = snapshotRead.execute(status ->
+          snapshotJson(code, schema, schemaVersion, infrastructure.baseTables(schema, true)));
+    } catch (BusinessException ex) {
+      throw ex;
+    } catch (RuntimeException ex) {
+      throw error("MSG-51", "Không tạo được bản sao lưu", HttpStatus.SERVICE_UNAVAILABLE);
     } finally {
       restoreTenantContext(previous);
     }
+    return saveBackup(actor, tenantId, schemaVersion, "MANUAL", json);
+  }
+
+  private byte[] snapshotJson(String code, String schema, String version, List<String> tables) {
+    if (tables.isEmpty())
+      throw error("MSG-51", "Cơ sở dữ liệu tenant chưa sẵn sàng sao lưu", HttpStatus.SERVICE_UNAVAILABLE);
+    boolean postgres = infrastructure.isPostgres();
+    Map<String, Object> rows = new LinkedHashMap<>();
+    for (String table : tables)
+      rows.put(table, postgres
+          ? objectMapper.readTree(infrastructure.snapshotTableJson(schema, table))
+          : infrastructure.tableRows(schema, table));
+    return objectMapper.writeValueAsBytes(Map.of(
+        "tenantCode", code,
+        "schemaVersion", version == null ? "unknown" : version,
+        "backedUpAt", Instant.now().toString(),
+        "postgresSnapshot", postgres,
+        "tables", rows));
+  }
+
+  private Map<String, Object> saveBackup(
+      long actor, long tenantId, String schemaVersion, String backupType, byte[] json) {
     try {
-      byte[] json =
-          objectMapper.writeValueAsBytes(
-              Map.of(
-                  "tenantCode",
-                  tenant.get("code"),
-                  "schemaVersion",
-                  schemaVersion == null ? "unknown" : "V" + schemaVersion,
-                  "backedUpAt",
-                  java.time.Instant.now().toString(),
-                  "tables",
-                  snapshot));
       byte[] content = zipSnapshot(json);
       String filename = "tenant-" + tenantId + "-" + UUID.randomUUID() + ".zip";
       String checksum = sha256Hex(content);
       java.time.OffsetDateTime backupNow = java.time.OffsetDateTime.now();
       Long id = masterQuery.save(TenantBackup.builder()
-          .tenantId(tenantId).status("SUCCESS").backupType("FULL")
+          .tenantId(tenantId).status("SUCCESS").backupType(backupType)
           .fileKey(filename).fileName(filename).fileSizeBytes((long) content.length)
           .checksumSha256(checksum).fileContent(content).completedAt(backupNow)
           .createdByAdminId(actor).schemaVersion(schemaVersion).createdAt(backupNow).build()).getId();
@@ -1794,7 +1819,7 @@ public class OrganizationService {
       // Kiểu `BackupRow` của FE (BE-06): camelCase, có startedAt và createdBy.
       Map<String, Object> result = new LinkedHashMap<>();
       result.put("id", id);
-      result.put("backupType", "FULL");
+      result.put("backupType", backupType);
       result.put("status", "SUCCESS");
       result.put("fileName", filename);
       result.put("fileSizeBytes", (long) content.length);
@@ -1821,117 +1846,131 @@ public class OrganizationService {
     return content;
   }
 
-  @Transactional
   public Map<String, Object> inspectRestore(long actor, long tenantId, MultipartFile file) {
     requireSystemAdmin(actor);
     Map<String, Object> tenant = tenantDetail(actor, tenantId);
+    if (file == null || file.isEmpty() || file.getSize() > 2L * 1024 * 1024 * 1024)
+      throw error("MSG-54", "Tệp sao lưu rỗng hoặc vượt 2 GB", HttpStatus.BAD_REQUEST);
+    String source = Objects.toString(tenant.get("code"));
+    byte[] bytes;
+    Map<?, ?> snapshot;
     try {
-      if (file == null || file.isEmpty() || file.getSize() > 2L * 1024 * 1024 * 1024)
-        throw error("MSG-54", "Tệp sao lưu rỗng hoặc vượt 2 GB", HttpStatus.BAD_REQUEST);
-      byte[] bytes = file.getBytes();
-      Map<?, ?> snapshot = objectMapper.readValue(unwrapBackup(bytes), Map.class);
-      String source = Objects.toString(snapshot.get("tenantCode"));
-      if (!Objects.equals(source, tenant.get("code")))
-        throw error("MSG-55", "Mã tenant trong tệp không khớp", HttpStatus.UNPROCESSABLE_ENTITY);
-      if (!(snapshot.get("tables") instanceof Map<?, ?> tables) || tables.isEmpty())
-        throw error("MSG-54", "Tệp sao lưu không chứa dữ liệu tenant hợp lệ", HttpStatus.BAD_REQUEST);
-      String checksum = sha256Hex(bytes);
-      UUID id = UUID.randomUUID();
-      masterQuery.execute(MasterJpaQueryText.Q_1814, id, tenantId, bytes, source, checksum);
-      return Map.of(
-          "uploadId",
-          id.toString(),
-          "tenantCodeInFile",
-          source,
-          "backedUpAt",
-          snapshot.get("backedUpAt"),
-          "schemaVersion",
-          snapshot.get("schemaVersion"),
-          "checksumSha256",
-          checksum,
-          "matchesTarget",
-          true);
-    } catch (BusinessException ex) {
-      throw ex;
-    } catch (Exception ex) {
+      bytes = file.getBytes();
+      snapshot = readBackupSnapshot(bytes, source);
+    } catch (IOException | tools.jackson.core.JacksonException ex) {
       throw error("MSG-54", "Tệp sao lưu sai định dạng", HttpStatus.BAD_REQUEST);
     }
+    Map<?, ?> tables = (Map<?, ?>) snapshot.get("tables");
+    Map<String, Object> current = tenantDataSummary(source, true);
+    String checksum = sha256Hex(bytes);
+    UUID id = UUID.randomUUID();
+    masterQuery.execute(MasterJpaQueryText.Q_1814, id, tenantId, bytes, source, checksum);
+    Map<String, Object> result = new LinkedHashMap<>();
+    result.put("uploadId", id.toString());
+    result.put("tenantCodeInFile", source);
+    result.put("backedUpAt", snapshot.get("backedUpAt"));
+    result.put("schemaVersion", normalizeBackupVersion(snapshot.get("schemaVersion")));
+    result.put("checksumSha256", checksum);
+    result.put("matchesTarget", true);
+    result.put("fileSummary", Map.of(
+        "users", snapshotRowCount(tables, "users"),
+        "tickets", snapshotRowCount(tables, "tickets"),
+        "documents", snapshotRowCount(tables, "knowledge_documents")));
+    result.put("currentSummary", Map.of(
+        "users", current.get("userCount"),
+        "tickets", current.get("ticketCount"),
+        "documents", current.get("documentCount")));
+    return result;
+  }
+
+  private static String normalizeBackupVersion(Object version) {
+    return version == null ? null : version.toString().replaceFirst("^[vV](?=\\d)", "");
+  }
+
+  private static int snapshotRowCount(Map<?, ?> tables, String table) {
+    return tables.entrySet().stream()
+        .filter(entry -> table.equalsIgnoreCase(entry.getKey().toString()))
+        .mapToInt(entry -> ((Collection<?>) entry.getValue()).size())
+        .sum();
+  }
+
+  private Map<?, ?> readBackupSnapshot(byte[] content, String expectedCode) throws IOException {
+    Map<?, ?> snapshot = objectMapper.readValue(unwrapBackup(content), Map.class);
+    if (snapshot == null || !(snapshot.get("tables") instanceof Map<?, ?> tables) || tables.isEmpty())
+      throw error("MSG-54", "Tệp sao lưu không chứa dữ liệu tenant hợp lệ", HttpStatus.BAD_REQUEST);
+    if (!expectedCode.equals(snapshot.get("tenantCode")))
+      throw error("MSG-55", "Mã tenant trong tệp không khớp", HttpStatus.UNPROCESSABLE_ENTITY);
+    for (Map.Entry<?, ?> entry : tables.entrySet()) {
+      if (!(entry.getKey() instanceof String) || !(entry.getValue() instanceof Collection<?> rows)
+          || rows.stream().anyMatch(row -> !(row instanceof Map<?, ?>)))
+        throw error("MSG-54", "Cấu trúc bảng trong bản sao lưu không hợp lệ", HttpStatus.BAD_REQUEST);
+    }
+    return snapshot;
   }
 
   public Map<String, Object> restoreUpload(
       long actor, long tenantId, String uploadId, String confirmCode, boolean acknowledged) {
-    requireSystemAdmin(actor);
     Map<String, Object> tenant = tenantDetail(actor, tenantId);
-    if (!Objects.equals(confirmCode, tenant.get("code")) || !acknowledged)
-      throw error(
-          "MSG-58", "Cần xác nhận tenantCode và acknowledgeBackedUp", HttpStatus.BAD_REQUEST);
-    backup(actor, tenantId);
-    masterQuery.execute(MasterJpaQueryText.Q_1843, tenantId);
-    Map<String, Object> upload;
+    requireRestoreConfirmation(tenant, confirmCode, acknowledged);
+    UUID id;
+    List<Map<String, Object>> uploads;
     try {
-      upload =
-          masterQuery.row(MasterJpaQueryText.Q_1881, java.util.UUID.fromString(uploadId), tenantId);
-    } catch (Exception ex) {
-      throw error(
-          "MSG-55", "Tệp phục hồi không tồn tại hoặc đã hết hạn", HttpStatus.UNPROCESSABLE_ENTITY);
+      id = UUID.fromString(uploadId);
+      uploads = masterQuery.rows(MasterJpaQueryText.Q_1881, id, tenantId);
+    } catch (IllegalArgumentException | NullPointerException ex) {
+      throw error("MSG-55", "Tệp phục hồi không tồn tại hoặc đã hết hạn", HttpStatus.UNPROCESSABLE_ENTITY);
     }
-    byte[] content = (byte[]) upload.get("file_content");
-    String expected = Objects.toString(upload.get("checksum_sha256"), "");
-    if (!MessageDigest.isEqual(
-        sha256Hex(content).getBytes(StandardCharsets.UTF_8),
-        expected.getBytes(StandardCharsets.UTF_8)))
-      throw error("MSG-55", "Checksum tệp phục hồi không khớp", HttpStatus.UNPROCESSABLE_ENTITY);
-    applySnapshot(tenantId, content);
-    masterQuery.execute(MasterJpaQueryText.Q_1859, java.util.UUID.fromString(uploadId));
+    if (uploads.isEmpty())
+      throw error("MSG-55", "Tệp phục hồi không tồn tại hoặc đã hết hạn", HttpStatus.UNPROCESSABLE_ENTITY);
+    Map<String, Object> upload = uploads.getFirst();
+    restoreSnapshot(actor, tenantId, confirmCode, upload);
+    masterQuery.execute(MasterJpaQueryText.Q_1859, id);
     platformAudit(actor, "RESTORE", tenantId, tenantId, Map.of("source", "UPLOAD"));
     return Map.of("tenantId", tenantId, "status", "RESTORED");
   }
 
-  /**
-   * Phục hồi từ chính bản sao hệ thống đã tạo (`source: BACKUP`, `backupId`) — BE-23. Lấy nội dung
-   * của bản sao trong Master, áp lại dữ liệu doanh nghiệp như phục hồi từ tệp tải lên.
-   */
   public Map<String, Object> restoreBackup(
       long actor, long tenantId, long backupId, String confirmCode, boolean acknowledged) {
-    requireSystemAdmin(actor);
     Map<String, Object> tenant = tenantDetail(actor, tenantId);
-    if (!Objects.equals(confirmCode, tenant.get("code")) || !acknowledged)
-      throw error(
-          "MSG-58", "Cần xác nhận tenantCode và acknowledgeBackedUp", HttpStatus.BAD_REQUEST);
-    Map<String, Object> backup;
-    try {
-      backup =
-          masterQuery.row(MasterJpaQueryText.Q_1912, backupId, tenantId);
-    } catch (Exception ex) {
-      throw error(
-          "MSG-55", "Bản sao lưu không tồn tại hoặc chưa hoàn tất", HttpStatus.UNPROCESSABLE_ENTITY);
-    }
-    byte[] content = (byte[]) backup.get("file_content");
-    if (content == null || content.length == 0)
-      throw error("MSG-56", "Nội dung bản sao lưu không còn", HttpStatus.UNPROCESSABLE_ENTITY);
-    backup(actor, tenantId);
-    masterQuery.execute(MasterJpaQueryText.Q_1887, tenantId);
-    applySnapshot(tenantId, content);
+    requireRestoreConfirmation(tenant, confirmCode, acknowledged);
+    List<Map<String, Object>> backups = masterQuery.rows(MasterJpaQueryText.Q_1912, backupId, tenantId);
+    if (backups.isEmpty())
+      throw error("MSG-55", "Bản sao lưu không tồn tại hoặc chưa hoàn tất", HttpStatus.UNPROCESSABLE_ENTITY);
+    restoreSnapshot(actor, tenantId, confirmCode, backups.getFirst());
     platformAudit(actor, "RESTORE", backupId, tenantId, Map.of("source", "BACKUP", "backupId", backupId));
     return Map.of("tenantId", tenantId, "status", "RESTORED");
   }
 
-  /** Ghi đè dữ liệu doanh nghiệp bằng nội dung bản sao (dùng chung cho UPLOAD và BACKUP). */
-  private void applySnapshot(long tenantId, byte[] content) {
+  private void requireRestoreConfirmation(Map<String, Object> tenant, String confirmCode, boolean acknowledged) {
+    if (!Objects.equals(confirmCode, tenant.get("code")) || !acknowledged)
+      throw error("MSG-58", "Cần xác nhận tenantCode và acknowledgeBackedUp", HttpStatus.BAD_REQUEST);
+  }
+
+  private void restoreSnapshot(long actor, long tenantId, String code, Map<String, Object> record) {
+    byte[] content = (byte[]) record.get("file_content");
+    if (content == null || content.length == 0)
+      throw error("MSG-56", "Nội dung bản sao lưu không còn", HttpStatus.UNPROCESSABLE_ENTITY);
+    String checksum = Objects.toString(record.get("checksum_sha256"), "");
+    if (!MessageDigest.isEqual(sha256Hex(content).getBytes(StandardCharsets.UTF_8),
+        checksum.getBytes(StandardCharsets.UTF_8)))
+      throw error("MSG-55", "Checksum tệp phục hồi không khớp", HttpStatus.UNPROCESSABLE_ENTITY);
+    Map<?, ?> snapshot;
     try {
-      Map<?, ?> snapshot = objectMapper.readValue(unwrapBackup(content), Map.class);
-      if (!(snapshot.get("tables") instanceof Map<?, ?> data) || data.isEmpty())
-        throw error("MSG-55", "Bản sao lưu không chứa dữ liệu tenant hợp lệ", HttpStatus.UNPROCESSABLE_ENTITY);
-      for (Map.Entry<?, ?> entry : data.entrySet()) {
-        if (!(entry.getKey() instanceof String) || !(entry.getValue() instanceof Collection<?> rows))
-          throw error("MSG-55", "Cấu trúc bảng trong bản sao lưu không hợp lệ", HttpStatus.UNPROCESSABLE_ENTITY);
-        for (Object row : rows)
-          if (!(row instanceof Map<?, ?>))
-            throw error("MSG-55", "Dòng dữ liệu trong bản sao lưu không hợp lệ", HttpStatus.UNPROCESSABLE_ENTITY);
-      }
-      String code =
-          Objects.toString(
-              masterQuery.scalar(MasterJpaQueryText.Q_1958, String.class, tenantId));
+      snapshot = readBackupSnapshot(content, code);
+    } catch (IOException | tools.jackson.core.JacksonException ex) {
+      throw error("MSG-54", "Tệp sao lưu sai định dạng", HttpStatus.BAD_REQUEST);
+    }
+    Map<?, ?> tables = (Map<?, ?>) snapshot.get("tables");
+    Set<String> names = new HashSet<>();
+    tables.keySet().forEach(name -> names.add(name.toString().toLowerCase(Locale.ROOT)));
+    if (!names.containsAll(Set.of("users", "departments", "roles", "tickets", "form_templates", "workflows")))
+      throw error("MSG-55", "Bản sao lưu thiếu bảng dữ liệu chính của tenant", HttpStatus.UNPROCESSABLE_ENTITY);
+    applySnapshot(actor, tenantId, code, tables, Boolean.TRUE.equals(snapshot.get("postgresSnapshot")));
+  }
+
+  private void applySnapshot(long actor, long tenantId, String code, Map<?, ?> data, boolean postgresSnapshot) {
+    String version = normalizeBackupVersion(tenantSchemaVersion(code));
+    try {
       String schema = databasePerTenant ? "public" : "tenant_" + code;
       String previous = TenantContext.current();
       try {
@@ -1940,26 +1979,36 @@ public class OrganizationService {
             status -> {
               List<String> tables = infrastructure.baseTables(schema, false);
               Set<String> existingTables = new HashSet<>(tables);
-              for (Object table : data.keySet())
+              Map<?, ?> restorableData = data.entrySet().stream()
+                  .filter(entry -> !"rag_schema_version".equals(entry.getKey()))
+                  .collect(java.util.stream.Collectors.toMap(
+                      Map.Entry::getKey, Map.Entry::getValue, (left, right) -> left, LinkedHashMap::new));
+              if (restorableData.isEmpty())
+                throw error("MSG-55", "Bản sao lưu không chứa bảng dữ liệu tenant", HttpStatus.UNPROCESSABLE_ENTITY);
+              for (Object table : restorableData.keySet())
                 if (!existingTables.contains(table))
                   throw error(
                       "MSG-55",
                       "Bản sao lưu chứa bảng không tồn tại trong tenant",
                       HttpStatus.UNPROCESSABLE_ENTITY);
+              boolean postgres = infrastructure.isPostgres();
+              if (postgres) infrastructure.lockSnapshotTables(schema, tables);
+              // Ghi bản cứu hộ ở master trước khi thay dữ liệu. Khóa DB tenant giữ nguyên
+              // dữ liệu vừa sao cho tới khi giao dịch phục hồi commit hoặc rollback.
+              saveBackup(actor, tenantId, version, "PRE_RESTORE", snapshotJson(code, schema, version, tables));
+              if (postgres) {
+                infrastructure.restorePostgresSnapshot(schema, tables, restorableData, objectMapper, postgresSnapshot);
+                return;
+              }
               infrastructure.truncateTables(schema, tables);
-              if (data != null)
-                for (Map.Entry<?, ?> entry : data.entrySet())
-                  if (entry.getValue() instanceof Collection<?> rows)
-                    for (Object raw : rows)
-                      if (raw instanceof Map<?, ?> row) {
-                        List<String> columns =
-                            row.keySet().stream().map(Object::toString).toList();
-                        infrastructure.insertRow(
-                            schema,
-                            entry.getKey().toString(),
-                            columns,
-                            columns.stream().map(row::get).toArray());
-                      }
+              for (Map.Entry<?, ?> entry : restorableData.entrySet()) {
+                for (Object raw : (Collection<?>) entry.getValue()) {
+                  Map<?, ?> row = (Map<?, ?>) raw;
+                  List<String> columns = row.keySet().stream().map(Object::toString).toList();
+                  infrastructure.insertRow(schema, entry.getKey().toString(), columns,
+                      columns.stream().map(row::get).toArray());
+                }
+              }
             });
       } finally {
         restoreTenantContext(previous);
@@ -2124,6 +2173,8 @@ public class OrganizationService {
       throw error("MSG-58", "Tham số phân trang không hợp lệ", HttpStatus.BAD_REQUEST);
     List<Map<String, Object>> rows = masterQuery.rows(MasterJpaQueryText.Q_2249, tenantId, size, page * size);
     rows.forEach(row -> {
+      if ("FULL".equals(row.get("backupType"))) row.put("backupType", "MANUAL");
+      row.put("schemaVersion", normalizeBackupVersion(row.get("schemaVersion")));
       Object createdById = row.remove("createdById");
       Object createdByName = row.remove("createdByName");
       Map<String, Object> createdBy = null;

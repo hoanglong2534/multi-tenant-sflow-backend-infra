@@ -222,10 +222,10 @@ public final class OrgQueryText {
           + " order by installed_rank desc limit 1";
   public static final String Q_TENANT_BASE_TABLES_ORDERED =
       "select table_name from information_schema.tables where table_schema=?1"
-          + " and table_type='BASE TABLE' and table_name <> 'flyway_schema_history' order by table_name";
+          + " and table_type='BASE TABLE' and table_name not in ('flyway_schema_history','rag_schema_version') order by table_name";
   public static final String Q_TENANT_BASE_TABLES =
       "select table_name from information_schema.tables where table_schema=?1"
-          + " and table_type='BASE TABLE' and table_name <> 'flyway_schema_history'";
+          + " and table_type='BASE TABLE' and table_name not in ('flyway_schema_history','rag_schema_version')";
 
   public static final String Q_CLUSTER_AVAILABLE_EXTENSIONS =
       "select name from pg_available_extensions where name in ('vector', 'unaccent')";

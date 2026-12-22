@@ -9,7 +9,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import com.doan.sflow.auth.repository.AuthJpaSupport;
+import com.doan.sflow.auth.repository.AuthContractRepository;
 import com.doan.sflow.auth.repository.AuthUserRepository;
 import com.doan.sflow.auth.repository.TenantAuditLogRepository;
 import com.doan.sflow.auth.security.JwtService;
@@ -36,17 +36,17 @@ import org.springframework.security.oauth2.jwt.Jwt;
 
 class AuthServiceValidationTest {
   private final TenantRepository tenants = mock(TenantRepository.class);
-  private final AuthJpaSupport jpa = mock(AuthJpaSupport.class);
+  private final AuthContractRepository authRepository = mock(AuthContractRepository.class);
   private final AuthUserRepository users = mock(AuthUserRepository.class);
   private final TenantAuditLogRepository audits = mock(TenantAuditLogRepository.class);
-  private final AuthService service =
-      new AuthService(
+  private final AuthContractService service =
+      new AuthContractServiceImpl(
           tenants,
           mock(SystemAdminRepository.class),
           mock(PasswordResetTokenRepository.class),
           mock(PlatformAuditLogRepository.class),
           mock(TenantPlanRepository.class),
-          jpa,
+          authRepository,
           users,
           audits,
           mock(JwtService.class),
@@ -179,14 +179,14 @@ class AuthServiceValidationTest {
     when(users.markSuccessfulLogin(eq(5L), any(OffsetDateTime.class))).thenReturn(1);
     JwtService jwt = mock(JwtService.class);
     when(jwt.generateTenantToken(5L, "ptit", 8 * 60 * 60)).thenReturn("token");
-    AuthService service =
-        new AuthService(
+    AuthContractService service =
+        new AuthContractServiceImpl(
             tenants,
             mock(SystemAdminRepository.class),
             mock(PasswordResetTokenRepository.class),
             mock(PlatformAuditLogRepository.class),
             mock(TenantPlanRepository.class),
-            mock(AuthJpaSupport.class),
+            mock(AuthContractRepository.class),
             users,
             mock(TenantAuditLogRepository.class),
             jwt,

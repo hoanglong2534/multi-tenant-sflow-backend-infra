@@ -23,7 +23,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Sql(scripts = "/workflow-test-schema.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
 class WorkflowServiceJpaIntegrationTest {
 
-  @Autowired private WorkflowService service;
+  @Autowired private WorkflowContractService service;
   @Autowired private JdbcTemplate jdbc;
 
   @BeforeEach

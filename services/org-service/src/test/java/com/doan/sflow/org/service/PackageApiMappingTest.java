@@ -14,10 +14,10 @@ class PackageApiMappingTest {
   @Test
   void detailAndListAliasesProduceTheSameContract() {
     Map<String, Object> detail =
-        OrganizationService.mapPackageApiItem(
+        OrganizationServiceImpl.mapPackageApiItem(
             Map.of("id", 901L, "features_json", FEATURES, "is_active", true));
     Map<String, Object> list =
-        OrganizationService.mapPackageApiItem(
+        OrganizationServiceImpl.mapPackageApiItem(
             Map.of("id", 901L, "featuresJson", FEATURES, "is_active", true));
 
     assertThat(detail)

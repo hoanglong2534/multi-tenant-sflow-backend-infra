@@ -1,5 +1,6 @@
 package com.doan.sflow.auth.security;
 
+import lombok.RequiredArgsConstructor;
 import com.doan.sflow.response.ApiError;
 import com.doan.sflow.response.ApiResponse;
 import jakarta.servlet.FilterChain;
@@ -18,16 +19,12 @@ import tools.jackson.databind.ObjectMapper;
 
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
+@RequiredArgsConstructor
 public class RateLimitFilter extends OncePerRequestFilter {
   private static final long WINDOW_LIMIT = 30;
   private static final Duration WINDOW = Duration.ofMinutes(1);
   private final StringRedisTemplate redis;
   private final ObjectMapper mapper;
-
-  public RateLimitFilter(StringRedisTemplate redis, ObjectMapper mapper) {
-    this.redis = redis;
-    this.mapper = mapper;
-  }
 
   @Override
   protected boolean shouldNotFilter(HttpServletRequest request) {

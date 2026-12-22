@@ -1,17 +1,15 @@
 package com.doan.sflow.workflow.api;
 
+import lombok.RequiredArgsConstructor;
 import com.doan.sflow.response.ApiResponse;
-import com.doan.sflow.workflow.service.WorkflowService;
+import com.doan.sflow.workflow.service.WorkflowContractService;
 import java.util.*;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
+@RequiredArgsConstructor
 public class WorkflowOperationsController {
-  private final WorkflowService service;
-
-  public WorkflowOperationsController(WorkflowService service) {
-    this.service = service;
-  }
+  private final WorkflowContractService service;
 
   @PostMapping("/api/workflows/{id}/activate")
   public ApiResponse<Map<String, Object>> activate(@PathVariable long id) {

@@ -1,6 +1,7 @@
 package com.doan.sflow.auth.service;
 
-import com.doan.sflow.auth.repository.AuthJpaSupport;
+import lombok.RequiredArgsConstructor;
+import com.doan.sflow.auth.repository.AuthContractRepository;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import java.time.Duration;
@@ -8,20 +9,17 @@ import java.util.Set;
 import org.springframework.stereotype.Service;
 
 @Service
+@RequiredArgsConstructor
 public class PermissionCacheService {
-  private final AuthJpaSupport jpa;
+  private final AuthContractRepository authRepository;
   private final Cache<String, Set<String>> cache =
       Caffeine.newBuilder().expireAfterWrite(Duration.ofSeconds(60)).maximumSize(20_000).build();
-
-  public PermissionCacheService(AuthJpaSupport jpa) {
-    this.jpa = jpa;
-  }
 
   public Set<String> getPermissions(Long userId, String tenantCode) {
     return cache.get(
         tenantCode + ":" + userId,
         key ->
-            Set.copyOf(jpa.findPermissionCodes(userId)));
+            Set.copyOf(authRepository.findPermissionCodes(userId)));
   }
 
   public void evict(Long userId, String tenantCode) {

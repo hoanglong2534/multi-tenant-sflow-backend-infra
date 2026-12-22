@@ -1,17 +1,15 @@
 package com.doan.sflow.auth.security;
 
+import lombok.RequiredArgsConstructor;
 import java.time.Instant;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.*;
 import org.springframework.stereotype.Service;
 
 @Service
+@RequiredArgsConstructor
 public class JwtService {
   private final JwtEncoder encoder;
-
-  public JwtService(JwtEncoder encoder) {
-    this.encoder = encoder;
-  }
 
   public String generateTenantToken(Long userId, String tenantCode, long expireSeconds) {
     return encode(userId, tenantCode, expireSeconds);

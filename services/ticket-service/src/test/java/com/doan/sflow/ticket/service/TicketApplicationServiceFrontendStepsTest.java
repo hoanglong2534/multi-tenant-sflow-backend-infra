@@ -1,30 +1,23 @@
 package com.doan.sflow.ticket.service;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-
+import com.doan.sflow.ticket.repository.*;
+import com.doan.sflow.ticket.repository.CodeSequenceRepository;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
-import com.doan.sflow.master.repository.TenantPlanRepository;
-import com.doan.sflow.ticket.repository.CodeSequenceInitializer;
-import com.doan.sflow.ticket.repository.CodeSequenceRepository;
-import com.doan.sflow.ticket.repository.TicketJpaSupport;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import tools.jackson.databind.ObjectMapper;
 
 class TicketApplicationServiceFrontendStepsTest {
   @Test
   void frontendStepsHandlesNullAssignmentMetadata() {
-    TicketJpaSupport jpa = mock(TicketJpaSupport.class);
+
     CodeSequenceRepository codeSequences = mock(CodeSequenceRepository.class);
-    CodeSequenceInitializer codeSequenceInitializer = mock(CodeSequenceInitializer.class);
-    TenantPlanRepository tenantPlans = mock(TenantPlanRepository.class);
     ObjectProvider<RagStorageClient> ragStorageClient = mock(ObjectProvider.class);
     when(ragStorageClient.getIfAvailable()).thenReturn(null);
 
@@ -36,14 +29,22 @@ class TicketApplicationServiceFrontendStepsTest {
     row.put("step_type", "APPROVAL");
     row.put("assigned_by_rule", null);
     row.put("created_from", null);
-    when(jpa.rows(anyString(), any(Object[].class))).thenReturn(List.of(row));
+    var repository = mock(com.doan.sflow.ticket.repository.TicketContractRepository.class);
+    when(repository.findTicketSteps(1L)).thenReturn(List.of(row));
 
-    TicketApplicationService service =
-        new TicketApplicationService(
-            jpa,
+    TicketContractService service =
+        new TicketContractServiceImpl(
+            mock(TicketQueueAccess.class),
+            mock(NotificationContractService.class),
+            repository,
+            mock(TicketQueueContractRepository.class),
+            mock(WorkflowStepRepository.class),
+            mock(UserRepository.class),
+            mock(TenantAuditLogRepository.class),
+            mock(TicketApprovalLogRepository.class),
+            mock(TicketSubmissionHistoryRepository.class),
             codeSequences,
-            codeSequenceInitializer,
-            tenantPlans,
+            mock(TicketCatalogContractService.class),
             new ObjectMapper(),
             ragStorageClient);
 

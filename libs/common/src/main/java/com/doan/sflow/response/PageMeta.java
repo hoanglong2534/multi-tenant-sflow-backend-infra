@@ -23,4 +23,13 @@ public class PageMeta {
   /** Bộ lọc bổ sung cho trang hàng đợi việc chung (BE-118); chỉ có khi máy chủ trả. */
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private Object filters;
+
+  public static PageMetaBuilder forPage(int page, int size, long totalElements) {
+    int totalPages = size <= 0 ? 0 : (int) Math.ceil((double) totalElements / size);
+    return PageMeta.builder()
+        .page(page)
+        .size(size)
+        .totalElements(totalElements)
+        .totalPages(totalPages);
+  }
 }

@@ -1,5 +1,6 @@
 package com.doan.sflow.auth.api.dto.response;
 
+import lombok.RequiredArgsConstructor;
 import lombok.Getter;
 
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
@@ -14,6 +15,7 @@ import com.fasterxml.jackson.annotation.JsonPropertyOrder;
   "positionId"
 })
 @Getter
+@RequiredArgsConstructor
 public class MeUser {
 
   private final long id;
@@ -23,22 +25,5 @@ public class MeUser {
   private final String language;
   private final long departmentId;
   private final Long positionId;
-
-  public MeUser(
-      long id,
-      String username,
-      String fullName,
-      String avatarUrl,
-      String language,
-      long departmentId,
-      Long positionId) {
-    this.id = id;
-    this.username = username;
-    this.fullName = fullName;
-    this.avatarUrl = avatarUrl;
-    this.language = language;
-    this.departmentId = departmentId;
-    this.positionId = positionId;
-  }
 
 }

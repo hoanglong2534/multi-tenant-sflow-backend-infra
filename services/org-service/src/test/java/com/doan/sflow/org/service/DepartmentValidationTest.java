@@ -13,7 +13,7 @@ class DepartmentValidationTest {
 
   @Test
   void qaPayloadReportsEveryInvalidField() {
-    assertThatThrownBy(() -> OrganizationService.validateDepartmentInput(null, null, null, null, false))
+    assertThatThrownBy(() -> OrganizationServiceImpl.validateDepartmentInput(null, null, null, null, false))
         .isInstanceOfSatisfying(
             BusinessException.class,
             ex -> {
@@ -28,24 +28,24 @@ class DepartmentValidationTest {
   @Test
   void nameMustHaveBetweenThreeAndTwoHundredCharacters() {
     List<String> shortNameKeys =
-        keysOf(() -> OrganizationService.validateDepartmentInput("ab", "CODE", 101L, 100L, false));
+        keysOf(() -> OrganizationServiceImpl.validateDepartmentInput("ab", "CODE", 101L, 100L, false));
     assertThat(shortNameKeys).containsExactly("deptName");
 
     String tooLong = "a".repeat(201);
     List<String> longNameKeys =
-        keysOf(() -> OrganizationService.validateDepartmentInput(tooLong, "CODE", 101L, 100L, false));
+        keysOf(() -> OrganizationServiceImpl.validateDepartmentInput(tooLong, "CODE", 101L, 100L, false));
     assertThat(longNameKeys).containsExactly("deptName");
   }
 
   @Test
   void onlyRootMayHaveNoParent() {
-    assertThatThrownBy(() -> OrganizationService.validateDepartmentInput("Phòng A", "PA", 101L, null, false))
+    assertThatThrownBy(() -> OrganizationServiceImpl.validateDepartmentInput("Phòng A", "PA", 101L, null, false))
         .isInstanceOfSatisfying(
             BusinessException.class,
             ex -> assertThat(ex.getFields()).extracting("key").containsExactly("parentId"));
 
-    OrganizationService.DepartmentInput root =
-        OrganizationService.validateDepartmentInput("Công ty", "ROOT", 100L, null, true);
+    OrganizationServiceImpl.DepartmentInput root =
+        OrganizationServiceImpl.validateDepartmentInput("Công ty", "ROOT", 100L, null, true);
     assertThat(root.name()).isEqualTo("Công ty");
     assertThat(root.code()).isEqualTo("ROOT");
     assertThat(root.levelId()).isEqualTo(100L);
@@ -53,8 +53,8 @@ class DepartmentValidationTest {
 
   @Test
   void numericStringLevelIdIsAccepted() {
-    OrganizationService.DepartmentInput input =
-        OrganizationService.validateDepartmentInput("  Phòng A  ", " PA ", "101", 100L, false);
+    OrganizationServiceImpl.DepartmentInput input =
+        OrganizationServiceImpl.validateDepartmentInput("  Phòng A  ", " PA ", "101", 100L, false);
     assertThat(input.name()).isEqualTo("Phòng A");
     assertThat(input.code()).isEqualTo("PA");
     assertThat(input.levelId()).isEqualTo(101L);

@@ -21,7 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Sql(scripts = "/form-test-schema.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_METHOD)
 class FormServiceJpaIntegrationTest {
 
-  @Autowired private FormService service;
+  @Autowired private FormContractService service;
   @Autowired private JdbcTemplate jdbc;
 
   @BeforeEach

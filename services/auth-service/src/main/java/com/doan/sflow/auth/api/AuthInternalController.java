@@ -1,5 +1,6 @@
 package com.doan.sflow.auth.api;
 
+import lombok.RequiredArgsConstructor;
 import com.doan.sflow.auth.service.PermissionCacheService;
 import com.doan.sflow.response.ApiResponse;
 import java.util.Map;
@@ -13,12 +14,9 @@ import org.springframework.web.bind.annotation.RestController;
  * sau khi đổi chức danh, vai trò hoặc khoá tài khoản.
  */
 @RestController
+@RequiredArgsConstructor
 public class AuthInternalController {
   private final PermissionCacheService permissions;
-
-  public AuthInternalController(PermissionCacheService permissions) {
-    this.permissions = permissions;
-  }
 
   @PostMapping("/internal/permissions/evict")
   public ApiResponse<Map<String, Object>> evict(@RequestBody(required = false) Map<String, Object> body) {

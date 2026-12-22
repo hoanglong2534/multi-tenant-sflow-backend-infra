@@ -19,7 +19,7 @@ import com.doan.sflow.auth.api.dto.response.MeUser;
 import com.doan.sflow.auth.api.dto.response.Profile;
 import com.doan.sflow.auth.api.dto.response.ResetTokenStatus;
 import com.doan.sflow.auth.api.dto.response.TenantBranding;
-import com.doan.sflow.auth.service.AuthService;
+import com.doan.sflow.auth.service.AuthContractService;
 import com.doan.sflow.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -31,6 +31,7 @@ import jakarta.validation.Valid;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -45,12 +46,9 @@ import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @Tag(name = "Authentication", description = "Tenant sign-in and current identity")
+@RequiredArgsConstructor
 public class AuthContractController {
-  private final AuthService authService;
-
-  public AuthContractController(AuthService authService) {
-    this.authService = authService;
-  }
+  private final AuthContractService authService;
 
   @GetMapping("/api/t/{tenantCode}/auth/login-info")
   @Operation(

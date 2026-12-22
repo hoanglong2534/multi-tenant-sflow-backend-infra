@@ -5,7 +5,7 @@ import static org.mockito.Mockito.mock;
 
 import com.doan.sflow.form.repository.FormCategoryRepository;
 import com.doan.sflow.form.repository.FormFieldRepository;
-import com.doan.sflow.form.repository.FormJpaSupport;
+import com.doan.sflow.form.repository.FormContractRepository;
 import com.doan.sflow.form.repository.FormTemplateRepository;
 import com.doan.sflow.form.repository.FormVersionRepository;
 import com.doan.sflow.form.repository.TenantAuditLogRepository;
@@ -19,8 +19,8 @@ import tools.jackson.databind.ObjectMapper;
 class FormServiceValidationTest {
   @Test
   void createRejectsMissingRequestBeforePersistence() {
-    FormService service =
-        new FormService(
+    FormContractService service =
+        new FormContractServiceImpl(
             mock(FormCategoryRepository.class),
             mock(FormTemplateRepository.class),
             mock(FormFieldRepository.class),
@@ -30,7 +30,7 @@ class FormServiceValidationTest {
             mock(UserLookupRepository.class),
             mock(TicketLookupRepository.class),
             mock(TenantAuditLogRepository.class),
-            mock(FormJpaSupport.class),
+            mock(FormContractRepository.class),
             new ObjectMapper());
 
     assertThrows(RuntimeException.class, () -> service.create(null, 7L));

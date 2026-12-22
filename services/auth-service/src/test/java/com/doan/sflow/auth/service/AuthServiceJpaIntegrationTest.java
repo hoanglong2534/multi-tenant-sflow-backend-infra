@@ -28,9 +28,9 @@ class AuthServiceJpaIntegrationTest {
 
   private static final String PASSWORD_HASH = new BCryptPasswordEncoder().encode("Sflow@2026");
 
-  @Autowired private AuthService service;
+  @Autowired private AuthContractService service;
   @Autowired private PermissionCacheService permissions;
-  @Autowired private com.doan.sflow.auth.repository.AuthJpaSupport jpa;
+  @Autowired private com.doan.sflow.auth.repository.AuthContractRepository authRepository;
   @Autowired private JdbcTemplate jdbc;
 
   @BeforeEach
@@ -125,12 +125,12 @@ class AuthServiceJpaIntegrationTest {
   @Test
   void timNguoiDungHoatDongTheoThuTraDungDuLieu() {
     com.doan.sflow.auth.repository.AuthEmailUser user =
-        jpa.findActiveUserByEmail("admin@ptit.test");
+        authRepository.findActiveUserByEmail("admin@ptit.test");
 
     assertThat(user).isNotNull();
     assertThat(user.id()).isEqualTo(7L);
     assertThat(user.fullName()).isEqualTo("Quản trị viên");
     assertThat(user.email()).isEqualTo("admin@ptit.test");
-    assertThat(jpa.findActiveUserByEmail("khong-co@ptit.test")).isNull();
+    assertThat(authRepository.findActiveUserByEmail("khong-co@ptit.test")).isNull();
   }
 }

@@ -11,8 +11,7 @@ import com.doan.sflow.domain.master.MailOutbox;
 import com.doan.sflow.domain.master.TenantProvisioningStep;
 import com.doan.sflow.messaging.MailJob;
 import com.doan.sflow.process.mail.repository.MailJobStateRepository;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.LockModeType;
+import com.doan.sflow.process.mail.repository.MailProvisioningStepRepository;
 import java.time.OffsetDateTime;
 import java.util.Optional;
 import java.util.UUID;
@@ -25,13 +24,13 @@ import org.mockito.junit.jupiter.MockitoExtension;
 @ExtendWith(MockitoExtension.class)
 class MailJobStateServiceTest {
   @Mock private MailJobStateRepository mailJobs;
-  @Mock private EntityManager entityManager;
+  @Mock private MailProvisioningStepRepository provisioningSteps;
 
   private MailJobStateService state;
 
   @BeforeEach
   void setUp() {
-    state = new MailJobStateService(mailJobs, entityManager, 8, 20, 120);
+    state = new MailJobStateService(mailJobs, provisioningSteps, 8, 20, 120);
   }
 
   @Test
@@ -85,11 +84,8 @@ class MailJobStateServiceTest {
             .build();
     when(mailJobs.findByJobId(jobId)).thenReturn(Optional.empty());
     when(mailJobs.saveAndFlush(any(MailOutbox.class))).thenReturn(row);
-    when(entityManager.find(
-            TenantProvisioningStep.class,
-            new TenantProvisioningStep.Key(17L, (short) 6),
-            LockModeType.PESSIMISTIC_WRITE))
-        .thenReturn(null);
+    when(provisioningSteps.findById(new TenantProvisioningStep.Key(17L, (short) 6)))
+        .thenReturn(Optional.empty());
 
     MailOutbox claimed = state.claimForDelivery(job);
 

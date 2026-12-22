@@ -14,20 +14,20 @@ class UserStatusFilterTest {
   void inactiveIsAnAcceptedUserStatus() {
     assertEquals(
         List.of("ACTIVE", "INACTIVE"),
-        OrganizationService.normalizeUserStatuses(List.of("ACTIVE", "INACTIVE")));
+        OrganizationServiceImpl.normalizeUserStatuses(List.of("ACTIVE", "INACTIVE")));
   }
 
   @Test
   void allStatusesShownByTheUiAreAccepted() {
     assertEquals(
         List.of("ACTIVE", "INACTIVE", "LOCKED"),
-        OrganizationService.normalizeUserStatuses(List.of("ACTIVE", "INACTIVE", "LOCKED")));
+        OrganizationServiceImpl.normalizeUserStatuses(List.of("ACTIVE", "INACTIVE", "LOCKED")));
   }
 
   @Test
   void emptyFilterDefaultsToActive() {
-    assertEquals(List.of("ACTIVE"), OrganizationService.normalizeUserStatuses(null));
-    assertEquals(List.of("ACTIVE"), OrganizationService.normalizeUserStatuses(List.of("  ")));
+    assertEquals(List.of("ACTIVE"), OrganizationServiceImpl.normalizeUserStatuses(null));
+    assertEquals(List.of("ACTIVE"), OrganizationServiceImpl.normalizeUserStatuses(List.of("  ")));
   }
 
   @Test
@@ -35,7 +35,7 @@ class UserStatusFilterTest {
     BusinessException ex =
         assertThrows(
             BusinessException.class,
-            () -> OrganizationService.normalizeUserStatuses(List.of("ACTIVE", "RESIGNED")));
+            () -> OrganizationServiceImpl.normalizeUserStatuses(List.of("ACTIVE", "RESIGNED")));
     assertEquals("MSG-58", ex.getCode());
     assertTrue(ex.getMessage().contains("status không hợp lệ"));
   }

@@ -1,6 +1,6 @@
 package com.doan.sflow.form.api;
 
-import com.doan.sflow.form.service.FormService;
+import com.doan.sflow.form.service.FormContractService;
 import com.doan.sflow.response.ApiResponse;
 import com.doan.sflow.response.PageResult;
 import io.swagger.v3.oas.annotations.Operation;
@@ -8,6 +8,7 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -17,12 +18,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/forms")
 @SecurityRequirement(name = "bearerAuth")
 @Tag(name = "Forms", description = "Lĩnh vực, mẫu đơn và cấu trúc trường động")
+@RequiredArgsConstructor
 public class FormContractController {
-  private final FormService service;
-
-  public FormContractController(FormService service) {
-    this.service = service;
-  }
+  private final FormContractService service;
 
   @GetMapping
   @Operation(

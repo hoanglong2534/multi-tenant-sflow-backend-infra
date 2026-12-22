@@ -11,6 +11,14 @@ import org.springframework.data.repository.query.Param;
 /** Sinh số thứ tự hoá đơn theo mã mẫu đơn/tháng bằng JPQL so sánh optimistic, không dùng SQL thuần. */
 public interface CodeSequenceRepository extends JpaRepository<CodeSequence, Long> {
 
+  @Modifying
+  @org.springframework.transaction.annotation.Transactional
+  @Query("""
+      insert into CodeSequence (seqKey, lastNumber, createdAt, updatedAt)
+      values (?1, 0, offset datetime, offset datetime) on conflict (seqKey) do nothing
+      """)
+  void ensure(String seqKey);
+
   boolean existsBySeqKey(String seqKey);
 
   Optional<CodeSequence> findBySeqKey(String seqKey);

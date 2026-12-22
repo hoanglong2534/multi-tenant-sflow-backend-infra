@@ -4,11 +4,12 @@ import com.doan.sflow.auth.api.dto.request.PlatformEmailRequest;
 import com.doan.sflow.auth.api.dto.request.PlatformLoginRequest;
 import com.doan.sflow.auth.api.dto.response.PlatformLoginResult;
 import com.doan.sflow.auth.api.dto.response.PlatformUser;
-import com.doan.sflow.auth.service.AuthService;
+import com.doan.sflow.auth.service.AuthContractService;
 import com.doan.sflow.response.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -19,12 +20,9 @@ import org.springframework.web.bind.annotation.RestController;
 @Tag(
     name = "Platform Authentication",
     description = "Đăng nhập và khôi phục tài khoản quản trị nền tảng")
+@RequiredArgsConstructor
 public class PlatformAuthContractController {
-  private final AuthService authService;
-
-  public PlatformAuthContractController(AuthService authService) {
-    this.authService = authService;
-  }
+  private final AuthContractService authService;
 
   @PostMapping("/login")
   @Operation(

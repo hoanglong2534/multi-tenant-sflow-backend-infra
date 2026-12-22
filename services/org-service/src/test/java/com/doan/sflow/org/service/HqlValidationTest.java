@@ -78,7 +78,7 @@ class HqlValidationTest {
   void countQueriesKhongDocBangInteger() throws Exception {
     String source =
         java.nio.file.Files.readString(
-            java.nio.file.Path.of("src/main/java/com/doan/sflow/org/service/OrganizationService.java"));
+            java.nio.file.Path.of("src/main/java/com/doan/sflow/org/service/OrganizationServiceImpl.java"));
     List<String> bad = new ArrayList<>();
     for (Field field : MasterJpaQueryText.class.getDeclaredFields()) {
       if (field.getType() != String.class || !field.getName().startsWith("Q_")) continue;

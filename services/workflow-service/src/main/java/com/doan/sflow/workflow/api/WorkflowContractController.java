@@ -2,12 +2,13 @@ package com.doan.sflow.workflow.api;
 
 import com.doan.sflow.response.ApiResponse;
 import com.doan.sflow.response.PageResult;
-import com.doan.sflow.workflow.service.WorkflowService;
+import com.doan.sflow.workflow.service.WorkflowContractService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -17,12 +18,9 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/workflows")
 @SecurityRequirement(name = "bearerAuth")
 @Tag(name = "Workflows", description = "Định nghĩa quy trình, các bước và luật phân công")
+@RequiredArgsConstructor
 public class WorkflowContractController {
-  private final WorkflowService service;
-
-  public WorkflowContractController(WorkflowService service) {
-    this.service = service;
-  }
+  private final WorkflowContractService service;
 
   @GetMapping
   @Operation(

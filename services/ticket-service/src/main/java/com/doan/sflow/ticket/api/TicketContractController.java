@@ -2,30 +2,28 @@ package com.doan.sflow.ticket.api;
 
 import com.doan.sflow.response.ApiResponse;
 import com.doan.sflow.response.PageResult;
-import com.doan.sflow.ticket.service.TicketApplicationService;
+import com.doan.sflow.ticket.service.TicketSearchContractService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
 import java.util.Map;
+import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.util.MultiValueMap;
 
 @RestController
 @RequestMapping("/api/tickets")
 @SecurityRequirement(name = "bearerAuth")
 @Tag(name = "Tickets", description = "Soạn, gửi, tra cứu và xử lý đơn từ")
+@RequiredArgsConstructor
 public class TicketContractController {
-  private final TicketApplicationService service;
-
-  public TicketContractController(TicketApplicationService service) {
-    this.service = service;
-  }
+  private final TicketSearchContractService service;
 
   @GetMapping
   @Operation(

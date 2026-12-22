@@ -4,7 +4,7 @@ import com.doan.sflow.domain.master.MailOutbox;
 import com.doan.sflow.domain.master.TenantProvisioningStep;
 import com.doan.sflow.messaging.MailJob;
 import com.doan.sflow.process.mail.repository.MailJobStateRepository;
-import jakarta.persistence.EntityManager;
+import com.doan.sflow.process.mail.repository.MailProvisioningStepRepository;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -17,19 +17,19 @@ public class MailJobStateService {
   private static final short PROVISIONING_MAIL_STEP = 6;
 
   private final MailJobStateRepository mailJobs;
-  private final EntityManager entityManager;
+  private final MailProvisioningStepRepository provisioningSteps;
   private final int maxAttempts;
   private final int batchSize;
   private final int leaseSeconds;
 
   public MailJobStateService(
       MailJobStateRepository mailJobs,
-      EntityManager entityManager,
+      MailProvisioningStepRepository provisioningSteps,
       @Value("${sflow.mail.retry.max-attempts:8}") int maxAttempts,
       @Value("${sflow.mail.retry.batch-size:20}") int batchSize,
       @Value("${sflow.mail.retry.lease-seconds:120}") int leaseSeconds) {
     this.mailJobs = mailJobs;
-    this.entityManager = entityManager;
+    this.provisioningSteps = provisioningSteps;
     this.maxAttempts = maxAttempts;
     this.batchSize = batchSize;
     this.leaseSeconds = leaseSeconds;
@@ -130,11 +130,7 @@ public class MailJobStateService {
     if (tenantId == null) return;
     TenantProvisioningStep.Key key =
         new TenantProvisioningStep.Key(tenantId, PROVISIONING_MAIL_STEP);
-    TenantProvisioningStep step =
-        entityManager.find(
-            TenantProvisioningStep.class,
-            key,
-            jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+    TenantProvisioningStep step = provisioningSteps.findById(key).orElse(null);
     if (step != null) {
       step.setState(state);
       step.setUpdatedAt(now);

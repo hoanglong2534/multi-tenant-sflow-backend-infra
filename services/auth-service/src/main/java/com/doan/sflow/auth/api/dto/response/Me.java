@@ -1,5 +1,6 @@
 package com.doan.sflow.auth.api.dto.response;
 
+import lombok.RequiredArgsConstructor;
 import lombok.Getter;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
@@ -21,6 +22,7 @@ import java.util.Map;
   "privacyNoticeRequired"
 })
 @Getter
+@RequiredArgsConstructor
 public class Me {
 
   private final MeUser user;
@@ -32,27 +34,6 @@ public class Me {
   private final Map<String, Boolean> modules;
   private final boolean mustChangePassword;
   private final boolean privacyNoticeRequired;
-
-  public Me(
-      MeUser user,
-      TenantBranding tenant,
-      List<String> permissions,
-      boolean isTenantAdmin,
-      List<Long> managedDepartmentIds,
-      List<ActingFor> actingFor,
-      Map<String, Boolean> modules,
-      boolean mustChangePassword,
-      boolean privacyNoticeRequired) {
-    this.user = user;
-    this.tenant = tenant;
-    this.permissions = permissions;
-    this.isTenantAdmin = isTenantAdmin;
-    this.managedDepartmentIds = managedDepartmentIds;
-    this.actingFor = actingFor;
-    this.modules = modules;
-    this.mustChangePassword = mustChangePassword;
-    this.privacyNoticeRequired = privacyNoticeRequired;
-  }
 
   @JsonProperty("isTenantAdmin")
   public boolean isTenantAdmin() {

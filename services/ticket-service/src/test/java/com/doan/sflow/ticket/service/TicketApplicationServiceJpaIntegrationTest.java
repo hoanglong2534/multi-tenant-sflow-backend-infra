@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.doan.sflow.exception.BusinessException;
 import com.doan.sflow.response.PageResult;
-import com.doan.sflow.ticket.repository.TicketQueryText;
+import com.doan.sflow.ticket.repository.TicketReportContractRepository;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
@@ -19,7 +19,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.jdbc.Sql;
-import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.ObjectMapper;
 import org.springframework.transaction.annotation.Transactional;
 
 /** Kiểm tra các truy vấn HQL thay thế SQL tenant của ticket-service. */
@@ -29,8 +29,13 @@ import org.springframework.transaction.annotation.Transactional;
 @Sql(statements = "delete from code_sequences", executionPhase = Sql.ExecutionPhase.AFTER_TEST_METHOD)
 class TicketApplicationServiceJpaIntegrationTest {
 
-  @Autowired private TicketApplicationService tickets;
-  @Autowired private DelegationService delegations;
+  @Autowired private TicketAttachmentContractService attachments;
+  @Autowired private TicketQueueContractService queueService;
+  @Autowired private TicketCatalogContractService catalog;
+  @Autowired private TicketContractService tickets;
+  @Autowired private TicketSearchContractService search;
+  @Autowired private NotificationContractService notifications;
+  @Autowired private DelegationContractService delegations;
   @Autowired private JdbcTemplate jdbc;
 
   @BeforeEach
@@ -81,47 +86,26 @@ class TicketApplicationServiceJpaIntegrationTest {
             + "'SPECIFIC_USER','ROUND_ROBIN')");
   }
 
-  @Autowired private com.doan.sflow.ticket.repository.TicketJpaSupport ticketJpa;
+  @Autowired private TicketReportContractRepository reportsRepository;
 
   /** HQL cảnh báo cấu hình dashboard phải join đúng root (TicketStep left join WorkflowStep). */
   @Test
   void dashboardConfigWarningsChayDuocHql() {
-    String hql = com.doan.sflow.ticket.repository.TicketQueryText.Q_55
-        + com.doan.sflow.ticket.repository.TicketQueryText.Q_82
-        + com.doan.sflow.ticket.repository.TicketQueryText.Q_83
-        + com.doan.sflow.ticket.repository.TicketQueryText.Q_84
-        + com.doan.sflow.ticket.repository.TicketQueryText.Q_85;
-    assertThat(ticketJpa.rowsLimited(hql, 100, 7L)).isNotNull();
-
-    String missingRule =
-        com.doan.sflow.ticket.repository.TicketQueryText.Q_86
-            + com.doan.sflow.ticket.repository.TicketQueryText.Q_87
-            + " and s.assignmentType in ('ROLE','DEPARTMENT_HEAD','DIRECT_MANAGER','SUBMITTER_DEPT_HEAD')"
-            + com.doan.sflow.ticket.repository.TicketQueryText.Q_88;
-    assertThat(ticketJpa.rows(missingRule)).isNotNull();
+    assertThat(reportsRepository.findConfigurationWarnings(7L)).isNotNull();
+    assertThat(reportsRepository.findUnassignedSteps()).isNotNull();
   }
 
   /** Báo cáo phải chạy được HQL join phòng ban theo đường dẫn entity (u.department.id). */
   @Test
   void reportRowsChayDuocHql() {
-    String hql = com.doan.sflow.ticket.repository.TicketQueryText.Q_96
-        + "t.submittedAt as submittedAt,t.completedAt as completedAt,"
-        + "d.id as departmentId,d.name as departmentName,u.fullName as submitterName,"
-        + "f.id as formId,f.formCode as formCode,"
-        + "f.name as formName,c.id as categoryId,c.name as categoryName)"
-        + com.doan.sflow.ticket.repository.TicketQueryText.Q_97
-        + com.doan.sflow.ticket.repository.TicketQueryText.Q_98
-        + com.doan.sflow.ticket.repository.TicketQueryText.Q_99
-        + com.doan.sflow.ticket.repository.TicketQueryText.Q_100
-        + " where 1=1"
-        + com.doan.sflow.ticket.repository.TicketQueryText.Q_101;
-    assertThat(ticketJpa.rows(hql)).isNotNull();
+    assertThat(reportsRepository.findReportRows(true, java.util.Set.of(), true, List.of(),
+        null, null, true, List.of(), true, List.of())).isNotNull();
   }
 
   /** Form không tồn tại phải trả MSG-32/404, không phải 200 object rỗng làm RAG lỗi parse. */
   @Test
   void formCatalogKhongTimThayTra404() {
-    assertThatThrownBy(() -> tickets.formCatalogDetail(99999L, 7L))
+    assertThatThrownBy(() -> catalog.formCatalogDetail(99999L, 7L))
         .isInstanceOf(com.doan.sflow.exception.BusinessException.class)
         .satisfies(error -> {
           com.doan.sflow.exception.BusinessException business =
@@ -140,6 +124,40 @@ class TicketApplicationServiceJpaIntegrationTest {
     tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn thử")));
     assertThat(tickets.action(id, 8, "REVISION_REQUESTED", "Xin bổ sung"))
         .containsEntry("status", "REVISION_REQUESTED");
+  }
+
+  @Test
+  void ticketSearchKeepsOwnerScopeAndPaginationMetadata() {
+    for (long submitter : List.of(7L, 8L, 7L, 7L)) {
+      tickets.create(submitter, Map.of("formId", 10, "values", Map.of("title", "Phân trang")));
+    }
+    var first = search.mine(7, 0, 2, "DRAFT", null, "id,asc", Map.of());
+    var second = search.mine(7, 1, 2, "DRAFT", null, "id,asc", Map.of());
+
+    assertThat(first.getData()).hasSize(2);
+    assertThat(second.getData()).hasSize(1);
+    assertThat(second.getMeta().getPage()).isEqualTo(1);
+    assertThat(second.getMeta().getSize()).isEqualTo(2);
+    assertThat(second.getMeta().getTotalElements()).isEqualTo(3);
+    assertThat(second.getMeta().getTotalPages()).isEqualTo(2);
+    assertThat(second.getMeta().getSort()).isEqualTo("id,asc");
+    assertThat(ids(first)).doesNotContainAnyElementsOf(ids(second));
+    assertThat(search.mine(8, 0, 2, "DRAFT", null, "id,asc", Map.of()).getMeta().getTotalElements())
+        .isEqualTo(1);
+  }
+
+  @Test
+  void readingOtherUsersNotificationDoesNotMarkItRead() {
+    long id = ((Number) tickets.create(7, Map.of("formId", 10)).get("id")).longValue();
+    notifications.notifyUser(8, "TICKET_ASSIGNED", "Đã giao việc", id);
+    var page = notifications.notifications(8, 0, 10, List.of("TICKET_ASSIGNED"), false);
+    long notificationId = ((Number) page.getData().getFirst().get("id")).longValue();
+
+    assertThatThrownBy(() -> notifications.markNotificationRead(notificationId, 7))
+        .isInstanceOf(com.doan.sflow.exception.BusinessException.class);
+    assertThat(notifications.unreadCount(8)).isEqualTo(1);
+    notifications.markNotificationRead(notificationId, 8);
+    assertThat(notifications.unreadCount(8)).isZero();
   }
 
   @Test
@@ -162,30 +180,30 @@ class TicketApplicationServiceJpaIntegrationTest {
 
     assertThat(tickets.get(id, 7)).containsEntry("status", "PENDING");
     PageResult<Map<String, Object>> page =
-        tickets.list(0, 10, null, null, "submittedAt,desc", Map.of(), 7);
+        search.list(0, 10, null, null, "submittedAt,desc", Map.of(), 7);
     List<Map<String, Object>> data = page.getData();
     assertThat(data).extracting(row -> ((Number) row.get("id")).longValue()).contains(id);
 
     List<Map<String, Object>> assigned =
-        tickets.notifications(8, 0, 10, List.of("TICKET_ASSIGNED"), false).getData();
+        notifications.notifications(8, 0, 10, List.of("TICKET_ASSIGNED"), false).getData();
     assertThat(assigned).isNotEmpty();
 
     assertThat(tickets.action(id, 8, "APPROVE", "Đồng ý")).containsEntry("status", "APPROVED");
-    List<Map<String, Object>> timeline = tickets.timeline(id, 8);
+    List<Map<String, Object>> timeline = search.timeline(id, 8);
     assertThat(timeline).extracting(row -> row.get("action")).contains("SUBMIT", "APPROVE");
   }
 
   @Test
   void cacTruyVanDanhSachVaNhanTraViecChayDuocHql() {
-    assertThat(tickets.mine(7, 0, 10, null, null, "submittedAt,desc", Map.of()).getData()).isNotNull();
-    assertThat(tickets.related(8, 0, 10, null, null, "createdAt,desc", Map.of()).getData()).isNotNull();
-    assertThat(tickets.assigned(8, 0, 10, null, null, "submittedAt,desc", Map.of()).getData())
+    assertThat(search.mine(7, 0, 10, null, null, "submittedAt,desc", Map.of()).getData()).isNotNull();
+    assertThat(search.related(8, 0, 10, null, null, "createdAt,desc", Map.of()).getData()).isNotNull();
+    assertThat(search.assigned(8, 0, 10, null, null, "submittedAt,desc", Map.of()).getData())
         .isNotNull();
-    assertThat(tickets.department(8, 0, 10, null, null, null, "submittedAt,desc", Map.of()).getData())
+    assertThat(search.department(8, 0, 10, null, null, null, "submittedAt,desc", Map.of()).getData())
         .isNotNull();
     assertThat(tickets.pathPreview(7, Map.of("formId", 10))).isNotNull();
-    assertThat(tickets.formCatalog(7, null, null)).isNotNull();
-    assertThat(tickets.formCatalogDetail(10, 7)).containsEntry("formCode", "FORM_TEST");
+    assertThat(catalog.formCatalog(7, null, null)).isNotNull();
+    assertThat(catalog.formCatalogDetail(10, 7)).containsEntry("formCode", "FORM_TEST");
 
     jdbc.update(
         "insert into workflow_steps(id,workflow_id,name,step_type,assignment_type,assignment_value,"
@@ -200,10 +218,10 @@ class TicketApplicationServiceJpaIntegrationTest {
         "insert into ticket_steps(id,ticket_id,workflow_step_id,status,step_order,created_from)"
             + " values(200,50,101,'PENDING',2,'WORKFLOW')");
 
-    List<Map<String, Object>> queue = tickets.queue(8, 0, 10, 10L).getData();
+    List<Map<String, Object>> queue = queueService.queue(8, 0, 10, 10L).getData();
     assertThat(queue).extracting(row -> ((Number) row.get("ticketId")).longValue()).contains(50L);
-    assertThat(tickets.claim(50, 8)).containsEntry("status", "PENDING");
-    assertThat(tickets.release(50, 8)).containsEntry("status", "PENDING");
+    assertThat(queueService.claim(50, 8)).containsEntry("status", "PENDING");
+    assertThat(queueService.release(50, 8)).containsEntry("status", "PENDING");
   }
 
   @Test
@@ -256,7 +274,7 @@ class TicketApplicationServiceJpaIntegrationTest {
     long id = createDraft("Đơn hàng đợi");
     tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn hàng đợi")));
 
-    assertThat(tickets.queue(8, 0, 10, null).getData())
+    assertThat(queueService.queue(8, 0, 10, null).getData())
         .extracting(row -> ((Number) row.get("ticketId")).longValue())
         .contains(id);
   }
@@ -305,12 +323,12 @@ class TicketApplicationServiceJpaIntegrationTest {
     String byTitle = "qa tiêu đề";
     String byCode = code.toLowerCase(Locale.ROOT);
 
-    assertThat(ids(tickets.list(0, 10, null, byTitle, null, Map.of(), 7))).contains(id);
-    assertThat(ids(tickets.mine(7, 0, 10, null, byCode, null, Map.of()))).contains(id);
-    assertThat(ids(tickets.related(7, 0, 10, null, byTitle, null, Map.of()))).contains(id);
-    assertThat(ids(tickets.assigned(8, 0, 10, null, byTitle, null, Map.of()))).contains(id);
+    assertThat(ids(search.list(0, 10, null, byTitle, null, Map.of(), 7))).contains(id);
+    assertThat(ids(search.mine(7, 0, 10, null, byCode, null, Map.of()))).contains(id);
+    assertThat(ids(search.related(7, 0, 10, null, byTitle, null, Map.of()))).contains(id);
+    assertThat(ids(search.assigned(8, 0, 10, null, byTitle, null, Map.of()))).contains(id);
     assertThat(
-            ids(tickets.department(8, 0, 10, null, byCode, null, "submittedAt,desc", Map.of())))
+            ids(search.department(8, 0, 10, null, byCode, null, "submittedAt,desc", Map.of())))
         .contains(id);
   }
 
@@ -326,7 +344,7 @@ class TicketApplicationServiceJpaIntegrationTest {
         tickets.submit(id, 7, Map.of("values", Map.of("title", "Đơn hàng đợi không fallback")));
     List<Map<String, Object>> steps = (List<Map<String, Object>>) submitted.get("steps");
     assertThat(steps.getFirst().get("assignee")).isNull();
-    assertThat(tickets.queue(8, 0, 10, null).getData())
+    assertThat(queueService.queue(8, 0, 10, null).getData())
         .extracting(row -> ((Number) row.get("ticketId")).longValue())
         .contains(id);
   }
@@ -348,7 +366,7 @@ class TicketApplicationServiceJpaIntegrationTest {
         id);
 
     PageResult<Map<String, Object>> page =
-        tickets.queue(8, 0, 10, java.util.Set.of(1L), java.util.Set.of(10L), false);
+        queueService.queue(8, 0, 10, java.util.Set.of(1L), java.util.Set.of(10L), false);
     assertThat(page.getData()).hasSize(1);
     Map<String, Object> row = page.getData().getFirst();
     assertThat(row).containsKeys(
@@ -373,7 +391,7 @@ class TicketApplicationServiceJpaIntegrationTest {
     assertThat((List<Map<String, Object>>) filters.get("forms"))
         .extracting(form -> ((Number) form.get("id")).longValue())
         .contains(10L);
-    assertThat(tickets.queue(8, 0, 10, java.util.Set.of(), java.util.Set.of(), true).getData())
+    assertThat(queueService.queue(8, 0, 10, java.util.Set.of(), java.util.Set.of(), true).getData())
         .hasSize(1);
   }
 
@@ -424,7 +442,7 @@ class TicketApplicationServiceJpaIntegrationTest {
     long id = createDraft("QA xuất Excel");
     tickets.submit(id, 7, Map.of("values", Map.of("title", "QA xuất Excel")));
 
-    byte[] bytes = tickets.exportTickets(7, "mine", "PENDING", null, null, Map.of());
+    byte[] bytes = search.exportTickets(7, "mine", "PENDING", null, null, Map.of());
     java.util.Set<String> entries = new java.util.HashSet<>();
     try (java.util.zip.ZipInputStream zip =
         new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(bytes))) {
@@ -442,7 +460,7 @@ class TicketApplicationServiceJpaIntegrationTest {
         (String)
             tickets.submit(id, 7, Map.of("values", Map.of("title", "QA thông báo"))).get("ticketCode");
 
-    assertThat(tickets.notifications(8, 0, 10, List.of("TICKET_ASSIGNED"), false).getData())
+    assertThat(notifications.notifications(8, 0, 10, List.of("TICKET_ASSIGNED"), false).getData())
         .anySatisfy(
             notification -> {
               String title = (String) notification.get("title");
@@ -462,13 +480,13 @@ class TicketApplicationServiceJpaIntegrationTest {
             + "'APPROVAL',7,1,current_timestamp,current_timestamp)");
 
     List<Long> catalogIds =
-        tickets.formCatalog(7, null, null).stream()
+        catalog.formCatalog(7, null, null).stream()
             .flatMap(group -> ((List<Map<String, Object>>) group.get("forms")).stream())
             .map(form -> ((Number) form.get("id")).longValue())
             .toList();
     assertThat(catalogIds).contains(10L, 15L);
-    assertThat(tickets.formCatalogDetail(10, 7)).containsEntry("formCode", "FORM_TEST");
-    assertThat(tickets.formCatalogDetail(15, 7)).containsEntry("formCode", "QA-SHARED");
+    assertThat(catalog.formCatalogDetail(10, 7)).containsEntry("formCode", "FORM_TEST");
+    assertThat(catalog.formCatalogDetail(15, 7)).containsEntry("formCode", "QA-SHARED");
   }
 
   /** BE-105: options.forms[] của báo cáo phải có categoryId để nhóm theo lĩnh vực. */
@@ -477,7 +495,7 @@ class TicketApplicationServiceJpaIntegrationTest {
     jdbc.update("insert into form_categories(id,name,sort_order) values(1,'Lĩnh vực thử',1)");
     jdbc.update("update form_templates set category_id=1 where id=10");
 
-    List<Map<String, Object>> forms = ticketJpa.rows(TicketQueryText.Q_93 + TicketQueryText.Q_94);
+    List<Map<String, Object>> forms = reportsRepository.findReportForms();
     assertThat(forms).isNotEmpty();
     assertThat(forms.getFirst()).containsKey("categoryId");
     assertThat(((Number) forms.getFirst().get("categoryId")).longValue()).isEqualTo(1L);
@@ -490,7 +508,7 @@ class TicketApplicationServiceJpaIntegrationTest {
     tickets.submit(id, 7, Map.of("values", Map.of("title", "QA duyệt")));
     tickets.action(id, 8, "APPROVED", "Đồng ý");
 
-    assertThat(tickets.timeline(id, 8))
+    assertThat(search.timeline(id, 8))
         .extracting(row -> row.get("action"))
         .contains("SUBMIT", "APPROVE")
         .doesNotContain("REQUEST_REVISION");
@@ -618,7 +636,7 @@ class TicketApplicationServiceJpaIntegrationTest {
     tickets.submit(id, 7, Map.of("values", Map.of("title", "QA hàng đợi")));
 
     assertThat(actions(tickets.get(id, 8))).contains("CLAIM").doesNotContain("RELEASE");
-    tickets.claim(id, 8);
+    queueService.claim(id, 8);
     assertThat(actions(tickets.get(id, 8))).contains("RELEASE").doesNotContain("CLAIM");
   }
 
@@ -634,13 +652,13 @@ class TicketApplicationServiceJpaIntegrationTest {
     byte[] header = "%PDF-".getBytes(StandardCharsets.US_ASCII);
     System.arraycopy(header, 0, tooBig, 0, header.length);
     MockMultipartFile pdf = new MockMultipartFile("file", "lon.pdf", "application/pdf", tooBig);
-    assertThatThrownBy(() -> tickets.attach(id, 7, "title", pdf))
+    assertThatThrownBy(() -> attachments.attach(id, 7, "title", pdf))
         .isInstanceOf(BusinessException.class)
         .satisfies(TicketApplicationServiceJpaIntegrationTest::assertMsg84);
 
     MockMultipartFile txt =
         new MockMultipartFile("file", "khongduoc.txt", "text/plain", "nội dung".getBytes(StandardCharsets.UTF_8));
-    assertThatThrownBy(() -> tickets.attach(id, 7, "title", txt))
+    assertThatThrownBy(() -> attachments.attach(id, 7, "title", txt))
         .isInstanceOf(BusinessException.class)
         .satisfies(TicketApplicationServiceJpaIntegrationTest::assertMsg84);
   }
@@ -655,7 +673,7 @@ class TicketApplicationServiceJpaIntegrationTest {
             return "{\"maxSizeMb\":1,\"allowedExtensions\":[\"pdf\"]}";
           }
         };
-    Object decoded = ReflectionTestUtils.invokeMethod(tickets, "decodeJson", pgObject);
+    Object decoded = TicketListSupport.decodeJson(new ObjectMapper(), pgObject);
     assertThat(decoded).isInstanceOf(Map.class);
     assertThat(map(decoded)).containsEntry("maxSizeMb", 1);
   }

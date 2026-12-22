@@ -1,5 +1,6 @@
 package com.doan.sflow.auth.api.dto.response;
 
+import lombok.RequiredArgsConstructor;
 import lombok.Getter;
 
 import com.fasterxml.jackson.annotation.JsonPropertyOrder;
@@ -14,6 +15,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
   "defaultLanguage"
 })
 @Getter
+@RequiredArgsConstructor
 public class LoginInfo {
 
   private final String tenantCode;
@@ -21,18 +23,5 @@ public class LoginInfo {
   private final String logoUrl;
   private final String primaryColor;
   private final String defaultLanguage;
-
-  public LoginInfo(
-      String tenantCode,
-      String displayName,
-      String logoUrl,
-      String primaryColor,
-      String defaultLanguage) {
-    this.tenantCode = tenantCode;
-    this.displayName = displayName;
-    this.logoUrl = logoUrl;
-    this.primaryColor = primaryColor;
-    this.defaultLanguage = defaultLanguage;
-  }
 
 }

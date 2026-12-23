@@ -27,6 +27,16 @@ class TenantFilterTest {
   }
 
   @Test
+  void refreshRoutesAcceptRequestsWithoutBearer() throws Exception {
+    for (String path : java.util.List.of("/api/t/ptit/auth/refresh", "/api/admin/auth/refresh")) {
+      var seen = new AtomicReference<>("handler-not-called");
+      filter.doFilter(new MockHttpServletRequest("POST", path), new MockHttpServletResponse(),
+          (req, res) -> seen.set(TenantContext.current()));
+      assertNull(seen.get());
+    }
+  }
+
+  @Test
   void preLoginRouteKeepsTenantContextUnboundForMasterRegistryAccess() throws Exception {
     MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/t/ptit/auth/login");
     MockHttpServletResponse response = new MockHttpServletResponse();

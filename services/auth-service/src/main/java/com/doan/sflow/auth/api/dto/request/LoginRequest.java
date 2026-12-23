@@ -18,6 +18,8 @@ public class LoginRequest {
   @Size(max = 256)
   private String password;
 
+  private boolean includeRefreshToken;
+
   public LoginRequest() {}
 
   public LoginRequest(String username, String password) {

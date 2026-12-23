@@ -51,7 +51,7 @@ class AuthServiceValidationTest {
           audits,
           mock(JwtService.class),
           mock(PermissionCacheService.class),
-          mock(PasswordResetMailOutbox.class));
+          mock(PasswordResetMailOutbox.class), mock(RefreshSessions.class));
 
   @Test
   void rejectsTenantLoginForMalformedTenantCodeBeforeDatabaseAccess() {
@@ -191,7 +191,7 @@ class AuthServiceValidationTest {
             mock(TenantAuditLogRepository.class),
             jwt,
             mock(PermissionCacheService.class),
-            mock(PasswordResetMailOutbox.class));
+            mock(PasswordResetMailOutbox.class), mock(RefreshSessions.class));
 
     Map<String, Object> result = service.login("ptit", "ptit_admin", "Sflow@2026");
 

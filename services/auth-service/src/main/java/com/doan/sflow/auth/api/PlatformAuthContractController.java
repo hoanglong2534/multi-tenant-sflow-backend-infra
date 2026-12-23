@@ -24,19 +24,26 @@ import org.springframework.web.bind.annotation.RestController;
 public class PlatformAuthContractController {
   private final AuthContractService authService;
 
+  @PostMapping("/refresh")
+  public ApiResponse<java.util.Map<String, Object>> refresh(
+      @RequestBody RefreshRequest request) {
+    return ApiResponse.ok(authService.refresh(null, request.refreshToken()));
+  }
+
   @PostMapping("/login")
   @Operation(
       operationId = "ep_04_01",
       summary = "Đăng nhập nền tảng",
       description = "Hợp đồng EP-04-01; mã thông báo không có claim tenant.")
   public ApiResponse<PlatformLoginResult> login(@Valid @RequestBody PlatformLoginRequest request) {
-    var result = authService.platformLogin(request.getUsername(), request.getPassword());
+    var result = authService.platformLogin(request.getUsername(), request.getPassword(), request.isIncludeRefreshToken());
     @SuppressWarnings("unchecked")
     var user = (java.util.Map<String, Object>) result.get("user");
     return ApiResponse.ok(
         new PlatformLoginResult(
             (String) result.get("token"),
             (String) result.get("expiresAt"),
+            (String) result.get("refreshToken"),
             new PlatformUser(
                 ((Number) user.get("id")).longValue(),
                 (String) user.get("username"),

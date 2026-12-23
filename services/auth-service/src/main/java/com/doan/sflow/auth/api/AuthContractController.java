@@ -64,6 +64,12 @@ public class AuthContractController {
     return ApiResponse.ok(toLoginInfo(authService.loginInfo(tenantCode)));
   }
 
+  @PostMapping("/api/t/{tenantCode}/auth/refresh")
+  public ApiResponse<java.util.Map<String, Object>> refresh(
+      @PathVariable String tenantCode, @RequestBody RefreshRequest request) {
+    return ApiResponse.ok(authService.refresh(tenantCode, request.refreshToken()));
+  }
+
   @PostMapping("/api/t/{tenantCode}/auth/login")
   @Operation(
       operationId = "ep_04_09",
@@ -78,7 +84,7 @@ public class AuthContractController {
   public ApiResponse<LoginResult> login(
       @PathVariable String tenantCode, @Valid @RequestBody LoginRequest request) {
     return ApiResponse.ok(
-        toLoginResult(authService.login(tenantCode, request.getUsername(), request.getPassword())));
+        toLoginResult(authService.login(tenantCode, request.getUsername(), request.getPassword(), request.isIncludeRefreshToken())));
   }
 
   @PostMapping("/api/t/{tenantCode}/auth/forgot-password")
@@ -208,6 +214,7 @@ public class AuthContractController {
     return new LoginResult(
         (String) m.get("token"),
         (String) m.get("expiresAt"),
+        (String) m.get("refreshToken"),
         (Boolean) m.get("mustChangePassword"),
         (Boolean) m.get("privacyNoticeRequired"),
         new LoginUser(

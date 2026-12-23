@@ -45,7 +45,7 @@ import tools.jackson.databind.ObjectMapper;
 @Service
 @RequiredArgsConstructor
 public class AuthContractServiceImpl implements AuthContractService {
-  private static final long TOKEN_TTL = 8 * 60 * 60;
+  static final long TOKEN_TTL = 8 * 60 * 60;
   private static final Logger log = LoggerFactory.getLogger(AuthContractService.class);
 
   /** Master DB — mọi truy cập đi qua repository JPA của DB master. */
@@ -61,6 +61,21 @@ public class AuthContractServiceImpl implements AuthContractService {
   private final JwtService jwtService;
   private final PermissionCacheService permissions;
   private final PasswordResetMailOutbox resetMail;
+  private final RefreshSessions sessions;
+
+  public Map<String, Object> refresh(String tenant, String token) {
+    if (tenant == null) {
+      return sessions.rotate(null, token, id -> admins.findById(id)
+          .map(a -> new RefreshSessions.Account(a.getPasswordHash(), a.getStatus(), a.getLockedUntil()))
+          .orElse(null));
+    }
+    validateTenantCode(tenant);
+    requireTenantUsableForLogin(tenant);
+    return withTenant(tenant, () -> sessions.rotate(tenant, token, id -> users.findById(id)
+        .filter(u -> u.getDeletedAt() == null)
+        .map(u -> new RefreshSessions.Account(u.getPasswordHash(), u.getStatus(), u.getLockedUntil()))
+        .orElse(null)));
+  }
   private final BCryptPasswordEncoder passwords = new BCryptPasswordEncoder();
   private final ObjectMapper mapper = new ObjectMapper();
 
@@ -86,6 +101,10 @@ public class AuthContractServiceImpl implements AuthContractService {
   }
 
   public Map<String, Object> login(String tenant, String username, String password) {
+    return login(tenant, username, password, false);
+  }
+
+  public Map<String, Object> login(String tenant, String username, String password, boolean includeRefreshToken) {
     validateTenantCode(tenant);
     requireTenantUsableForLogin(tenant);
     if (username == null || username.isBlank() || password == null || password.isBlank()) {
@@ -94,11 +113,11 @@ public class AuthContractServiceImpl implements AuthContractService {
     // Pre-login requests carry the tenant in the URL; TenantFilter deliberately leaves
     // TenantContext unbound so the master registry stays reachable. Bind it only around the
     // tenant-database statements.
-    return withTenant(tenant, () -> authenticateTenantUser(tenant, username, password));
+    return withTenant(tenant, () -> authenticateTenantUser(tenant, username, password, includeRefreshToken));
   }
 
   private Map<String, Object> authenticateTenantUser(
-      String tenant, String username, String password) {
+      String tenant, String username, String password, boolean includeRefreshToken) {
     Map<String, Object> user = findByUsername(username);
     if (user == null)
       throw error("MSG-10", "Tên đăng nhập hoặc mật khẩu không đúng", HttpStatus.UNAUTHORIZED);
@@ -123,11 +142,14 @@ public class AuthContractServiceImpl implements AuthContractService {
     long id = ((Number) user.get("id")).longValue();
     users.markSuccessfulLogin(id, OffsetDateTime.now());
     tenantAudit(id, "LOGIN", "SESSION", Map.of("username", username));
-    return Map.of(
-        "token",
-        jwtService.generateTenantToken(id, tenant, TOKEN_TTL),
-        "expiresAt",
-        Instant.now().plusSeconds(TOKEN_TTL).toString(),
+    Map<String, Object> result = new LinkedHashMap<>();
+    if (includeRefreshToken) {
+      result.putAll(sessions.start(tenant, id, (String) user.get("password_hash")));
+    } else {
+      result.put("token", jwtService.generateTenantToken(id, tenant, TOKEN_TTL));
+      result.put("expiresAt", Instant.now().plusSeconds(TOKEN_TTL).toString());
+    }
+    result.putAll(Map.of(
         "mustChangePassword",
         Boolean.TRUE.equals(user.get("must_change_password")),
         "privacyNoticeRequired",
@@ -141,11 +163,17 @@ public class AuthContractServiceImpl implements AuthContractService {
             "fullName",
             Objects.toString(user.get("full_name"), ""),
             "language",
-            Objects.toString(user.get("language"), "vi")));
+            Objects.toString(user.get("language"), "vi"))));
+    return result;
   }
 
   @Transactional
   public Map<String, Object> platformLogin(String username, String password) {
+    return platformLogin(username, password, false);
+  }
+
+  @Transactional
+  public Map<String, Object> platformLogin(String username, String password, boolean includeRefreshToken) {
     SystemAdmin admin = admins.findByUsername(username).orElse(null);
     if (admin == null) {
       platformLoginAudit(null, "LOGIN_FAILED", username);
@@ -173,11 +201,14 @@ public class AuthContractServiceImpl implements AuthContractService {
     long id = admin.getId();
     platformLoginAudit(id, "LOGIN", username);
     admins.markSuccessfulLogin(id, OffsetDateTime.now());
-    return Map.of(
-        "token",
-        jwtService.generatePlatformToken(id, TOKEN_TTL),
-        "expiresAt",
-        Instant.now().plusSeconds(TOKEN_TTL).toString(),
+    Map<String, Object> result = new LinkedHashMap<>();
+    if (includeRefreshToken) {
+      result.putAll(sessions.start(null, id, admin.getPasswordHash()));
+    } else {
+      result.put("token", jwtService.generatePlatformToken(id, TOKEN_TTL));
+      result.put("expiresAt", Instant.now().plusSeconds(TOKEN_TTL).toString());
+    }
+    result.putAll(Map.of(
         "user",
         Map.of(
             "id",
@@ -189,7 +220,8 @@ public class AuthContractServiceImpl implements AuthContractService {
             "scope",
             "PLATFORM",
             "mustChangePassword",
-            admin.isMustChangePassword()));
+            admin.isMustChangePassword())));
+    return result;
   }
 
   private void platformLoginAudit(Long actorId, String action, String username) {
@@ -262,6 +294,7 @@ public class AuthContractServiceImpl implements AuthContractService {
   @Transactional
   public void platformLogout(Jwt jwt) {
     requirePlatformToken(jwt);
+    sessions.revoke(jwt);
     platformAudits.save(
         PlatformAuditLog.builder()
             .actorAdminId(subject(jwt))
@@ -423,6 +456,7 @@ public class AuthContractServiceImpl implements AuthContractService {
   @Transactional
   public void logout(Jwt jwt) {
     requireTenantToken(jwt);
+    sessions.revoke(jwt);
     writeTenantAudit(subject(jwt), "LOGOUT", "SESSION", Map.of());
   }
 

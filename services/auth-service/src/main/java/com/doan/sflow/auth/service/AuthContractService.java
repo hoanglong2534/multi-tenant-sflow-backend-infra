@@ -43,11 +43,15 @@ import org.springframework.web.multipart.MultipartFile;
 import tools.jackson.databind.ObjectMapper;
 
 public interface AuthContractService {
+  Map<String, Object> refresh(String tenant, String token);
+
   public Map<String, Object> loginInfo(String tenantCode);
 
   public Map<String, Object> login(String tenant, String username, String password);
+  public Map<String, Object> login(String tenant, String username, String password, boolean includeRefreshToken);
 
   public Map<String, Object> platformLogin(String username, String password);
+  public Map<String, Object> platformLogin(String username, String password, boolean includeRefreshToken);
 
   public Map<String, Object> platformMe(Jwt jwt);
 

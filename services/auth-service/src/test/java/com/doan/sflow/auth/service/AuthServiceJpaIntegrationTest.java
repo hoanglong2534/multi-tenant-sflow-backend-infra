@@ -108,6 +108,7 @@ class AuthServiceJpaIntegrationTest {
   @Test
   void loginVanGhiAuditVaCapNhatTrangThai() {
     Map<String, Object> result = service.login("acme", "admin", "Sflow@2026");
+    assertThat(result).doesNotContainKey("refreshToken");
 
     assertThat(result).containsKey("token").containsEntry("mustChangePassword", false);
     assertThat(jdbc.queryForObject("select last_login_at from users where id=7", Object.class))

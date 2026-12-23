@@ -82,12 +82,14 @@ public class TenantSecurityConfiguration {
                     .requestMatchers(
                         HttpMethod.POST,
                         "/api/t/*/auth/login",
+                        "/api/t/*/auth/refresh",
                         "/api/t/*/auth/forgot-password",
                         "/api/t/*/auth/reset-password/**")
                     .permitAll()
                     .requestMatchers(
                         HttpMethod.POST,
                         "/api/admin/auth/login",
+                        "/api/admin/auth/refresh",
                         "/api/admin/auth/forgot-password",
                         "/api/admin/auth/reset-password/**")
                     .permitAll()

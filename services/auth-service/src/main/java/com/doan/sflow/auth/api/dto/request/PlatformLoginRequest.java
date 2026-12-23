@@ -13,6 +13,8 @@ public class PlatformLoginRequest {
 
   @NotBlank private String password;
 
+  private boolean includeRefreshToken;
+
   public PlatformLoginRequest() {}
 
   public PlatformLoginRequest(String username, String password) {

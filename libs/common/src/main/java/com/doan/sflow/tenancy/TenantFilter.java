@@ -147,7 +147,7 @@ public class TenantFilter extends OncePerRequestFilter {
     boolean login =
         routeParts.length == 3
             && "auth".equals(routeParts[1])
-            && "login".equals(routeParts[2])
+            && ("login".equals(routeParts[2]) || "refresh".equals(routeParts[2]))
             && "POST".equals(request.getMethod());
     boolean forgot =
         routeParts.length == 3
@@ -190,6 +190,7 @@ public class TenantFilter extends OncePerRequestFilter {
     String suffix = path.substring("/api/admin/auth/".length());
     return "POST".equals(request.getMethod())
         && ("login".equals(suffix)
+            || "refresh".equals(suffix)
             || "forgot-password".equals(suffix)
             || "reset-password".equals(suffix)
             || "reset-password/verify".equals(suffix));

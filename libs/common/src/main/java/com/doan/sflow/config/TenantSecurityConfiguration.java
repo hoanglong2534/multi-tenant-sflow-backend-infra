@@ -2,6 +2,8 @@ package com.doan.sflow.config;
 
 import com.doan.sflow.response.ApiError;
 import com.doan.sflow.response.ApiResponse;
+import com.doan.sflow.security.AccessTokenRevocationStore;
+import com.doan.sflow.security.AccessTokenRevocationValidator;
 import com.doan.sflow.tenancy.TenantFilter;
 import com.doan.sflow.response.RequestIdFilter;
 import java.util.Base64;
@@ -15,8 +17,12 @@ import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
@@ -35,7 +41,9 @@ public class TenantSecurityConfiguration {
   }
 
   @Bean
-  JwtDecoder sflowJwtDecoder(@Value("${sflow.security.jwt-secret-base64}") String secretBase64) {
+  JwtDecoder sflowJwtDecoder(
+      @Value("${sflow.security.jwt-secret-base64}") String secretBase64,
+      AccessTokenRevocationStore revocationStore) {
     if (secretBase64 == null || secretBase64.isBlank()) {
       throw new IllegalStateException("SFLOW_JWT_SECRET_BASE64 phải được cấu hình");
     }
@@ -43,9 +51,15 @@ public class TenantSecurityConfiguration {
     if (secret.length < 32) {
       throw new IllegalStateException("SFLOW_JWT_SECRET_BASE64 phải giải mã thành ít nhất 32 byte");
     }
-    return NimbusJwtDecoder.withSecretKey(new SecretKeySpec(secret, "HmacSHA256"))
-        .macAlgorithm(MacAlgorithm.HS256)
-        .build();
+    NimbusJwtDecoder decoder =
+        NimbusJwtDecoder.withSecretKey(new SecretKeySpec(secret, "HmacSHA256"))
+            .macAlgorithm(MacAlgorithm.HS256)
+            .build();
+    OAuth2TokenValidator<Jwt> defaults = JwtValidators.createDefault();
+    decoder.setJwtValidator(
+        new DelegatingOAuth2TokenValidator<>(
+            defaults, new AccessTokenRevocationValidator(revocationStore)));
+    return decoder;
   }
 
   @Bean

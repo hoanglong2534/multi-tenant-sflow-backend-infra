@@ -18,6 +18,7 @@ import com.doan.sflow.master.repository.SystemAdminRepository;
 import com.doan.sflow.master.repository.TenantPlanRepository;
 import com.doan.sflow.master.repository.TenantRepository;
 import com.doan.sflow.tenancy.TenantContext;
+import com.doan.sflow.security.AccessTokenRevocationStore;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -62,6 +63,7 @@ public class AuthContractServiceImpl implements AuthContractService {
   private final PermissionCacheService permissions;
   private final PasswordResetMailOutbox resetMail;
   private final RefreshSessions sessions;
+  private final AccessTokenRevocationStore accessTokenRevocations;
 
   public Map<String, Object> refresh(String tenant, String token) {
     if (tenant == null) {
@@ -146,8 +148,10 @@ public class AuthContractServiceImpl implements AuthContractService {
     if (includeRefreshToken) {
       result.putAll(sessions.start(tenant, id, (String) user.get("password_hash")));
     } else {
-      result.put("token", jwtService.generateTenantToken(id, tenant, TOKEN_TTL));
-      result.put("expiresAt", Instant.now().plusSeconds(TOKEN_TTL).toString());
+      JwtService.IssuedToken access = jwtService.issueTenantToken(id, tenant, TOKEN_TTL);
+      accessTokenRevocations.markIssued(tenant, id, access.issuedAt());
+      result.put("token", access.value());
+      result.put("expiresAt", access.issuedAt().plusSeconds(TOKEN_TTL).toString());
     }
     result.putAll(Map.of(
         "mustChangePassword",
@@ -205,8 +209,10 @@ public class AuthContractServiceImpl implements AuthContractService {
     if (includeRefreshToken) {
       result.putAll(sessions.start(null, id, admin.getPasswordHash()));
     } else {
-      result.put("token", jwtService.generatePlatformToken(id, TOKEN_TTL));
-      result.put("expiresAt", Instant.now().plusSeconds(TOKEN_TTL).toString());
+      JwtService.IssuedToken access = jwtService.issuePlatformToken(id, TOKEN_TTL);
+      accessTokenRevocations.markIssued(null, id, access.issuedAt());
+      result.put("token", access.value());
+      result.put("expiresAt", access.issuedAt().plusSeconds(TOKEN_TTL).toString());
     }
     result.putAll(Map.of(
         "user",
@@ -289,6 +295,7 @@ public class AuthContractServiceImpl implements AuthContractService {
     if (!passwords.matches(current, entity.getPasswordHash()))
       throw error("MSG-27", "Mật khẩu hiện tại không đúng", HttpStatus.BAD_REQUEST);
     admins.changePassword(id, passwords.encode(next));
+    accessTokenRevocations.markIssued(null, id, Instant.now());
   }
 
   @Transactional
@@ -440,7 +447,7 @@ public class AuthContractServiceImpl implements AuthContractService {
 
   @Transactional
   public void changePassword(Jwt jwt, String current, String next, String confirmation) {
-    requireTenantToken(jwt);
+    String tenant = requireTenantToken(jwt);
     if (!Objects.equals(next, confirmation))
       throw error("MSG-58", "Mật khẩu xác nhận không khớp", HttpStatus.BAD_REQUEST);
     validatePassword(next);
@@ -451,6 +458,7 @@ public class AuthContractServiceImpl implements AuthContractService {
     if (!passwords.matches(current, (String) user.get("password_hash")))
       throw error("MSG-27", "Mật khẩu hiện tại không đúng", HttpStatus.BAD_REQUEST);
     users.changePassword(id, passwords.encode(next), OffsetDateTime.now());
+    accessTokenRevocations.markIssued(tenant, id, Instant.now());
   }
 
   @Transactional
@@ -510,6 +518,7 @@ public class AuthContractServiceImpl implements AuthContractService {
         });
     resetTokens.markUsed(token.getId());
     permissions.evict(user, tenant);
+    accessTokenRevocations.markIssued(tenant, user, Instant.now());
   }
 
   @Transactional
@@ -540,6 +549,7 @@ public class AuthContractServiceImpl implements AuthContractService {
       throw error("MSG-16", "Mã đặt lại không hợp lệ hoặc đã hết hạn", HttpStatus.UNAUTHORIZED);
     admins.resetPassword(token.getAdminId(), passwords.encode(next));
     resetTokens.markUsed(token.getId());
+    accessTokenRevocations.markIssued(null, token.getAdminId(), Instant.now());
   }
 
   /** Lưu mã băm và trả lại mã gốc để xếp thư đặt lại (mã gốc không lưu ở đâu khác). */

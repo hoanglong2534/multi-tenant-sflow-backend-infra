@@ -5,7 +5,9 @@ import static org.mockito.Mockito.*;
 
 import com.doan.sflow.auth.security.JwtService;
 import com.doan.sflow.exception.BusinessException;
+import com.doan.sflow.security.AccessTokenRevocationStore;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -32,10 +34,13 @@ class RefreshSessionsTest {
         });
     when(redis.delete(anyString())).thenAnswer(i -> data.remove(i.getArgument(0)) != null);
     var jwt = mock(JwtService.class);
-    when(jwt.encode(eq(7L), eq("acme"), eq(28800L), anyString())).thenReturn("access");
-    var sessions = new RefreshSessions(redis, jwt);
+    when(jwt.issue(eq(7L), eq("acme"), eq(28800L), anyString()))
+        .thenReturn(new JwtService.IssuedToken("access", Instant.parse("2026-03-17T00:00:00Z")));
+    var revocations = mock(AccessTokenRevocationStore.class);
+    var sessions = new RefreshSessions(redis, jwt, revocations);
     var account = new RefreshSessions.Account("hash", "ACTIVE", null);
     String token = (String) sessions.start("acme", 7, "hash").get("refreshToken");
+    verify(revocations).markIssued("acme", 7L, Instant.parse("2026-03-17T00:00:00Z"));
     assertThrows(BusinessException.class, () -> sessions.rotate(null, token, id -> account));
     assertThrows(BusinessException.class, () -> sessions.rotate("other", token, id -> account));
     assertThrows(BusinessException.class, () -> sessions.rotate("acme", token,
@@ -44,7 +49,8 @@ class RefreshSessionsTest {
     assertNotEquals(token, next);
     assertThrows(BusinessException.class, () -> sessions.rotate("acme", token, id -> account));
     sessions.revoke(Jwt.withTokenValue("access").header("alg", "HS256")
-        .claim("tenant", "acme").claim("sid", token.substring(0, 43)).build());
+        .subject("7").claim("tenant", "acme").claim("sid", token.substring(0, 43)).build());
     assertThrows(BusinessException.class, () -> sessions.rotate("acme", next, id -> account));
+    verify(revocations, times(2)).markIssued(eq("acme"), eq(7L), any(Instant.class));
   }
 }

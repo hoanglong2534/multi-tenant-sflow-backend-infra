@@ -11,12 +11,14 @@ import org.springframework.stereotype.Service;
 public class JwtService {
   private final JwtEncoder encoder;
 
-  public String generateTenantToken(Long userId, String tenantCode, long expireSeconds) {
-    return encode(userId, tenantCode, expireSeconds, null);
+  public record IssuedToken(String value, Instant issuedAt) {}
+
+  public IssuedToken issueTenantToken(Long userId, String tenantCode, long expireSeconds) {
+    return issue(userId, tenantCode, expireSeconds, null);
   }
 
-  public String generatePlatformToken(Long adminId, long expireSeconds) {
-    return encode(adminId, null, expireSeconds, null);
+  public IssuedToken issuePlatformToken(Long adminId, long expireSeconds) {
+    return issue(adminId, null, expireSeconds, null);
   }
 
   public Long extractUserId(Jwt jwt) {
@@ -27,7 +29,7 @@ public class JwtService {
     return jwt.getClaimAsString("tenant");
   }
 
-  public String encode(Long id, String tenant, long seconds, String sessionId) {
+  public IssuedToken issue(Long id, String tenant, long seconds, String sessionId) {
     Instant now = Instant.now();
     JwtClaimsSet.Builder claims =
         JwtClaimsSet.builder()
@@ -37,6 +39,7 @@ public class JwtService {
     if (tenant != null) claims.claim("tenant", tenant);
     if (sessionId != null) claims.claim("sid", sessionId);
     JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
-    return encoder.encode(JwtEncoderParameters.from(header, claims.build())).getTokenValue();
+    String value = encoder.encode(JwtEncoderParameters.from(header, claims.build())).getTokenValue();
+    return new IssuedToken(value, now);
   }
 }

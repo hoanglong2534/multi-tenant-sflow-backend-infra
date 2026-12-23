@@ -2,6 +2,7 @@ package com.doan.sflow.auth.service;
 
 import com.doan.sflow.auth.security.JwtService;
 import com.doan.sflow.exception.BusinessException;
+import com.doan.sflow.security.AccessTokenRevocationStore;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -32,6 +33,7 @@ class RefreshSessions {
       """, Long.class);
   private final StringRedisTemplate redis;
   private final JwtService jwt;
+  private final AccessTokenRevocationStore revocations;
 
   private String key(String tenant, String sid) {
     return "sflow:refresh:" + (tenant == null ? "admin" : "tenant:" + tenant) + ":" + sid;
@@ -56,7 +58,9 @@ class RefreshSessions {
     String sid = random();
     String token = sid + "." + random();
     redis.opsForValue().set(key(tenant, sid), id + ":" + fingerprint(token, passwordHash), LIFETIME);
-    return tokens(tenant, id, sid, token);
+    JwtService.IssuedToken access = jwt.issue(id, tenant, AuthContractServiceImpl.TOKEN_TTL, sid);
+    revocations.markIssued(tenant, id, access.issuedAt());
+    return tokens(access, token);
   }
 
   record Account(String passwordHash, String status, OffsetDateTime lockedUntil) {}
@@ -76,18 +80,32 @@ class RefreshSessions {
     String next = sid + "." + random();
     String value = id + ":" + fingerprint(next, account.passwordHash());
     if (!Long.valueOf(1).equals(redis.execute(ROTATE, List.of(key), stored, value))) throw invalid();
-    return tokens(tenant, id, sid, next);
+    JwtService.IssuedToken access = jwt.issue(id, tenant, AuthContractServiceImpl.TOKEN_TTL, sid);
+    return tokens(access, next);
   }
 
   void revoke(Jwt access) {
     String sid = access.getClaimAsString("sid");
     if (sid != null) redis.delete(key(access.getClaimAsString("tenant"), sid));
+    Long userId = parseSubject(access.getSubject());
+    if (userId != null) {
+      revocations.markIssued(access.getClaimAsString("tenant"), userId, Instant.now());
+    }
   }
 
-  private Map<String, Object> tokens(String tenant, long id, String sid, String refresh) {
-    long ttl = AuthContractServiceImpl.TOKEN_TTL;
-    return Map.of("token", jwt.encode(id, tenant, ttl, sid),
-        "expiresAt", Instant.now().plusSeconds(ttl).toString(), "refreshToken", refresh);
+  private Map<String, Object> tokens(JwtService.IssuedToken access, String refresh) {
+    return Map.of("token", access.value(),
+        "expiresAt", access.issuedAt().plusSeconds(AuthContractServiceImpl.TOKEN_TTL).toString(),
+        "refreshToken", refresh);
+  }
+
+  private Long parseSubject(String subject) {
+    if (subject == null || subject.isBlank()) return null;
+    try {
+      return Long.valueOf(subject);
+    } catch (NumberFormatException ex) {
+      return null;
+    }
   }
 
   private BusinessException invalid() {

@@ -13,6 +13,7 @@ import com.doan.sflow.auth.repository.AuthContractRepository;
 import com.doan.sflow.auth.repository.AuthUserRepository;
 import com.doan.sflow.auth.repository.TenantAuditLogRepository;
 import com.doan.sflow.auth.security.JwtService;
+import com.doan.sflow.security.AccessTokenRevocationStore;
 import com.doan.sflow.domain.entity.User;
 import com.doan.sflow.domain.master.Tenant;
 import com.doan.sflow.exception.BusinessException;
@@ -51,7 +52,9 @@ class AuthServiceValidationTest {
           audits,
           mock(JwtService.class),
           mock(PermissionCacheService.class),
-          mock(PasswordResetMailOutbox.class), mock(RefreshSessions.class));
+          mock(PasswordResetMailOutbox.class),
+          mock(RefreshSessions.class),
+          mock(AccessTokenRevocationStore.class));
 
   @Test
   void rejectsTenantLoginForMalformedTenantCodeBeforeDatabaseAccess() {
@@ -178,7 +181,9 @@ class AuthServiceValidationTest {
             });
     when(users.markSuccessfulLogin(eq(5L), any(OffsetDateTime.class))).thenReturn(1);
     JwtService jwt = mock(JwtService.class);
-    when(jwt.generateTenantToken(5L, "ptit", 8 * 60 * 60)).thenReturn("token");
+    when(jwt.issueTenantToken(5L, "ptit", 8 * 60 * 60))
+        .thenReturn(new JwtService.IssuedToken("token", Instant.parse("2026-03-17T00:00:00Z")));
+    AccessTokenRevocationStore revocations = mock(AccessTokenRevocationStore.class);
     AuthContractService service =
         new AuthContractServiceImpl(
             tenants,
@@ -191,7 +196,9 @@ class AuthServiceValidationTest {
             mock(TenantAuditLogRepository.class),
             jwt,
             mock(PermissionCacheService.class),
-            mock(PasswordResetMailOutbox.class), mock(RefreshSessions.class));
+            mock(PasswordResetMailOutbox.class),
+            mock(RefreshSessions.class),
+            revocations);
 
     Map<String, Object> result = service.login("ptit", "ptit_admin", "Sflow@2026");
 

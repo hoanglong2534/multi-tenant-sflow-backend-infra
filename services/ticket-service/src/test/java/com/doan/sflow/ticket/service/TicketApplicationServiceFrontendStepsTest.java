@@ -32,7 +32,7 @@ class TicketApplicationServiceFrontendStepsTest {
     var repository = mock(com.doan.sflow.ticket.repository.TicketContractRepository.class);
     when(repository.findTicketSteps(1L)).thenReturn(List.of(row));
 
-    TicketContractService service =
+    TicketContractServiceImpl service =
         new TicketContractServiceImpl(
             mock(TicketQueueAccess.class),
             mock(NotificationContractService.class),
